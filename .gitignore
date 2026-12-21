@@ -1,0 +1,17 @@
+# dati e configurazione dell'installazione: chiavi, password, clienti
+config/
+data/
+.env
+*.db
+*.db-*
+backups/
+
+# app Windows compilata e pacchetti (si pubblicano nelle Release)
+windows/Alarmio.exe
+windows/alarmio-url.txt
+dist/
+
+# Python
+__pycache__/
+*.pyc
+.venv/

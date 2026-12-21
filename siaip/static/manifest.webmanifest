@@ -1,0 +1,33 @@
+{
+  "id": "/",
+  "name": "Alarmio",
+  "short_name": "Alarmio",
+  "description": "Centrale operativa: allarmi SIA DC-09 ed email con foto, impianti, interventi e report",
+  "lang": "it",
+  "dir": "ltr",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "display_override": ["standalone", "minimal-ui"],
+  "launch_handler": { "client_mode": ["focus-existing", "auto"] },
+  "orientation": "any",
+  "background_color": "#eef3f0",
+  "theme_color": "#10302a",
+  "categories": ["security", "business", "utilities"],
+  "icons": [
+    { "src": "/static/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
+    { "src": "/static/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" },
+    { "src": "/static/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" },
+    { "src": "/static/icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any" }
+  ],
+  "shortcuts": [
+    { "name": "Allarmi da gestire", "short_name": "Allarmi", "url": "/?vista=pending",
+      "icons": [{ "src": "/static/icon-192.png", "sizes": "192x192" }] },
+    { "name": "Registro eventi", "short_name": "Registro", "url": "/?vista=all",
+      "icons": [{ "src": "/static/icon-192.png", "sizes": "192x192" }] },
+    { "name": "Impianti e clienti", "short_name": "Impianti", "url": "/?vista=customers",
+      "icons": [{ "src": "/static/icon-192.png", "sizes": "192x192" }] },
+    { "name": "Sinottico a tutto schermo", "short_name": "Sinottico", "url": "/sinottico",
+      "icons": [{ "src": "/static/icon-192.png", "sizes": "192x192" }] }
+  ]
+}

@@ -1,0 +1,39 @@
+services:
+  siaip:
+    build: .
+    image: siaip-receiver:latest
+    container_name: siaip
+    restart: unless-stopped
+    # rete dell'host: il ricevitore vede l'IP vero della centrale e del Raspberry
+    # (con le porte mappate Docker mostrerebbe l'IP del proprio gateway)
+    network_mode: host
+    environment:
+      TZ: Europe/Rome
+    volumes:
+      - ./config:/config:ro     # config.toml
+      - ./data:/data            # database siaip.db e backup
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+  # HTTPS per l'accesso da remoto (attivo solo con COMPOSE_PROFILES=https nel file .env)
+  # Caddy ottiene e rinnova da solo il certificato Let's Encrypt per il dominio in DOMAIN.
+  caddy:
+    image: caddy:2
+    container_name: alarmio-https
+    profiles: ["https"]
+    restart: unless-stopped
+    network_mode: host
+    environment:
+      DOMAIN: ${DOMAIN:-}
+      WEB_PORT: ${WEB_PORT:-8080}
+    volumes:
+      - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - ./data/caddy:/data
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"

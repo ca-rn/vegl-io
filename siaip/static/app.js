@@ -1,0 +1,1987 @@
+"use strict";
+
+const ATTENTION = new Set(["alarm", "fire", "panic", "tamper", "schedule", "fault"]);
+let CAT_LABEL = {
+  alarm: "Allarme", fire: "Incendio/Gas", panic: "Panico", tamper: "Manomissione", schedule: "Fuori orario",
+  fault: "Guasto", restore: "Ripristino", arm: "Inserimento", disarm: "Disinserimento", test: "Test", info: "Info",
+};
+const ROLE_LABEL = { admin: "Amministratore", operator: "Operatore", monitor: "Monitor" };
+const STATE_LABEL = { online: "In linea", offline: "NON IN LINEA", never: "Mai collegata" };
+const ARM_LABEL = { armed: "Inserito", partial: "Inserito parziale", disarmed: "Disinserito" };
+const AUDIT_LABEL = {
+  login: "Accesso", login_fallito: "Accesso fallito", logout: "Uscita", cambio_password: "Cambio password",
+  presa_in_carico: "Presa in carico", chiusura: "Chiusura allarme", chiusura_in_blocco: "Chiusura in blocco",
+  nota: "Nota", cliente_salvato: "Cliente salvato", cliente_eliminato: "Cliente eliminato",
+  modalita_test: "Modalità test", utente_creato: "Utente creato", utente_modificato: "Utente modificato",
+  utente_eliminato: "Utente eliminato", impostazioni: "Impostazioni", prova_notifiche: "Prova notifiche",
+  sblocco_ip: "Sblocco indirizzo", backup: "Backup", backup_scaricato: "Backup scaricato", export_csv: "Esportazione CSV",
+  avviso_aggiunto: "Avviso aggiunto", avviso_tolto: "Avviso tolto", pattuglia_inviata: "Pattuglia inviata",
+  pattuglia_arrivata: "Pattuglia arrivata", intervento_concluso: "Intervento concluso", diario: "Nota nel diario",
+  diario_tolto: "Nota tolta dal diario", push_attivate: "Notifiche app attivate", push_disattivate: "Notifiche app disattivate",
+};
+const QUICK_NOTES = ["Nessuna risposta", "Cliente avvisato", "Parola d'ordine corretta", "Falso allarme confermato dal cliente",
+  "Inviata vigilanza", "Chiamato il 112"];
+const VIEW_INFO = {
+  home: ["Cruscotto", "Alarmio · centrale operativa"],
+  pending: ["Allarmi", "Da gestire, in ordine di gravità"],
+  all: ["Registro eventi", "Tutto quello che arriva dalle centrali"],
+  customers: ["Impianti", "Clienti, zone, partizioni e stato in tempo reale"],
+  report: ["Report", "Statistiche, esiti e tempi di intervento"],
+  admin: ["Gestione", "Utenti, notifiche, ricevitore e backup"],
+};
+const DAYS_DEFAULT = ["Lunedì", "Martedì", "Mercoledì", "Giovedì", "Venerdì", "Sabato", "Domenica"];
+const IC = {
+  check: '<svg viewBox="0 0 24 24"><path d="M20 6 9 17l-5-5"/></svg>',
+  bell: '<svg viewBox="0 0 24 24"><path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"/><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"/></svg>',
+  warn: '<svg viewBox="0 0 24 24"><path d="m10.3 3.9-8.2 14A2 2 0 0 0 3.8 21h16.4a2 2 0 0 0 1.7-3.1l-8.2-14a2 2 0 0 0-3.4 0z"/><path d="M12 9v4M12 17h.01"/></svg>',
+  home: '<svg viewBox="0 0 24 24"><path d="M3 10.5 12 3l9 7.5"/><path d="M5 9.5V21h14V9.5"/><path d="M10 21v-6h4v6"/></svg>',
+  cam: '<svg viewBox="0 0 24 24"><path d="m16 13 5.2 3.5a.5.5 0 0 0 .8-.4V7.9a.5.5 0 0 0-.8-.4L16 11"/><rect x="2" y="6" width="14" height="12" rx="2"/></svg>',
+  phone: '<svg viewBox="0 0 24 24"><path d="M22 16.9v3a2 2 0 0 1-2.2 2 19.8 19.8 0 0 1-8.6-3.1 19.5 19.5 0 0 1-6-6A19.8 19.8 0 0 1 2.1 4.2 2 2 0 0 1 4.1 2h3a2 2 0 0 1 2 1.7c.1 1 .4 1.9.7 2.8a2 2 0 0 1-.5 2.1L8 9.9a16 16 0 0 0 6 6l1.3-1.3a2 2 0 0 1 2.1-.4c.9.3 1.8.6 2.8.7a2 2 0 0 1 1.7 2z"/></svg>',
+  map: '<svg viewBox="0 0 24 24"><path d="M12 21s-7-6.2-7-11a7 7 0 0 1 14 0c0 4.8-7 11-7 11z"/><circle cx="12" cy="10" r="2.5"/></svg>',
+};
+
+const $ = (s) => document.querySelector(s);
+const state = {
+  me: null,
+  outcomes: {},
+  all: [],
+  logAccount: "",
+  pending: new Map(),
+  accounts: [],
+  customers: [],
+  unregistered: [],
+  zoneTypes: [""],
+  users: [],
+  alertQueue: [],
+  snoozeUntil: 0,
+  muted: localStorage.getItem("muted") === "1",
+  voice: localStorage.getItem("voice") === "1",
+  theme: localStorage.getItem("theme") || "light",
+  incident: null,       // {event, notes, customer, recent, dispatches}
+  editing: null,
+  editingUser: null,
+  view: "home",
+  dash: null,
+  week: [],
+  dispatches: [],
+  notices: [],
+  journal: [],
+  operators: [],
+  patrols: [],
+  days: DAYS_DEFAULT,
+  statRange: "today",
+  feed: "journal",
+  cal: { start: null, sel: null, days: [] },
+};
+const isAdmin = () => state.me && state.me.role === "admin";
+const isStaff = () => state.me && (state.me.role === "admin" || state.me.role === "operator");
+
+/* ------------------------------------------------------------------ utilità */
+function esc(s) {
+  return String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+}
+function fmtTime(iso) {
+  if (!iso) return { t: "", d: "" };
+  const d = new Date(iso);
+  const today = new Date().toDateString() === d.toDateString();
+  return {
+    t: d.toLocaleTimeString("it-IT", { hour: "2-digit", minute: "2-digit", second: "2-digit" }),
+    d: today ? "oggi" : d.toLocaleDateString("it-IT", { day: "2-digit", month: "2-digit", year: "2-digit" }),
+  };
+}
+const fmtFull = (iso) => (iso ? new Date(iso).toLocaleString("it-IT") : "");
+const hhmm = (iso) => (iso ? new Date(iso).toLocaleTimeString("it-IT", { hour: "2-digit", minute: "2-digit" }) : "");
+function ago(iso) {
+  if (!iso) return "";
+  const s = Math.max(0, (Date.now() - new Date(iso)) / 1000);
+  if (s < 60) return "adesso";
+  if (s < 3600) return `${Math.floor(s / 60)} min fa`;
+  if (s < 86400) return `${Math.floor(s / 3600)} h fa`;
+  return `${Math.floor(s / 86400)} g fa`;
+}
+function minsSince(iso) {
+  const m = Math.max(0, Math.floor((Date.now() - new Date(iso)) / 60000));
+  return m < 60 ? `${m} min` : `${Math.floor(m / 60)} h ${m % 60} min`;
+}
+function where(e) {
+  const p = [e.site];
+  if (e.zone) p.push(`Zona ${e.zone}${e.zone_name ? " · " + e.zone_name : ""}`);
+  if (hasArea(e)) p.push(partLabel(e));
+  if (e.user) p.push(`Utente ${e.user}`);
+  if (e.text) {   // solo la prima riga: il testo completo è nella scheda dell'allarme
+    const t = e.text.split("\n")[0];
+    p.push(t.length > 110 ? t.slice(0, 108) + "…" : t);
+  }
+  return p.join(" — ");
+}
+// la partizione 1 senza nome è quella di default delle centrali senza partizioni: non serve mostrarla
+const hasArea = (e) => !!e.area && e.area !== "0" && (!!e.area_name || e.area !== "1");
+const partLabel = (e) => `Partizione ${e.area}${e.area_name ? " · " + e.area_name : ""}`;
+const needsAck = (e) => ATTENTION.has(e.category) && !e.acked_at && !e.in_test;
+const telHref = (n) => "tel:" + String(n).replace(/[^\d+]/g, "");
+const isoDay = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+function mondayOf(d) {
+  const x = new Date(d.getFullYear(), d.getMonth(), d.getDate());
+  x.setDate(x.getDate() - ((x.getDay() + 6) % 7));
+  return x;
+}
+function untilLabel(until) {
+  if (!until) return "senza scadenza";
+  const d = new Date(until);
+  if (d.toDateString() === new Date().toDateString()) return `fino alle ${hhmm(until)}`;
+  return `fino al ${d.toLocaleDateString("it-IT", { day: "numeric", month: "numeric" })} ${hhmm(until)}`;
+}
+const shortUntil = (until) => (until ? new Date(until).toLocaleDateString("it-IT", { day: "numeric", month: "numeric" }) : "sempre");
+function initials(name) {
+  const w = String(name || "?").trim().split(/\s+/).filter(Boolean);
+  return (w.length > 1 ? w[0][0] + w[1][0] : (w[0] || "?").slice(0, 2)).toUpperCase();
+}
+function avColor(name) {
+  let h = 0;
+  for (const ch of String(name || "")) h = (h * 31 + ch.charCodeAt(0)) >>> 0;
+  return "c" + ((h % 6) + 1);
+}
+const avatarHtml = (user, full) => `<span class="av ${avColor(user)}" title="${esc(full || user)}">${esc(initials(full || user))}</span>`;
+const reduceMotion = () => matchMedia("(prefers-reduced-motion: reduce)").matches;
+
+// numeri che "salgono" come nel cruscotto del video
+function countUp(el, to) {
+  if (!el) return;
+  to = Number(to) || 0;
+  const from = Number(el.dataset.v || 0);
+  el.dataset.v = String(to);
+  if (from === to || reduceMotion() || document.hidden) { el.textContent = to; return; }
+  const t0 = performance.now(), dur = 750;
+  const step = (t) => {
+    if (el.dataset.v !== String(to)) return;
+    const k = Math.min(1, (t - t0) / dur);
+    el.textContent = Math.round(from + (to - from) * (1 - Math.pow(1 - k, 3)));
+    if (k < 1) requestAnimationFrame(step);
+  };
+  requestAnimationFrame(step);
+}
+function setGrow(el, n) {
+  el.style.setProperty("flex-grow", String(n || 0));
+  el.classList.toggle("zero", !n);
+}
+
+function toast(msg) {
+  const t = $("#toast");
+  t.textContent = msg;
+  t.classList.remove("hidden");
+  clearTimeout(toast.timer);
+  toast.timer = setTimeout(() => t.classList.add("hidden"), 2800);
+}
+
+async function api(path, { method = "GET", body } = {}) {
+  const opts = { method, headers: { "X-Requested-With": "siaip" } };
+  if (body !== undefined) {
+    opts.headers["Content-Type"] = "application/json";
+    opts.body = JSON.stringify(body);
+  }
+  const r = await fetch(path, opts);
+  if (r.status === 401 && !path.startsWith("/api/me/")) { location.href = "/login"; throw new Error("Accesso richiesto"); }
+  const d = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(d.error || `Errore ${r.status}`);
+  return d;
+}
+
+/* ------------------------------------------------------------------ eventi */
+function pills(e) {
+  let p = "";
+  const att = ATTENTION.has(e.category);
+  if (e.in_test) p += `<span class="pill test">TEST</span>`;
+  if (att && !e.acked_at && e.escalated_at) p += `<span class="pill late">Sollecito</span>`;
+  if (att && !e.acked_at && e.restored_at) p += `<span class="pill rest">Ripristinata</span>`;
+  if (att && !e.acked_at && e.taken_by) p += `<span class="pill taken">${esc(e.taken_by)}</span>`;
+  if (att && e.acked_at && e.outcome) p += `<span class="pill closed">${esc(state.outcomes[e.outcome] || e.outcome)}</span>`;
+  return p;
+}
+function evItem(e) {
+  const { t, d } = fmtTime(e.received_at);
+  const li = document.createElement("li");
+  li.className = `ev c-${e.category}` + (needsAck(e) ? " pending" : "") + (needsAck(e) && !e.taken_by ? " untaken" : "") +
+    (e.acked_at ? " acked" : "") + (e.in_test ? " intest" : "");
+  li.innerHTML = `
+    <div class="main"><span class="tag">${esc(CAT_LABEL[e.category] || e.category)}</span>${esc(e.description)}${pills(e)}${e.media ? `<span class="pill photo" title="Foto allegate">${IC.cam}${e.media}</span>` : ""}</div>
+    <div class="sub">${esc(where(e))}</div>
+    <div class="when"><strong>${t.slice(0, 5)}</strong>${d}</div>`;
+  li.addEventListener("click", () => openIncident(e.id));
+  return li;
+}
+
+function sortedPending() {
+  return [...state.pending.values()].sort((a, b) => (a.priority - b.priority) || (b.id - a.id));
+}
+
+function renderPending() {
+  const items = sortedPending();
+  const list = $("#pendingList");
+  list.replaceChildren(...items.map(evItem));
+  if (!items.length) list.innerHTML = `<li class="empty">✓ Nessun allarme aperto</li>`;
+  const n = items.length;
+  const badge = $("#pendingCount");
+  badge.textContent = n;
+  badge.classList.toggle("hidden", n === 0);
+  $("#ackAll").disabled = n === 0;
+  const untaken = items.filter((e) => !e.taken_by).length;
+  $("#pendingHint").textContent = n ? `${n} ${n > 1 ? "allarmi aperti" : "allarme aperto"}${untaken ? ` · ${untaken} da prendere in carico` : ""}` : "Nessun allarme da gestire";
+  const title = state.centerName || "Alarmio";
+  document.title = n ? `(${n}) ${title}` : title;
+  if (navigator.setAppBadge) (n ? navigator.setAppBadge(n) : navigator.clearAppBadge()).catch(() => {});
+  updateSound();
+  renderHome();
+}
+
+function renderSummary() {
+  const regs = state.accounts.filter((a) => a.registered);
+  const count = (f) => regs.filter(f).length;
+  const tiles = [
+    ["Impianti", regs.length, "", ""],
+    ["In linea", count((a) => a.state === "online"), "restore", ""],
+    ["Non in linea", count((a) => a.state === "offline"), "alarm", "offline"],
+    ["Inseriti", count((a) => a.arm_state === "armed" || a.arm_state === "partial"), "arm", "armed"],
+    ["Disinseriti", count((a) => a.arm_state === "disarmed"), "disarm", "disarmed"],
+    ["In test", count((a) => a.in_test), "fault", "test"],
+  ];
+  $("#summary").innerHTML = tiles.map(([l, n, c, f]) =>
+    `<div class="tile${f ? " click" : ""}${c ? " c-" + c : ""}" data-f="${f}"><b>${n}</b><span>${l}</span></div>`).join("");
+  $("#summary").querySelectorAll(".tile.click").forEach((t) => t.addEventListener("click", () => goCustomers(t.dataset.f)));
+}
+function goCustomers(filter) {
+  $("#custFilter").value = filter || "";
+  showView("customers");
+  renderCustomers();
+}
+
+function renderAll() {
+  const q = $("#logSearch").value.trim().toLowerCase();
+  const onlyAlarms = $("#logAlarms").checked;
+  const list = state.all.filter((e) => (!onlyAlarms || ATTENTION.has(e.category)) &&
+    (!q || [e.description, e.site, e.zone_name, e.area_name, e.user, e.code, e.account, e.text]
+      .some((v) => (v || "").toLowerCase().includes(q))));
+  $("#allList").replaceChildren(...list.map(evItem));
+  if (!list.length) $("#allList").innerHTML = `<li class="empty">${state.all.length ? "Nessun evento con questi filtri" : "Nessun evento"}</li>`;
+  if (state.feed === "events") renderFeed();
+}
+
+async function loadLog() {
+  const acc = state.logAccount ? `&account=${encodeURIComponent(state.logAccount)}` : "";
+  state.all = await api(`/api/events?limit=200${acc}`);
+  $("#more").disabled = false;
+  renderAll();
+}
+
+/* ------------------------------------------------------------------ cruscotto */
+function renderHome() {
+  if (state.view !== "home" || !state.me) return;
+  const items = sortedPending();
+  const untaken = items.filter((e) => !e.taken_by);
+  const regs = state.accounts.filter((a) => a.registered);
+  const on = regs.filter((a) => a.state === "online").length;
+  const off = regs.filter((a) => a.state === "offline").length;
+  const never = regs.length - on - off;
+
+  // riquadro verde scuro con il saluto
+  const h = new Date().getHours();
+  const greet = h < 13 ? "Buongiorno" : h < 18 ? "Buon pomeriggio" : "Buonasera";
+  const name = (state.me.full_name || state.me.username).split(" ")[0];
+  $("#heroTitle").innerHTML = `${greet}, <em>${esc(name)}</em>`;
+  $("#heroSub").innerHTML = items.length
+    ? `Ci sono <b>${items.length} ${items.length > 1 ? "allarmi aperti" : "allarme aperto"}</b>${untaken.length ? `, <b>${untaken.length}</b> da prendere in carico.` : ", tutti già in gestione."}`
+    : `Nessun allarme aperto. <b>${on}</b> impianti in linea su ${regs.length}${off ? `, <b>${off}</b> non in linea` : ""}.`;
+  $(".hero").classList.toggle("hot", untaken.length > 0);
+  $("#heroBtnTxt").textContent = untaken.length ? "Gestisci ora" : items.length ? "Vedi gli allarmi" : "Registro eventi";
+  const ops = state.operators;
+  const shown = ops.slice(0, 4).map((o) => avatarHtml(o.username, o.full_name)).join("");
+  $("#heroOps").innerHTML = shown + (ops.length > 4 ? `<span class="av more">+${ops.length - 4}</span>` : "");
+  $("#heroOpsTxt").textContent = `${ops.length} ${ops.length === 1 ? "operatore collegato" : "operatori collegati"}`;
+
+  // allarmi aperti
+  const taken = items.length - untaken.length;
+  countUp($("#kpiAlarmsN"), items.length);
+  const badge = $("#kpiAlarmsBadge");
+  badge.textContent = untaken.length ? `${untaken.length} da prendere` : items.length ? "in gestione" : "tutto ok";
+  badge.classList.toggle("hot", untaken.length > 0);
+  setGrow($("#kpiAlTaken"), items.length ? taken : 1);
+  setGrow($("#kpiAlFree"), untaken.length);
+  $("#kpiAlTakenN").textContent = taken;
+  $("#kpiAlFreeN").textContent = untaken.length;
+
+  // impianti in linea
+  countUp($("#kpiOnN"), on);
+  $("#kpiRegN").textContent = regs.length;
+  setGrow($("#kpiOnBar"), on); setGrow($("#kpiNeverBar"), never); setGrow($("#kpiOffBar"), off);
+  if (!regs.length) setGrow($("#kpiNeverBar"), 1);
+  const pct = (n) => (regs.length ? Math.round((n * 100) / regs.length) : 0) + "%";
+  $("#kpiOnP").textContent = pct(on); $("#kpiNeverP").textContent = pct(never); $("#kpiOffP").textContent = pct(off);
+
+  // inserimento
+  const armed = regs.filter((a) => a.arm_state === "armed").length;
+  const part = regs.filter((a) => a.arm_state === "partial").length;
+  const dis = regs.filter((a) => a.arm_state === "disarmed").length;
+  const max = Math.max(armed, part, dis, 1);
+  for (const [id, n] of [["Armed", armed], ["Part", part], ["Dis", dis]]) {
+    $(`#pb${id}N`).textContent = n;
+    $(`#pb${id}`).style.setProperty("height", `${12 + Math.round((88 * n) / max)}%`);
+  }
+
+  renderStats();
+  renderNext(items, untaken);
+  renderHomeDispatches();
+  const hp = $("#homePending");
+  hp.replaceChildren(...items.slice(0, 5).map(evItem));
+  if (!items.length) hp.innerHTML = `<li class="empty">✓ Nessun allarme aperto</li>`;
+  else if (items.length > 5) hp.insertAdjacentHTML("beforeend", `<li class="empty-mini">…e altri ${items.length - 5}</li>`);
+  renderNoticesStrip();
+  renderFeed();
+}
+
+function renderStats() {
+  const ticks = 40;
+  let a = 0, b = 0, minis;
+  if (state.statRange === "today") {
+    const t = (state.dash && state.dash.today) || {};
+    a = t.alarms || 0; b = t.events || 0;
+    $("#stLbl").textContent = "allarmi su eventi oggi";
+    minis = [[t.closed || 0, "Chiusi"], [t.avg_take_seconds != null ? fmtDur(t.avg_take_seconds) : "—", "Presa in carico media"],
+      [t.false || 0, "Falsi allarmi"]];
+  } else {
+    const w = state.week || [];
+    a = w.reduce((n, d) => n + d.alarms, 0); b = w.reduce((n, d) => n + d.events, 0);
+    $("#stLbl").textContent = "allarmi su eventi in settimana";
+    const today = isoDay(new Date());
+    const past = w.filter((d) => d.date <= today).length || 1;
+    const worst = w.reduce((m, d) => (d.alarms > (m ? m.alarms : 0) ? d : m), null);
+    minis = [[w.filter((d) => d.alarms > 0).length, "Giorni con allarmi"], [Math.round(b / past), "Eventi al giorno"],
+      [worst ? new Date(worst.date + "T12:00").toLocaleDateString("it-IT", { weekday: "short" }) : "—", "Giorno più pesante"]];
+  }
+  countUp($("#stA"), a);
+  countUp($("#stB"), b);
+  const al = b ? Math.max(a ? 1 : 0, Math.round((ticks * a) / b)) : 0;
+  $("#stTicks").innerHTML = Array.from({ length: ticks }, (_, i) => `<i class="${!b ? "" : i < al ? "al" : "on"}"></i>`).join("");
+  ["#stClosed", "#stTake", "#stFalse"].forEach((id, i) => {
+    $(id).textContent = minis[i][0];
+    $(id).nextElementSibling.textContent = minis[i][1];
+  });
+}
+
+function renderNext(items, untaken) {
+  const e = untaken[0] || items[0];
+  state.nextId = e ? e.id : null;
+  $("#nextBox").classList.toggle("hot", untaken.length > 0);
+  $("#nextIc").innerHTML = e ? IC.bell : IC.check;
+  if (e) {
+    $("#nextTitle").textContent = `${CAT_LABEL[e.category] || e.category}: ${e.description}`;
+    $("#nextSub").textContent = `${e.site} · ${ago(e.received_at)}${e.taken_by ? " · in gestione: " + e.taken_by : ""}`;
+  } else {
+    const last = state.all[0];
+    $("#nextTitle").textContent = "Nessun allarme da gestire";
+    $("#nextSub").textContent = last ? `Ultimo evento alle ${hhmm(last.received_at)} · ${last.site}` : "Tutto tranquillo";
+  }
+}
+
+function renderHomeDispatches() {
+  const ul = $("#homeDisp");
+  ul.innerHTML = state.dispatches.length ? state.dispatches.map((d) => `
+    <li data-ev="${d.event_id}"><b>${esc(d.patrol)} → ${esc(d.site)}</b>
+      <span>${d.arrived_at ? "sul posto da " + minsSince(d.arrived_at) : "in viaggio da " + minsSince(d.sent_at)}</span></li>`).join("")
+    : `<li class="empty-mini">Nessuna pattuglia in intervento</li>`;
+}
+
+function renderNoticesStrip() {
+  const n = state.notices;
+  $("#noticeN").textContent = n.length;
+  $("#homeNotices").innerHTML = n.length ? n.map((x) => `
+    <div class="ncard" data-cid="${x.customer_id}" title="${esc(untilLabel(x.until))} · ${esc(x.created_by)}">
+      <div class="thumb">${IC.warn}<span class="tl">${esc(shortUntil(x.until))}</span></div>
+      <b>${esc(x.name)}</b><p>${esc(x.text)}</p></div>`).join("")
+    : `<p class="empty-mini">Nessun avviso attivo. Si aggiungono dalla scheda dell'impianto (es. "cliente in ferie, chiavi dal vicino").</p>`;
+}
+
+function renderFeed() {
+  if (state.view !== "home") return;
+  document.querySelectorAll(".feed-tabs button").forEach((b) => b.classList.toggle("on", b.dataset.feed === state.feed));
+  $("#journalForm").classList.toggle("hidden", state.feed !== "journal" || !isStaff());
+  const ul = $("#feedList");
+  if (state.feed === "journal") {
+    ul.innerHTML = state.journal.length ? state.journal.map((j) => `
+      <li class="fi">${avatarHtml(j.user)}<div class="t">${esc(j.text)}</div>
+        <small>${esc(j.user)} · ${esc(fmtTime(j.at).d)} ${esc(hhmm(j.at))}</small>
+        ${j.user === state.me.username || isAdmin() ? `<button class="chip-btn act" data-del="${j.id}">Togli</button>` : ""}</li>`).join("")
+      : `<li class="empty-mini">Nessuna nota. Scrivi qui le consegne per chi fa il turno dopo.</li>`;
+  } else if (state.feed === "events") {
+    const ev = state.all.slice(0, 20);
+    ul.innerHTML = ev.length ? ev.map((e) => `
+      <li class="fi c-${esc(e.category)}"><span class="fic"></span>
+        <div class="t">${esc(CAT_LABEL[e.category] || e.category)} · ${esc(e.description)}</div>
+        <small>${esc(e.site)} · ${esc(hhmm(e.received_at))}</small>
+        <button class="chip-btn act" data-ev="${e.id}">Apri</button></li>`).join("")
+      : `<li class="empty-mini">Nessun evento</li>`;
+  } else {
+    ul.innerHTML = state.operators.length ? state.operators.map((o) => `
+      <li class="fi">${avatarHtml(o.username, o.full_name)}<div class="t">${esc(o.full_name || o.username)}</div>
+        <small>${esc(o.username)}${o.username === state.me.username ? " · sei tu" : ""}</small>
+        <span class="act dot ok"></span></li>`).join("")
+      : `<li class="empty-mini">Nessun operatore collegato</li>`;
+  }
+}
+
+async function loadDashboard() {
+  if (!isStaff()) return;
+  try {
+    const [d, week] = await Promise.all([api("/api/dashboard"), api("/api/stats/days")]);
+    state.dash = d;
+    state.week = week;
+    state.dispatches = d.dispatches;
+    state.notices = d.notices;
+    state.journal = d.journal;
+    state.operators = d.operators;
+  } catch { return; }
+  renderHome();
+  renderCustomers();
+}
+let dashTimer = null;
+function scheduleDash() {
+  clearTimeout(dashTimer);
+  dashTimer = setTimeout(() => { loadDashboard(); loadCalendar(); }, 2500);
+}
+
+async function loadCalendar() {
+  if (!isStaff()) return;
+  if (!state.cal.start) state.cal.start = mondayOf(new Date());
+  if (!state.cal.sel) state.cal.sel = isoDay(new Date());
+  try { state.cal.days = await api(`/api/stats/days?start=${isoDay(state.cal.start)}&days=7`); } catch { state.cal.days = []; }
+  renderCalendar();
+}
+function renderCalendar() {
+  const start = state.cal.start;
+  if (!start) return;
+  const mid = new Date(start); mid.setDate(mid.getDate() + 3);
+  $("#calTitle").textContent = mid.toLocaleDateString("it-IT", { month: "long", year: "numeric" });
+  const today = isoDay(new Date());
+  const by = Object.fromEntries(state.cal.days.map((d) => [d.date, d]));
+  let html = "";
+  for (let i = 0; i < 7; i++) {
+    const d = new Date(start); d.setDate(d.getDate() + i);
+    const iso = isoDay(d), s = by[iso] || { events: 0, alarms: 0 };
+    const dots = (s.events ? "<i></i>" : "") + (s.alarms ? '<i class="al"></i>' : "") + (s.alarms > 5 ? '<i class="al"></i>' : "");
+    html += `<button class="day${iso === today ? " today" : ""}${iso === state.cal.sel ? " sel" : ""}" data-d="${iso}">
+      ${esc(d.toLocaleDateString("it-IT", { weekday: "short" }).slice(0, 3))}<b>${d.getDate()}</b><span class="dots">${dots}</span></button>`;
+  }
+  $("#calDays").innerHTML = html;
+  const sel = by[state.cal.sel];
+  if (sel) {
+    const d = new Date(state.cal.sel + "T12:00");
+    $("#calInfo").innerHTML = `${esc(d.toLocaleDateString("it-IT", { weekday: "long", day: "numeric" }))}: <b>${sel.events}</b> eventi · <b>${sel.alarms}</b> allarmi
+      <button class="link" data-rep="${state.cal.sel}">Apri nel report</button>`;
+  } else {
+    $("#calInfo").textContent = "Tocca un giorno per vedere quanti eventi e allarmi ci sono stati.";
+  }
+}
+
+/* ------------------------------------------------------------------ banner + suono + voce */
+function showNextAlert() {
+  while (state.alertQueue.length && !state.pending.has(state.alertQueue[state.alertQueue.length - 1])) state.alertQueue.pop();
+  const id = state.alertQueue[state.alertQueue.length - 1];
+  const box = $("#alert");
+  if (!id || (state.incident && state.incident.event.id === id)) { box.classList.add("hidden"); return; }
+  const e = state.pending.get(id);
+  const { t, d } = fmtTime(e.received_at);
+  box.className = `alert c-${e.category}`;
+  const others = state.alertQueue.length - 1;
+  $("#alertCat").textContent = (CAT_LABEL[e.category] || e.category) + (others > 0 ? `  (+${others})` : "");
+  $("#alertDesc").textContent = e.description;
+  $("#alertWhere").textContent = where(e);
+  $("#alertTime").textContent = `${d} ${t}`;
+}
+
+const sound = {
+  ctx: null, timer: null, fast: null,
+  start(fast) {
+    if (this.timer && this.fast === fast) return;
+    this.stop();
+    try { this.ctx = this.ctx || new AudioContext(); this.ctx.resume(); } catch { return; }
+    this.fast = fast;
+    const beep = () => {
+      const o = this.ctx.createOscillator(), g = this.ctx.createGain();
+      o.type = "square"; o.frequency.value = fast ? 1046 : 660;
+      g.gain.setValueAtTime(0.0001, this.ctx.currentTime);
+      g.gain.exponentialRampToValueAtTime(0.25, this.ctx.currentTime + 0.02);
+      g.gain.exponentialRampToValueAtTime(0.0001, this.ctx.currentTime + 0.35);
+      o.connect(g).connect(this.ctx.destination);
+      o.start(); o.stop(this.ctx.currentTime + 0.4);
+    };
+    beep();
+    this.timer = setInterval(beep, fast ? 900 : 2500);
+  },
+  stop() { clearInterval(this.timer); this.timer = null; this.fast = null; },
+};
+// il suono continua finché c'è un allarme che nessuno ha preso in carico
+function updateSound() {
+  const untaken = [...state.pending.values()].filter((e) => !e.taken_by);
+  if (state.muted || !untaken.length || Date.now() < state.snoozeUntil) { sound.stop(); return; }
+  sound.start(untaken.some((e) => e.priority <= 2));
+}
+setInterval(updateSound, 5000);
+
+// la voce legge l'allarme (come la sintesi vocale dei software di centrale)
+function say(text) {
+  if (!("speechSynthesis" in window)) return;
+  const u = new SpeechSynthesisUtterance(text);
+  u.lang = "it-IT";
+  const v = speechSynthesis.getVoices().find((x) => (x.lang || "").toLowerCase().startsWith("it"));
+  if (v) u.voice = v;
+  speechSynthesis.speak(u);
+}
+function speakEvent(e) {
+  if (!state.voice) return;
+  const zone = e.zone ? `zona ${e.zone}${e.zone_name ? ", " + e.zone_name : ""}` : "";
+  say(`${CAT_LABEL[e.category] || ""}. ${e.site}. ${e.description}. ${zone}`);
+}
+
+/* ------------------------------------------------------------------ gestione allarme */
+async function openIncident(id) {
+  let d;
+  try { d = await api(`/api/events/${id}`); } catch (err) { toast(err.message); return; }
+  const same = state.incident && state.incident.event.id === d.event.id;
+  state.incident = d;
+  renderIncident();
+  if (!same) $("#incClose").classList.add("hidden");
+  $("#incident").classList.remove("hidden");
+  if (!same) $("#incident").scrollTop = 0;
+  showNextAlert();
+}
+function closeIncident() {
+  state.incident = null;
+  $("#incident").classList.add("hidden");
+  showNextAlert();
+}
+
+function renderIncident() {
+  const { event: e, notes, customer: c, recent } = state.incident;
+  const open = ATTENTION.has(e.category) && !e.acked_at;
+  $("#incTitle").textContent = e.site;
+  let status;
+  if (!ATTENTION.has(e.category)) status = "Evento informativo";
+  else if (e.acked_at) status = `Chiuso da ${e.acked_by || "?"} alle ${fmtFull(e.acked_at)} · ${state.outcomes[e.outcome] || e.outcome || ""}`;
+  else if (e.taken_by) status = `In gestione: ${e.taken_by} dalle ${hhmm(e.taken_at)}`;
+  else status = `APERTO · nessuno lo ha preso in carico`;
+  const box = $("#incHead");
+  box.className = `inc-head c-${e.category}`;
+  box.innerHTML = `
+    <div class="cat">${esc(CAT_LABEL[e.category] || e.category)}${e.in_test ? " · IMPIANTO IN TEST" : ""}</div>
+    <div class="desc">${esc(e.description)}</div>
+    ${e.zone ? `<div class="zone">Zona ${esc(e.zone)}${e.zone_name ? " · " + esc(e.zone_name) : ""}</div>` : ""}
+    ${hasArea(e) ? `<div class="zone">${esc(partLabel(e))}</div>` : ""}
+    ${e.user ? `<div class="zone">Utente ${esc(e.user)}</div>` : ""}
+    ${e.protocol === "SMTP" && e.text ? `<div class="zone">Email: ${esc(e.text.split("\n")[0])}</div>` : ""}
+    <div class="meta">${esc(fmtFull(e.received_at))} (${ago(e.received_at)}) · account ${esc(e.account)}</div>
+    <div class="meta"><b>${esc(status)}</b>
+      ${open && e.restored_at ? `<span class="pill">zona ripristinata alle ${esc(hhmm(e.restored_at))}</span>` : ""}
+      ${open && e.escalated_at ? `<span class="pill">sollecitato alle ${esc(hhmm(e.escalated_at))}</span>` : ""}</div>`;
+
+  // avvisi temporanei dell'impianto, in evidenza
+  $("#incNotices").innerHTML = ((c && c.notices) || []).map((n) => `
+    <div class="notice">${IC.warn}<div>${esc(n.text)}<small>${esc(untilLabel(n.until))} · inserito da ${esc(n.created_by)}</small></div></div>`).join("");
+
+  const me = state.me.username;
+  const take = $("#incTake");
+  take.classList.toggle("hidden", !open || e.taken_by === me);
+  take.textContent = e.taken_by ? `Subentro a ${e.taken_by}` : "Prendo in carico";
+  $("#incCloseBtn").classList.toggle("hidden", !open);
+  $("#incNoteForm").classList.toggle("hidden", !open && !ATTENTION.has(e.category));
+  $("#incQuick").classList.toggle("hidden", !open);
+
+  // cliente
+  const cc = $("#incCustomer");
+  if (!c) {
+    cc.innerHTML = `<h3>Impianto</h3><p>Account <b>${esc(e.account)}</b> non registrato tra i clienti.</p>
+      ${isAdmin() ? `<button class="btn small" id="incReg">Registra cliente</button>` : ""}`;
+    const b = $("#incReg");
+    if (b) b.addEventListener("click", () => { closeIncident(); openCustomer(null, e.account); });
+  } else {
+    const addr = [c.address, c.city].filter(Boolean).join(", ");
+    const acc = state.accounts.find((a) => a.account === c.account) || {};
+    const rows = [
+      ["Indirizzo", addr ? `${esc(addr)}<br><a href="https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(addr)}" target="_blank" rel="noopener">Apri mappa ↗</a>` : ""],
+      ["Telefono", c.phone ? `<a href="${telHref(c.phone)}">${esc(c.phone)}</a>` : ""],
+      ["Parola d'ordine", c.keyword ? `<span class="keyword">${esc(c.keyword)}</span>` : ""],
+      ["Centrale", esc(statusLine(acc))],
+      ["Inserimento", partStatesHtml(acc, c.partitions)],
+      ["Oggi", esc(c.today)],
+      ["Note", esc(c.notes)],
+    ].filter(([, v]) => v);
+    const cams = (c.camera_list || []).map((k) =>
+      `<a class="cam" href="${esc(k.url)}" target="_blank" rel="noopener noreferrer">${IC.cam}${esc(k.name)}</a>`).join("");
+    cc.innerHTML = `<h3>${esc(c.name)}</h3>
+      ${c.procedure ? `<div class="procedure"><b>Procedura</b>\n${esc(c.procedure)}</div>` : ""}
+      <dl>${rows.map(([k, v]) => `<dt>${k}</dt><dd>${v}</dd>`).join("")}</dl>
+      ${cams ? `<div class="cams">${cams}</div>` : ""}
+      <div class="form-actions"><button class="btn ghost small" id="incCust">Scheda cliente</button></div>`;
+    $("#incCust").addEventListener("click", () => openCustomer(c.id));
+  }
+
+  // rubrica
+  const list = (c && c.contact_list) || [];
+  const ol = $("#incContacts");
+  ol.innerHTML = list.length ? list.map((p, i) => `
+    <li><div class="who">${esc(p.name)} ${p.role ? `<small>· ${esc(p.role)}</small>` : ""}</div>
+      ${p.notes ? `<div class="cnote">${esc(p.notes)}</div>` : ""}
+      <div class="calls">
+        ${p.phone ? `<a class="call" href="${telHref(p.phone)}" data-i="${i}" data-n="${esc(p.phone)}">${IC.phone} ${esc(p.phone)}</a>` : ""}
+        ${p.phone2 ? `<a class="call alt" href="${telHref(p.phone2)}" data-i="${i}" data-n="${esc(p.phone2)}">${IC.phone} ${esc(p.phone2)}</a>` : ""}
+      </div></li>`).join("") : `<li class="empty">Nessun contatto in rubrica</li>`;
+  ol.querySelectorAll("a.call").forEach((a) => a.addEventListener("click", () => {
+    if (open && isStaff()) addNote(`Chiamata a ${list[a.dataset.i].name} (${a.dataset.n})`);
+  }));
+
+  renderIncidentDispatches();
+  renderIncidentMedia();
+
+  // cronologia
+  $("#incNotes").innerHTML = notes.length ? notes.map(noteItem).join("") : `<li class="muted">Nessuna nota</li>`;
+  const dn = $("#incNotes"); dn.scrollTop = dn.scrollHeight;
+
+  $("#incRecent").replaceChildren(...recent.filter((r) => r.id !== e.id).slice(0, 12).map(evItem));
+
+  const tech = [["Codice", e.code], ["Protocollo", `${e.protocol}${e.seq ? " · seq " + e.seq : ""}`],
+    ["Ora centrale", fmtFull(e.panel_time)], ["Da", e.remote], ["Testo", e.text], ["Frame", e.raw]].filter(([, v]) => v);
+  $("#incTech").innerHTML = tech.map(([k, v]) => `<dt>${k}</dt><dd class="mono">${esc(v)}</dd>`).join("");
+}
+/* foto arrivate via email: miniature e visione a tutto schermo */
+function renderIncidentMedia() {
+  const media = state.incident.media || [];
+  $("#incMediaBox").classList.toggle("hidden", !media.length);
+  $("#incMediaInfo").textContent = media.length ? `— ${media.length} ${media.length === 1 ? "foto" : "foto"} dal dispositivo` : "";
+  const grid = $("#incMedia");
+  grid.replaceChildren(...media.map((m, i) => {
+    const b = document.createElement("button");
+    b.type = "button";
+    b.className = "thumb";
+    b.title = m.name || `Immagine ${i + 1}`;
+    const img = document.createElement("img");
+    img.loading = "lazy";
+    img.alt = m.name || `Immagine ${i + 1}`;
+    img.src = m.url;
+    b.append(img);
+    b.addEventListener("click", () => openLightbox(media, i));
+    return b;
+  }));
+}
+const lb = { list: [], i: 0 };
+function openLightbox(list, i) {
+  lb.list = list; lb.i = i;
+  showLightbox();
+  $("#lightbox").classList.remove("hidden");
+}
+function showLightbox() {
+  const m = lb.list[lb.i];
+  if (!m) return;
+  $("#lbImg").src = m.url;
+  $("#lbImg").alt = m.name || "";
+  $("#lbOpen").href = m.url;
+  $("#lbCount").textContent = `${lb.i + 1} / ${lb.list.length}`;
+  $("#lbPrev").classList.toggle("invisible", lb.list.length < 2);
+  $("#lbNext").classList.toggle("invisible", lb.list.length < 2);
+}
+function stepLightbox(d) {
+  if (lb.list.length < 2) return;
+  lb.i = (lb.i + d + lb.list.length) % lb.list.length;
+  showLightbox();
+}
+function closeLightbox() { $("#lightbox").classList.add("hidden"); $("#lbImg").removeAttribute("src"); }
+$("#lbClose").addEventListener("click", closeLightbox);
+$("#lbPrev").addEventListener("click", () => stepLightbox(-1));
+$("#lbNext").addEventListener("click", () => stepLightbox(1));
+$("#lightbox").addEventListener("click", (ev) => { if (ev.target.id === "lightbox" || ev.target.id === "lbImg") closeLightbox(); });
+window.addEventListener("keydown", (ev) => {   // prima degli altri tasti: Esc chiude solo la foto
+  if ($("#lightbox").classList.contains("hidden")) return;
+  if (["Escape", "ArrowLeft", "ArrowRight"].includes(ev.key)) { ev.stopImmediatePropagation(); ev.preventDefault(); }
+  if (ev.key === "Escape") closeLightbox();
+  else if (ev.key === "ArrowLeft") stepLightbox(-1);
+  else if (ev.key === "ArrowRight") stepLightbox(1);
+}, true);
+
+const noteItem = (n) => `<li class="k-${esc(n.kind)}"><span class="at">${esc(fmtFull(n.at))} · ${esc(n.user)}</span>${esc(n.text)}</li>`;
+
+function renderIncidentDispatches() {
+  const { event: e, dispatches = [] } = state.incident;
+  const open = ATTENTION.has(e.category) && !e.acked_at;
+  $("#incDispatchBox").classList.toggle("hidden", !open && !dispatches.length);
+  $("#incDispatchForm").classList.toggle("hidden", !open || !isStaff());
+  const step = (label, at, cls) => `<div class="step ${cls}"><b>${at ? esc(hhmm(at)) : "—"}</b>${label}</div>`;
+  $("#incDispatches").innerHTML = dispatches.map((d) => {
+    const st = d.ended_at ? "Intervento concluso" : d.arrived_at ? `Sul posto da ${minsSince(d.arrived_at)}` : `In viaggio da ${minsSince(d.sent_at)}`;
+    const trip = d.arrived_at
+      ? ` · arrivata in ${Math.max(0, Math.round((new Date(d.arrived_at) - new Date(d.sent_at)) / 60000))} min` : "";
+    return `<li class="dsp">
+      <div class="dsp-top"><b>${esc(d.patrol)}</b><span>${esc(st)}${esc(trip)}</span></div>
+      <div class="steps">${step("Inviata", d.sent_at, "done")}
+        ${step("Arrivata", d.arrived_at, d.arrived_at ? "done" : d.ended_at ? "" : "now")}
+        ${step("Conclusa", d.ended_at, d.ended_at ? "done" : d.arrived_at ? "now" : "")}</div>
+      ${d.report ? `<p>${esc(d.report)}</p>` : ""}
+      ${!d.ended_at && isStaff() ? `<div class="dsp-act">
+        ${!d.arrived_at ? `<button type="button" class="btn small ok" data-arr="${d.id}">Arrivata sul posto</button>` : ""}
+        <button type="button" class="btn small dark" data-end="${d.id}">Intervento concluso…</button></div>` : ""}
+    </li>`;
+  }).join("");
+}
+
+async function addNote(text) {
+  const e = state.incident && state.incident.event;
+  if (!e || !text) return;
+  try { await api(`/api/events/${e.id}/notes`, { method: "POST", body: { text } }); } catch (err) { toast(err.message); }
+}
+
+async function takeIncident() {
+  const e = state.incident.event;
+  try {
+    const r = await api(`/api/events/${e.id}/take`, { method: "POST" });
+    if (!r.taken_by) toast("L'allarme è già stato chiuso");
+  } catch (err) { toast(err.message); }
+}
+
+async function closeIncidentWithOutcome(ev) {
+  ev.preventDefault();
+  const f = $("#incClose");
+  const outcome = f.elements.outcome.value;
+  if (!outcome) { toast("Scegli l'esito"); return; }
+  try {
+    await api(`/api/events/${state.incident.event.id}/close`, { method: "POST", body: { outcome, note: f.elements.note.value } });
+    toast("Allarme chiuso");
+    f.reset();
+    f.classList.add("hidden");
+    // passa al prossimo allarme aperto, se c'è
+    const next = sortedPending().find((x) => x.id !== state.incident.event.id);
+    if (next) openIncident(next.id); else closeIncident();
+  } catch (err) { toast(err.message); }
+}
+
+async function ackAll() {
+  const n = state.pending.size;
+  const note = prompt(`Chiudere tutti i ${n} allarmi aperti?\nScrivi il motivo (obbligatorio):`, "");
+  if (!note || !note.trim()) return;
+  try { await api(`/api/ack_all`, { method: "POST", body: { note } }); toast("Allarmi chiusi"); } catch (err) { toast(err.message); }
+}
+
+function applyUpdate(events) {
+  for (const e of events) {
+    if (needsAck(e)) state.pending.set(e.id, e); else state.pending.delete(e.id);
+    const i = state.all.findIndex((x) => x.id === e.id);
+    if (i >= 0) state.all[i] = e;
+    if (state.incident && state.incident.event.id === e.id) { state.incident.event = e; openIncident(e.id); }
+  }
+  renderPending(); renderAll(); showNextAlert();
+  scheduleDash();
+}
+
+function onEvent(e) {
+  if (!state.logAccount || state.logAccount === e.account) {
+    state.all.unshift(e);
+    if (state.all.length > 500) state.all.length = 500;
+  }
+  if (needsAck(e)) {
+    state.pending.set(e.id, e);
+    state.alertQueue.push(e.id);
+    state.snoozeUntil = 0;
+    showNextAlert();
+    notifyBrowser(e);
+    speakEvent(e);
+  }
+  renderPending(); renderAll();
+  if (state.editing && state.editing.account === e.account) loadCustomerEvents(e.account);
+  if (state.incident && state.incident.event.account === e.account) {
+    state.incident.recent.unshift(e);
+    renderIncident();
+  }
+  scheduleDash();
+}
+
+function onNote(n) {
+  if (state.incident && state.incident.event.id === n.event_id) {
+    state.incident.notes.push(n);
+    $("#incNotes").innerHTML = state.incident.notes.map(noteItem).join("");
+    const dn = $("#incNotes"); dn.scrollTop = dn.scrollHeight;
+  }
+}
+
+function onDispatch(d) {
+  state.dispatches = state.dispatches.filter((x) => x.id !== d.id);
+  if (!d.ended_at) state.dispatches.unshift(d);
+  // ricarica l'allarme aperto: si aggiornano la scheda della pattuglia e la cronologia
+  if (state.incident && state.incident.event.id === d.event_id) openIncident(d.event_id);
+  renderHome();
+}
+
+async function onNotices(account) {
+  scheduleDash();
+  if (state.editing && state.editing.id && state.editing.account === account) {
+    try { state.editing.notices = (await api(`/api/customers/${state.editing.id}`)).notices; renderCustNotices(); } catch {}
+  }
+  if (state.incident && state.incident.customer && state.incident.customer.account === account) openIncident(state.incident.event.id);
+}
+
+// notifica di sistema (telefono / PC) se la pagina non è in primo piano e non ci sono le push
+function notifyBrowser(e) {
+  if (!("Notification" in window) || Notification.permission !== "granted" || !document.hidden || state.pushOn) return;
+  try { new Notification(`${CAT_LABEL[e.category] || ""}: ${e.description}`, { body: where(e), tag: "ev" + e.id, requireInteraction: true }); } catch {}
+}
+
+/* ------------------------------------------------------------------ clienti */
+async function loadCustomers() {
+  const d = await api("/api/customers");
+  state.customers = d.customers;
+  state.unregistered = d.unregistered;
+  state.zoneTypes = d.zone_types;
+  mergeStatus();
+  renderCustomers();
+  renderCustomerSelects();
+}
+
+function mergeStatus() {
+  const by = Object.fromEntries(state.accounts.map((a) => [a.account, a]));
+  for (const c of state.customers) c.status = by[c.account] || c.status;
+  state.unregistered = state.accounts.filter((a) => !a.registered);
+}
+
+function statusLine(s) {
+  if (!s || !s.last_seen) return "Mai collegata";
+  return `${STATE_LABEL[s.state] || s.state} · ${ago(s.last_seen)}`;
+}
+// stato di inserimento per partizione: elenca anche le partizioni definite ma mai segnalate
+function partStatesHtml(s, defined = []) {
+  s = s || {};
+  const known = Object.fromEntries((s.partitions || []).map((p) => [p.area, p]));
+  if (known["0"]) return `<span class="arm ${known["0"].state}">${ARM_LABEL[known["0"].state]}</span> <span class="muted small">(tutto l'impianto · ${ago(known["0"].changed_at)})</span>`;
+  const rows = [];
+  const names = Object.fromEntries((defined || []).map((p) => [p.number, p.name]));
+  const areas = [...new Set([...(defined || []).map((p) => p.number), ...Object.keys(known)])]
+    .sort((a, b) => (parseInt(a, 10) || 0) - (parseInt(b, 10) || 0));
+  for (const a of areas) {
+    const k = known[a];
+    const name = names[a] || (k && k.name) || "";
+    rows.push(`<span class="pstate ${k ? k.state : "unknown"}" title="${k ? esc(k.detail || "") + " · " + esc(fmtFull(k.changed_at)) : "mai segnalata"}">` +
+      `<b>${esc(a)}</b>${name ? " " + esc(name) : ""} · ${k ? ARM_LABEL[k.state] : "?"}</span>`);
+  }
+  return rows.length ? `<span class="pstates">${rows.join("")}</span>` : `<span class="muted">non noto</span>`;
+}
+function partCount(s) {
+  const parts = ((s && s.partitions) || []).filter((p) => p.area !== "0");
+  if (parts.length < 2) return "";
+  const on = parts.filter((p) => p.state !== "disarmed").length;
+  return ` <span class="muted small">(${on}/${parts.length} partizioni inserite)</span>`;
+}
+const armHtml = (s) => (s && s.arm_state ? `<span class="arm ${s.arm_state}">${ARM_LABEL[s.arm_state]}</span>` : `<span class="muted">Stato inserimento non noto</span>`);
+
+function renderCustomers() {
+  const q = $("#custSearch").value.trim().toLowerCase();
+  const f = $("#custFilter").value;
+  const noticeBy = {};
+  for (const n of state.notices) noticeBy[n.customer_id] = (noticeBy[n.customer_id] || 0) + 1;
+  const match = (c) => {
+    const s = c.status || {};
+    if (q && ![c.name, c.account, c.city, c.address, c.phone].some((v) => (v || "").toLowerCase().includes(q))) return false;
+    if (f === "offline") return s.state === "offline";
+    if (f === "armed") return s.arm_state === "armed" || s.arm_state === "partial";
+    if (f === "disarmed") return s.arm_state === "disarmed";
+    if (f === "test") return s.in_test;
+    if (f === "alarm") return s.unacked > 0;
+    if (f === "notice") return !!noticeBy[c.id];
+    return true;
+  };
+  const list = state.customers.filter(match);
+  const ul = $("#custList");
+  ul.innerHTML = list.length ? "" : `<li class="empty">${state.customers.length ? "Nessun impianto trovato" : "Nessun impianto registrato"}</li>`;
+  for (const c of list) {
+    const s = c.status || {};
+    const st = s.state || "never";
+    const li = document.createElement("li");
+    li.className = `acc ${st}${s.unacked ? " alarm" : ""}`;
+    li.innerHTML = `
+      <div class="acc-top"><span class="acc-ic">${IC.home}</span>
+        <div><h3>${esc(c.name)}</h3><p>Account ${esc(c.account)}${c.aes_key ? " · AES" : ""}${c.city ? " · " + esc(c.city) : ""}</p></div>
+        ${noticeBy[c.id] ? `<span class="badge warn" title="Avvisi attivi">avviso</span>` : ""}${s.unacked ? `<span class="badge">${s.unacked}</span>` : ""}</div>
+      <div>${armHtml(s)}${partCount(s)}${s.in_test ? `<span class="pill test">TEST</span>` : ""}${c.today ? ` <span class="muted small">· oggi ${esc(c.today)}</span>` : ""}</div>
+      <div class="acc-foot"><span class="st"><span class="dot${st === "online" ? " ok" : st === "never" ? " never" : ""}"></span>${esc(STATE_LABEL[st] || st)}</span>
+        <span>${s.last_seen ? esc(ago(s.last_seen)) : ""}</span></div>`;
+    li.addEventListener("click", () => openCustomer(c.id));
+    ul.appendChild(li);
+  }
+  const unreg = state.unregistered;
+  $("#unregTitle").classList.toggle("hidden", !unreg.length);
+  const ur = $("#unregList");
+  ur.innerHTML = "";
+  for (const a of unreg) {
+    const li = document.createElement("li");
+    li.className = `acc unreg ${a.state}`;
+    li.innerHTML = `<div class="acc-top"><span class="acc-ic">${IC.warn}</span>
+        <div><h3>Account ${esc(a.account)}</h3><p>${esc(a.remote || "")}</p></div>${a.unacked ? `<span class="badge">${a.unacked}</span>` : ""}</div>
+      <div class="acc-foot"><span class="st">${esc(statusLine(a))}</span><span>${isAdmin() ? "Tocca per registrarlo" : ""}</span></div>`;
+    if (isAdmin()) li.addEventListener("click", () => openCustomer(null, a.account));
+    ur.appendChild(li);
+  }
+  const off = state.accounts.filter((a) => a.state === "offline").length;
+  const b = $("#offlineCount");
+  b.textContent = off;
+  b.classList.toggle("hidden", off === 0);
+  renderSummary();
+  renderHome();
+}
+
+function renderCustomerSelects() {
+  const opts = state.customers.map((c) => `<option value="${esc(c.account)}">${esc(c.name)} (${esc(c.account)})</option>`).join("");
+  for (const [sel, first] of [["#logFilter", "Tutti i clienti"], ["#repAccount", "Tutti"]]) {
+    const el = $(sel);
+    const cur = el.value;
+    el.innerHTML = `<option value="">${first}</option>` + opts;
+    el.value = cur;
+  }
+}
+
+function cell(label, html) { return `<td data-l="${esc(label)}">${html}</td>`; }
+function zoneRow(z = {}) {
+  const tr = document.createElement("tr");
+  const types = state.zoneTypes.map((t) => `<option value="${esc(t)}"${t === (z.type || "") ? " selected" : ""}>${t ? esc(t) : "— tipo —"}</option>`).join("");
+  tr.innerHTML =
+    cell("N.", `<input class="input mono" data-f="number" value="${esc(z.number)}" maxlength="4" inputmode="numeric">`) +
+    cell("Nome", `<input class="input" data-f="name" value="${esc(z.name)}" maxlength="80" placeholder="es. Ingresso">`) +
+    cell("Tipo", `<select class="input" data-f="type">${types}</select>`) +
+    cell("Partizione", `<input class="input" data-f="area" value="${esc(z.area)}" maxlength="4" inputmode="numeric" list="partList" placeholder="—">`) +
+    cell("Note", `<input class="input" data-f="notes" value="${esc(z.notes)}" maxlength="200">`) +
+    `<td><button type="button" class="rm admin-only" title="Togli">✕</button></td>`;
+  tr.querySelector(".rm").addEventListener("click", () => tr.remove());
+  return tr;
+}
+function partRow(p = {}) {
+  const tr = document.createElement("tr");
+  tr.innerHTML =
+    cell("N.", `<input class="input mono" data-f="number" value="${esc(p.number)}" maxlength="4" inputmode="numeric">`) +
+    cell("Nome", `<input class="input" data-f="name" value="${esc(p.name)}" maxlength="80" placeholder="es. Piano terra, Garage">`) +
+    cell("Note", `<input class="input" data-f="notes" value="${esc(p.notes)}" maxlength="200">`) +
+    `<td><button type="button" class="rm admin-only" title="Togli">✕</button></td>`;
+  tr.querySelector(".rm").addEventListener("click", () => { tr.remove(); refreshPartList(); });
+  tr.addEventListener("input", refreshPartList);
+  return tr;
+}
+// suggerimenti per la colonna "Partizione" delle zone
+function refreshPartList() {
+  $("#partList").innerHTML = rowsData($("#partRows")).filter((p) => p.number)
+    .map((p) => `<option value="${esc(p.number)}">${esc(p.name)}</option>`).join("");
+}
+function puRow(u = {}) {
+  const tr = document.createElement("tr");
+  tr.innerHTML =
+    cell("N.", `<input class="input mono" data-f="number" value="${esc(u.number)}" maxlength="4" inputmode="numeric">`) +
+    cell("Nome", `<input class="input" data-f="name" value="${esc(u.name)}" maxlength="80">`) +
+    `<td><button type="button" class="rm admin-only" title="Togli">✕</button></td>`;
+  tr.querySelector(".rm").addEventListener("click", () => tr.remove());
+  return tr;
+}
+function ctRow(p = {}) {
+  const tr = document.createElement("tr");
+  tr.innerHTML =
+    cell("Nome", `<input class="input" data-f="name" value="${esc(p.name)}" maxlength="80">`) +
+    cell("Ruolo", `<input class="input" data-f="role" value="${esc(p.role)}" maxlength="60" placeholder="titolare, vicino, custode…">`) +
+    cell("Telefono", `<input class="input" data-f="phone" value="${esc(p.phone)}" maxlength="40" inputmode="tel">`) +
+    cell("Altro tel.", `<input class="input" data-f="phone2" value="${esc(p.phone2)}" maxlength="40" inputmode="tel">`) +
+    cell("Note", `<input class="input" data-f="notes" value="${esc(p.notes)}" maxlength="200" placeholder="orari, ha le chiavi…">`) +
+    `<td><button type="button" class="rm admin-only" title="Togli">✕</button></td>`;
+  tr.querySelector(".rm").addEventListener("click", () => tr.remove());
+  return tr;
+}
+const rowsData = (tbody, key = "number") => [...tbody.querySelectorAll("tr")].map((tr) =>
+  Object.fromEntries([...tr.querySelectorAll("[data-f]")].map((i) => [i.dataset.f, i.value.trim()])))
+  .filter((r) => r[key] || r.name || r.phone);
+const nextNumber = (tbody) => Math.max(0, ...rowsData(tbody).map((r) => parseInt(r.number, 10) || 0)) + 1;
+const CUST_FIELDS = ["name", "account", "address", "city", "phone", "email", "keyword", "notes", "procedure", "aes_key",
+  "supervision_timeout", "schedule_grace", "closed_days", "cameras"];
+
+// orari di apertura: una riga per giorno, giorno vuoto = chiuso
+function renderSchedule(raw) {
+  let s = {};
+  try { s = raw ? JSON.parse(raw) : {}; } catch { s = {}; }
+  $("#schedRows").innerHTML = state.days.map((name, i) => {
+    const v = s[String(i + 1)];
+    return `<tr data-day="${i + 1}"><td>${esc(name)}</td>
+      <td><input class="input" type="time" data-p="0" value="${v ? esc(v[0]) : ""}" aria-label="Apertura ${esc(name)}"></td>
+      <td><input class="input" type="time" data-p="1" value="${v ? esc(v[1]) : ""}" aria-label="Chiusura ${esc(name)}"></td>
+      <td><button type="button" class="rm admin-only" title="Chiuso tutto il giorno" data-clear>✕</button></td></tr>`;
+  }).join("");
+}
+function scheduleData() {
+  const out = {};
+  for (const tr of $("#schedRows").querySelectorAll("tr")) {
+    const [o, c] = [...tr.querySelectorAll('input[type="time"]')].map((i) => i.value.slice(0, 5));
+    if (!o && !c) { out[tr.dataset.day] = null; continue; }
+    if (!o || !c) throw new Error(`${tr.cells[0].textContent}: manca l'orario di ${o ? "chiusura" : "apertura"}`);
+    out[tr.dataset.day] = [o, c];
+  }
+  return out;
+}
+
+async function openCustomer(id, account = "") {
+  let c = { account, name: "", zones: [], users: [], partitions: [], contact_list: [], supervision_timeout: 0,
+    schedule: "", schedule_grace: 30, check_open: 0, closed_days: "", cameras: "", notices: [] };
+  if (id) {
+    try { c = await api(`/api/customers/${id}`); } catch (err) { toast(err.message); return; }
+  }
+  state.editing = c;
+  const f = $("#custForm");
+  for (const k of CUST_FIELDS) f.elements[k].value = c[k] ?? "";
+  f.elements.check_open.checked = !!c.check_open;
+  $("#custTitle").textContent = id ? c.name : "Nuovo impianto";
+  $("#custErr").textContent = "";
+  renderCustLive();
+  renderCustNotices();
+  renderSchedule(c.schedule);
+  $("#zoneRows").replaceChildren(...c.zones.map(zoneRow));
+  $("#puRows").replaceChildren(...c.users.map(puRow));
+  $("#partRows").replaceChildren(...(c.partitions || []).map(partRow));
+  refreshPartList();
+  $("#ctRows").replaceChildren(...(c.contact_list || []).map(ctRow));
+  if (!c.zones.length && isAdmin()) $("#zoneRows").appendChild(zoneRow({ number: "1" }));
+  if (!(c.contact_list || []).length && isAdmin()) $("#ctRows").appendChild(ctRow());
+  // gli operatori vedono la scheda in sola lettura (ma possono mettere avvisi)
+  f.querySelectorAll("input, textarea, select").forEach((el) => { if (!el.classList.contains("keep")) el.disabled = !isAdmin(); });
+  f.querySelectorAll(".admin-only").forEach((el) => el.classList.toggle("hidden", !isAdmin()));
+  $("#custDelete").classList.toggle("hidden", !id || !isAdmin());
+  $("#custEventsBox").classList.toggle("hidden", !c.account);
+  if (c.account) loadCustomerEvents(c.account);
+  loadSmtpBox(c);
+  $("#custEditor").classList.remove("hidden");
+  $("#custEditor").scrollTop = 0;
+}
+
+/* accesso SMTP del cliente: dati da scrivere nella telecamera / NVR */
+async function loadSmtpBox(c) {
+  const box = $("#smtpBox");
+  box.classList.toggle("hidden", !c.id);
+  if (!c.id) return;
+  let d;
+  try { d = await api(`/api/customers/${c.id}/smtp`); } catch { box.classList.add("hidden"); return; }
+  if (!state.editing || state.editing.id !== c.id) return;
+  renderSmtpBox(c, d, "");
+}
+function renderSmtpBox(c, d, password) {
+  const s = d.server || {};
+  const login = d.login;
+  const ports = [...(s.ports || []).map((p) => `${p}${s.tls ? " (STARTTLS facoltativo)" : ""}`),
+    ...(s.tls_ports || []).map((p) => `${p} (SSL/TLS)`)].join(" · ");
+  const row = (k, v, copy) => `<dt>${k}</dt><dd><span class="mono">${esc(v)}</span>${copy ? ` <button type="button" class="btn tiny ghost" data-copy="${esc(v)}">Copia</button>` : ""}</dd>`;
+  let html = s.enabled ? "" : `<p class="notice-inline">${IC.warn} Il ricevitore email non è attivo sul server: va acceso nella configurazione.</p>`;
+  html += `<dl class="smtp-dl">
+    ${row("Server SMTP", s.hostname || "—", true)}
+    ${row("Porta", ports || "—", false)}
+    ${row("Utente", d.username, true)}
+    ${password ? row("Password", password, true) : `<dt>Password</dt><dd>${login ? "impostata" : "<b>non ancora creata</b>"}</dd>`}
+    <dt>Mittente / destinatario</dt><dd class="muted small">qualsiasi indirizzo (es. ${esc(d.username)}@${esc(s.hostname || "server")})</dd>
+    <dt>Ultima email</dt><dd>${login && login.last_used ? `${esc(fmtFull(login.last_used))} da ${esc(login.last_remote || "")}` : "nessuna"}</dd>
+  </dl>`;
+  if (password) html += `<p class="notice-inline ok">${IC.check} Copia ora la password: per sicurezza non verrà più mostrata.</p>`;
+  if (isAdmin()) {
+    html += `<div class="form-actions left">
+      <button type="button" class="btn small ${login ? "ghost" : "primary"}" id="smtpNew">${login ? "Genera nuova password" : "Crea password"}</button>
+      ${login ? `<button type="button" class="btn small danger" id="smtpOff">Disattiva</button>` : ""}</div>`;
+  }
+  const box = $("#smtpInfo");
+  box.innerHTML = html;
+  box.querySelectorAll("[data-copy]").forEach((b) => b.addEventListener("click", async () => {
+    try { await navigator.clipboard.writeText(b.dataset.copy); toast("Copiato"); } catch { toast("Copia non riuscita: selezionalo a mano"); }
+  }));
+  const nb = $("#smtpNew");
+  if (nb) nb.addEventListener("click", async () => {
+    if (login && !confirm("La password attuale smetterà di funzionare: andrà aggiornata nei dispositivi. Continuare?")) return;
+    try { const r = await api(`/api/customers/${c.id}/smtp`, { method: "POST" }); renderSmtpBox(c, r, r.password); }
+    catch (err) { toast(err.message); }
+  });
+  const ob = $("#smtpOff");
+  if (ob) ob.addEventListener("click", async () => {
+    if (!confirm("I dispositivi di questo impianto non potranno più inviare email alla centrale. Disattivare?")) return;
+    try { const r = await api(`/api/customers/${c.id}/smtp`, { method: "DELETE" }); renderSmtpBox(c, r, ""); }
+    catch (err) { toast(err.message); }
+  });
+}
+
+function renderCustLive() {
+  const c = state.editing;
+  const box = $("#custLive");
+  if (!c || !c.account) { box.innerHTML = ""; return; }
+  const s = state.accounts.find((a) => a.account === c.account);
+  let html = `<span class="chip">Centrale: <b>${esc(statusLine(s))}</b>${s && s.remote ? ` · ${esc(s.remote)}` : ""}</span>`;
+  if (c.id) {
+    html += `<span class="chip">${partStatesHtml(s, c.partitions)}${s && s.arm_changed_at ? ` <span class="muted small">ultimo cambio ${ago(s.arm_changed_at)}${s.arm_detail ? " · " + esc(s.arm_detail) : ""}</span>` : ""}</span>`;
+    if (c.today) html += `<span class="chip">Oggi: <b>${esc(c.today)}</b></span>`;
+    if (s && s.in_test) html += `<span class="chip"><span class="pill test">IN TEST</span> fino alle ${esc(fmtFull(s.test_until))}</span>`;
+    if (isStaff()) {
+      html += s && s.in_test
+        ? `<button type="button" class="btn small ok" data-test="0">Fine test</button>`
+        : `<span class="muted small">Mettere in test:</span>` + [1, 4, 24].map((h) => `<button type="button" class="btn small" data-test="${h}">${h} h</button>`).join("");
+    }
+  }
+  box.innerHTML = html;
+  box.querySelectorAll("[data-test]").forEach((b) => b.addEventListener("click", () => setTest(Number(b.dataset.test))));
+}
+
+function renderCustNotices() {
+  const c = state.editing;
+  $("#custNoticesBox").classList.toggle("hidden", !c || !c.id);
+  if (!c || !c.id) return;
+  const list = c.notices || [];
+  $("#custNotices").innerHTML = list.length ? list.map((n) => `
+    <li><div>${esc(n.text)}<small>${esc(untilLabel(n.until))} · ${esc(n.created_by)}</small></div>
+      ${isStaff() ? `<button type="button" class="rm" data-nid="${n.id}" title="Togli l'avviso">✕</button>` : ""}</li>`).join("")
+    : `<li class="none">Nessun avviso attivo</li>`;
+}
+async function addNotice() {
+  const c = state.editing;
+  const text = $("#noticeText").value.trim();
+  if (!c || !c.id) return;
+  if (!text) { toast("Scrivi l'avviso"); $("#noticeText").focus(); return; }
+  try {
+    await api(`/api/customers/${c.id}/notices`, { method: "POST", body: { text, hours: Number($("#noticeHours").value) } });
+    $("#noticeText").value = "";
+    toast("Avviso aggiunto");
+  } catch (err) { toast(err.message); }
+}
+
+async function setTest(hours) {
+  try {
+    await api(`/api/customers/${state.editing.id}/test`, { method: "POST", body: { hours } });
+    toast(hours ? `Impianto in test per ${hours} ore: gli allarmi non suonano` : "Test terminato");
+  } catch (err) { toast(err.message); }
+}
+
+async function loadCustomerEvents(account) {
+  try {
+    const ev = await api(`/api/events?limit=30&account=${encodeURIComponent(account)}`);
+    $("#custEvents").replaceChildren(...ev.map(evItem));
+    if (!ev.length) $("#custEvents").innerHTML = `<li class="empty">Nessun evento ricevuto</li>`;
+  } catch { /* ignora */ }
+}
+
+function closeCustomer() {
+  state.editing = null;
+  $("#custEditor").classList.add("hidden");
+}
+
+async function saveCustomer(ev) {
+  ev.preventDefault();
+  if (!isAdmin()) return;
+  const f = $("#custForm");
+  const data = Object.fromEntries(CUST_FIELDS.map((k) => [k, f.elements[k].value.trim()]));
+  data.supervision_timeout = parseInt(data.supervision_timeout || "0", 10) || 0;
+  data.schedule_grace = data.schedule_grace === "" ? 30 : parseInt(data.schedule_grace, 10);
+  data.check_open = f.elements.check_open.checked;
+  try { data.schedule = scheduleData(); } catch (err) {
+    $("#custErr").textContent = err.message;
+    $("#custEditor").scrollTop = 0;
+    return;
+  }
+  data.zones = rowsData($("#zoneRows"));
+  data.users = rowsData($("#puRows"));
+  data.partitions = rowsData($("#partRows"));
+  data.contact_list = rowsData($("#ctRows"), "name");
+  const btn = $("#custSave");
+  btn.disabled = true;
+  try {
+    const saved = state.editing.id
+      ? await api(`/api/customers/${state.editing.id}`, { method: "PUT", body: data })
+      : await api(`/api/customers`, { method: "POST", body: data });
+    toast(`Impianto ${saved.name} salvato`);
+    await loadCustomers();
+    openCustomer(saved.id);
+  } catch (err) {
+    $("#custErr").textContent = err.message;
+    $("#custEditor").scrollTop = 0;
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+async function deleteCustomer() {
+  const c = state.editing;
+  if (!c || !c.id) return;
+  if (!confirm(`Eliminare il cliente "${c.name}" con zone, rubrica e utenti?\nGli eventi già ricevuti restano nel registro.`)) return;
+  try {
+    await api(`/api/customers/${c.id}`, { method: "DELETE" });
+    toast("Cliente eliminato");
+    closeCustomer();
+    loadCustomers();
+  } catch (err) { $("#custErr").textContent = err.message; }
+}
+
+/* ------------------------------------------------------------------ report */
+function repParams() {
+  const f = $("#repForm");
+  const p = new URLSearchParams();
+  for (const k of ["from", "to", "account", "category", "outcome", "q"]) if (f.elements[k].value) p.set(k, f.elements[k].value);
+  return p.toString();
+}
+async function runReport(ev) {
+  if (ev) ev.preventDefault();
+  let d;
+  try { d = await api(`/api/report?${repParams()}`); } catch (err) { toast(err.message); return; }
+  const s = d.stats;
+  const att = [...ATTENTION].reduce((n, k) => n + (s.by_category[k] || 0), 0);
+  const tiles = [["Eventi", s.total, ""], ["Allarmi e guasti", att, "alarm"]];
+  if (s.avg_take_seconds != null) tiles.push(["Presa in carico media", fmtDur(s.avg_take_seconds), "arm"]);
+  tiles.push(["Interventi pattuglia", s.dispatches || 0, "disarm"]);
+  if (s.avg_arrival_seconds != null) tiles.push(["Arrivo medio pattuglia", fmtDur(s.avg_arrival_seconds), "disarm"]);
+  for (const [k, n] of Object.entries(s.by_outcome)) tiles.push([state.outcomes[k] || k, n, "restore"]);
+  for (const [k, n] of Object.entries(s.by_category)) if (ATTENTION.has(k)) tiles.push([CAT_LABEL[k] || k, n, k]);
+  $("#repStats").innerHTML = tiles.map(([l, n, c]) => `<div class="tile${c ? " c-" + c : ""}"><b>${esc(n)}</b><span>${esc(l)}</span></div>`).join("");
+
+  const sites = s.by_site || [];
+  const max = Math.max(1, ...sites.map((x) => x.alarms));
+  $("#repSites").innerHTML = sites.length
+    ? `<tr><th>Impianto</th><th class="n">Allarmi</th><th class="n">Falsi</th><th class="n">Reali</th><th class="n">Aperti</th></tr>` +
+      sites.map((x) => `<tr><td>${esc(x.site)} <span class="muted small">${esc(x.account)}</span><span class="mbar" data-w="${Math.round((100 * x.alarms) / max)}"></span></td>
+        <td class="n">${x.alarms}</td><td class="n">${x.false}</td><td class="n">${x.real}</td><td class="n">${x.open}</td></tr>`).join("")
+    : `<tr><td class="muted">Nessun allarme nel periodo</td></tr>`;
+  $("#repSites").querySelectorAll(".mbar").forEach((b) => b.style.setProperty("width", b.dataset.w + "%"));
+  const ops = s.by_operator || [];
+  $("#repOps").innerHTML = ops.length
+    ? `<tr><th>Operatore</th><th class="n">Gestiti</th><th class="n">Presa in carico</th></tr>` +
+      ops.map((o) => `<tr><td>${esc(o.user || "?")}</td><td class="n">${o.handled}</td><td class="n">${esc(fmtDur(o.avg_take_seconds))}</td></tr>`).join("")
+    : `<tr><td class="muted">Nessun allarme gestito nel periodo</td></tr>`;
+
+  $("#repList").replaceChildren(...d.events.map(evItem));
+  if (!d.events.length) $("#repList").innerHTML = `<li class="empty">Nessun evento nel periodo</li>`;
+  else if (s.total > d.events.length) $("#repList").insertAdjacentHTML("beforeend", `<li class="empty">Mostrati ${d.events.length} su ${s.total}: esporta il CSV per averli tutti</li>`);
+}
+function fmtDur(s) {
+  s = Math.round(s || 0);
+  if (s < 60) return `${s} s`;
+  if (s < 3600) return `${Math.floor(s / 60)} min ${s % 60} s`;
+  return `${Math.floor(s / 3600)} h ${Math.floor((s % 3600) / 60)} min`;
+}
+function initReport() {
+  const f = $("#repForm");
+  const to = new Date(), from = new Date(Date.now() - 6 * 86400000);
+  f.elements.from.value = isoDay(from);
+  f.elements.to.value = isoDay(to);
+  $("#repCategory").innerHTML = `<option value="">Tutti</option><option value="attention">Solo allarmi e guasti</option>` +
+    Object.entries(CAT_LABEL).map(([k, v]) => `<option value="${k}">${esc(v)}</option>`).join("");
+  $("#repOutcome").innerHTML = `<option value="">Tutti</option>` +
+    Object.entries(state.outcomes).map(([k, v]) => `<option value="${k}">${esc(v)}</option>`).join("");
+}
+function reportForDay(iso) {
+  const f = $("#repForm");
+  f.elements.from.value = iso;
+  f.elements.to.value = iso;
+  showView("report");
+  runReport();
+}
+
+/* ------------------------------------------------------------------ amministrazione */
+async function loadUsers() {
+  if (!isAdmin()) return;
+  const d = await api("/api/users");
+  state.users = d.users;
+  const ul = $("#userList");
+  ul.replaceChildren(...state.users.map((u) => {
+    const li = document.createElement("li");
+    li.className = `ev ${u.enabled ? "c-arm" : "c-test acked"}`;
+    const { t, d: dd } = fmtTime(u.last_login);
+    li.innerHTML = `<div class="main">${esc(u.username)}${u.full_name ? ` <span class="muted">· ${esc(u.full_name)}</span>` : ""}</div>
+      <div class="sub">${ROLE_LABEL[u.role] || u.role}${u.enabled ? "" : " · disattivato"}</div>
+      <div class="when">${u.last_login ? `ultimo accesso<strong>${dd} ${t.slice(0, 5)}</strong>` : "mai entrato"}</div>`;
+    li.addEventListener("click", () => openUser(u));
+    return li;
+  }));
+  $("#auditUser").innerHTML = `<option value="">Tutti gli utenti</option>` +
+    state.users.map((u) => `<option>${esc(u.username)}</option>`).join("") + `<option>monitor</option><option>sistema</option>`;
+}
+
+function openUser(u) {
+  state.editingUser = u || null;
+  const f = $("#userForm");
+  f.reset();
+  f.elements.username.value = u ? u.username : "";
+  f.elements.username.disabled = !!u;
+  f.elements.full_name.value = u ? u.full_name || "" : "";
+  f.elements.role.value = u ? u.role : "operator";
+  f.elements.enabled.checked = u ? !!u.enabled : true;
+  f.elements.password.required = !u;
+  $("#pwHint").textContent = u ? "(vuota = non cambiarla)" : "(almeno 8 caratteri)";
+  $("#userTitle").textContent = u ? `Utente ${u.username}` : "Nuovo utente";
+  $("#userDelete").classList.toggle("hidden", !u || u.id === state.me.id);
+  $("#userErr").textContent = "";
+  $("#userEditor").classList.remove("hidden");
+}
+
+async function saveUser(ev) {
+  ev.preventDefault();
+  const f = $("#userForm");
+  const data = { full_name: f.elements.full_name.value.trim(), role: f.elements.role.value, enabled: f.elements.enabled.checked };
+  if (f.elements.password.value) data.password = f.elements.password.value;
+  try {
+    if (state.editingUser) await api(`/api/users/${state.editingUser.id}`, { method: "PUT", body: data });
+    else await api(`/api/users`, { method: "POST", body: { ...data, username: f.elements.username.value.trim() } });
+    $("#userEditor").classList.add("hidden");
+    toast("Utente salvato");
+    loadUsers();
+  } catch (err) { $("#userErr").textContent = err.message; }
+}
+
+async function deleteUser() {
+  const u = state.editingUser;
+  if (!u || !confirm(`Eliminare l'utente ${u.username}?`)) return;
+  try {
+    await api(`/api/users/${u.id}`, { method: "DELETE" });
+    $("#userEditor").classList.add("hidden");
+    toast("Utente eliminato");
+    loadUsers();
+  } catch (err) { $("#userErr").textContent = err.message; }
+}
+
+function setPatrols(list) {
+  state.patrols = list || [];
+  $("#patrolList").innerHTML = state.patrols.map((p) => `<option value="${esc(p)}"></option>`).join("");
+}
+async function loadSettings() {
+  const s = await api("/api/settings");
+  const f = $("#sub-notify");
+  for (const [k, v] of Object.entries(s)) {
+    const el = f.elements[k];
+    if (!el || el instanceof RadioNodeList) continue;
+    if (el.type === "checkbox") el.checked = !!v; else el.value = v ?? "";
+  }
+  $("#notifyCats").innerHTML = Object.entries(CAT_LABEL).map(([k, v]) =>
+    `<label class="check"><input type="checkbox" data-cat="${k}"${(s.notify_categories || []).includes(k) ? " checked" : ""}> ${esc(v)}</label>`).join("");
+  setPatrols(String(s.patrols || "").split("\n").map((p) => p.trim()).filter(Boolean));
+}
+async function saveSettings(ev) {
+  ev.preventDefault();
+  const f = $("#sub-notify");
+  const data = {};
+  for (const el of f.querySelectorAll("input[name], select[name], textarea[name]")) data[el.name] = el.type === "checkbox" ? el.checked : el.value;
+  data.notify_categories = [...f.querySelectorAll("[data-cat]:checked")].map((x) => x.dataset.cat);
+  try {
+    await api("/api/settings", { method: "PUT", body: data });
+    $("#setErr").textContent = "";
+    toast("Impostazioni salvate");
+    loadSettings();
+  } catch (err) { $("#setErr").textContent = err.message; }
+}
+async function testSettings() {
+  $("#setErr").textContent = "Invio in corso…";
+  try { await api("/api/settings/test", { method: "POST" }); $("#setErr").textContent = ""; toast("Messaggio di prova inviato"); }
+  catch (err) { $("#setErr").textContent = err.message; }
+}
+
+async function loadAudit() {
+  const u = $("#auditUser").value;
+  const rows = await api(`/api/audit?limit=500${u ? "&user=" + encodeURIComponent(u) : ""}`);
+  $("#auditList").innerHTML = rows.length ? rows.map((r) => {
+    const { t, d } = fmtTime(r.at);
+    const bad = r.action === "login_fallito";
+    return `<li class="ev ${bad ? "c-alarm" : "c-info"}"><div class="main">${esc(AUDIT_LABEL[r.action] || r.action)} <span class="muted">· ${esc(r.user)}</span></div>
+      <div class="sub">${esc(r.detail || "")}${r.ip ? " · " + esc(r.ip) : ""}</div><div class="when"><strong>${t.slice(0, 5)}</strong>${d}</div></li>`;
+  }).join("") : `<li class="empty">Nessuna attività</li>`;
+}
+
+async function loadBackups() {
+  const rows = await api("/api/backups");
+  $("#backupList").innerHTML = rows.length ? rows.map((b) => {
+    const { t, d } = fmtTime(b.at);
+    return `<li class="ev c-restore"><div class="main">${esc(b.name)}</div><div class="sub">${(b.size / 1048576).toFixed(2)} MB ·
+      <a href="/api/backups/${encodeURIComponent(b.name)}" download>scarica</a></div><div class="when"><strong>${t.slice(0, 5)}</strong>${d}</div></li>`;
+  }).join("") : `<li class="empty">Ancora nessun backup</li>`;
+}
+
+function showSub(name) {
+  document.querySelectorAll(".subtab").forEach((x) => x.classList.toggle("active", x.dataset.sub === name));
+  document.querySelectorAll(".subpanel").forEach((v) => v.classList.toggle("active", v.id === "sub-" + name));
+  const load = { users: loadUsers, notify: loadSettings, audit: loadAudit, backup: loadBackups, receiver: loadReceiver }[name];
+  load().catch((err) => toast(err.message));
+}
+
+async function loadReceiver() {
+  const r = await api("/api/receiver");
+  const ok = r.sources.filter((s) => s.ok > 0).length;
+  const banned = r.sources.filter((s) => s.banned).length;
+  const tiles = [
+    [`${r.port}`, `Porta ricevitore (${[r.tcp && "TCP", r.udp && "UDP"].filter(Boolean).join(" + ")})`, "arm"],
+    [r.connections, "Connessioni TCP aperte", ""],
+    [ok, "Indirizzi con centrali valide", "restore"],
+    [banned, "Indirizzi bloccati", banned ? "alarm" : ""],
+  ];
+  let m = null;
+  try { m = await api("/api/smtp"); } catch { /* ricevitore email non disponibile */ }
+  if (m) {
+    tiles.push(
+      [m.enabled ? [...m.ports, ...(m.tls ? m.tls_ports : [])].join(" · ") : "spento",
+        m.enabled ? `Porte email ${m.tls ? "(cifratura attiva)" : "(senza certificato)"}` : "Ricezione email (si accende in config.toml)", m.enabled ? "arm" : ""],
+      [m.messages, `Email ricevute dall'avvio${m.last ? " · ultima " + hhmm(m.last) : ""}`, m.messages ? "restore" : ""],
+      [m.rejected, "Email o accessi rifiutati", m.rejected ? "fault" : ""]);
+  }
+  $("#rxInfo").innerHTML = tiles.map(([n, l, c]) => `<div class="tile${c ? " c-" + c : ""}"><b>${esc(n)}</b><span>${esc(l)}</span></div>`).join("");
+  $("#rxUnknown").checked = r.accept_unknown;
+  $("#rxBan").checked = r.ban_enabled;
+  $("#rxHelp").textContent = `Per le centrali fuori sede: sul router inoltra la porta ${r.port} (TCP e UDP) a questo server e nella centrale ` +
+    `imposta come ricevitore l'IP pubblico o il dominio, porta ${r.port}, protocollo SIA DC-09 con cifratura AES. ` +
+    `Su internet conviene togliere "Accetta centrali non registrate": così rispondono solo gli account dei clienti. ` +
+    `Un indirizzo che manda ${r.ban_limit} dati non validi in un minuto viene bloccato per ${r.ban_minutes} minuti.` +
+    (m && m.enabled ? ` Telecamere e NVR: server ${m.hostname}, porta ${m.ports.includes(587) ? 587 : m.ports[0]}` +
+      `${m.tls ? " (oppure 465 con SSL/TLS)" : ""}; utente e password sono nella scheda di ogni impianto.` : "");
+  $("#rxSources").innerHTML = r.sources.length ? r.sources.map((s) => {
+    const cls = s.banned ? "c-alarm" : s.ok ? "c-restore" : "c-fault";
+    return `<li class="ev ${cls}"><div class="main">${esc(s.ip)}${s.banned ? `<span class="pill">BLOCCATO</span>` : ""}${s.connections ? `<span class="pill taken">${s.connections} conn.</span>` : ""}</div>
+      <div class="sub">${s.ok} validi · ${s.bad} non validi${s.accounts.length ? " · account " + esc(s.accounts.join(", ")) : ""}${s.last_error ? " · ultimo errore: " + esc(s.last_error) : ""}</div>
+      <div class="when"><strong>${hhmm(s.last)}</strong>${s.banned ? `<button class="btn small" data-unban="${esc(s.ip)}">Sblocca</button>` : ago(s.last)}</div></li>`;
+  }).join("") : `<li class="empty">Nessun collegamento dall'avvio (${esc(fmtFull(r.started))})</li>`;
+  $("#rxSources").querySelectorAll("[data-unban]").forEach((b) => b.addEventListener("click", async (ev) => {
+    ev.stopPropagation();
+    try { await api("/api/receiver/unban", { method: "POST", body: { ip: b.dataset.unban } }); loadReceiver(); } catch (err) { toast(err.message); }
+  }));
+}
+async function saveRx(values) {
+  try { await api("/api/settings", { method: "PUT", body: values }); toast("Impostazione salvata"); loadReceiver(); }
+  catch (err) { toast(err.message); }
+}
+
+/* ------------------------------------------------------------------ app sul telefono: service worker e notifiche push */
+const isIOS = () => /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+const isStandalone = () => navigator.standalone === true || matchMedia("(display-mode: standalone)").matches;
+const pushCapable = () => window.isSecureContext && "serviceWorker" in navigator && "PushManager" in window && "Notification" in window;
+function b64uBytes(s) {
+  const b = atob(s.replace(/-/g, "+").replace(/_/g, "/") + "===".slice((s.length + 3) % 4));
+  return Uint8Array.from(b, (c) => c.charCodeAt(0));
+}
+async function swReg() {
+  if (!("serviceWorker" in navigator) || !window.isSecureContext) return null;
+  return (await navigator.serviceWorker.getRegistration("/")) || navigator.serviceWorker.register("/sw.js", { scope: "/" });
+}
+async function pushSubscription() {
+  try { const reg = await swReg(); return reg ? await reg.pushManager.getSubscription() : null; } catch { return null; }
+}
+
+async function renderPushBox() {
+  const box = $("#pushBox");
+  const install = isIOS()
+    ? `In Safari tocca <b>Condividi</b> (il quadrato con la freccia) → <b>Aggiungi alla schermata Home</b>, poi apri <b>Alarmio</b> dalla Home.`
+    : /Windows|Macintosh|Linux x86/.test(navigator.userAgent) && !/Android/.test(navigator.userAgent)
+      ? `Sul PC apri la pagina con <b>Edge</b> o <b>Chrome</b> e premi <b>Installa app</b> in alto (oppure l'icona con il monitor nella barra dell'indirizzo). ` +
+        `Alarmio diventa un'app con la sua finestra, l'icona nel menu Start e sulla barra delle applicazioni, il numero di allarmi sull'icona e le notifiche di Windows.`
+      : `Dal menu del browser scegli <b>Installa app</b> o <b>Aggiungi a schermata Home</b>.`;
+  if (!window.isSecureContext) {
+    box.innerHTML = `<p><b>Per le notifiche sull'iPhone serve l'indirizzo sicuro https://</b> (un dominio con certificato).
+      Adesso la pagina è aperta da <span class="mono">${esc(location.origin)}</span> e Apple non permette le notifiche push.</p>
+      <p>Puoi comunque mettere l'icona sulla Home: ${install} Con l'indirizzo https:// torni qui e attivi le notifiche.</p>`;
+    return;
+  }
+  if (isIOS() && !isStandalone()) {
+    box.innerHTML = `<p>Per installare l'app e ricevere gli allarmi anche con il telefono bloccato:</p><p>${install} Poi torna qui (tocca il tuo nome in alto) e attiva le notifiche.</p>`;
+    return;
+  }
+  if (!pushCapable()) {
+    box.innerHTML = `<p>Questo browser non supporta le notifiche push. Su iPhone serve iOS 16.4 o più recente e l'app aggiunta alla schermata Home.</p>`;
+    return;
+  }
+  if (Notification.permission === "denied") {
+    box.innerHTML = `<p>Le notifiche sono bloccate su questo dispositivo. Riattivale da <b>Impostazioni → Notifiche → Alarmio</b> (o dalle impostazioni del sito nel browser), poi riapri questa scheda.</p>`;
+    return;
+  }
+  let key = null;
+  try { key = await api("/api/push/key"); } catch { /* ignora */ }
+  const sub = await pushSubscription();
+  state.pushOn = !!sub;
+  const off = key && !key.enabled ? `<p class="muted small">Attenzione: l'amministratore ha spento le notifiche push in Gestione → Centrale e notifiche.</p>` : "";
+  box.innerHTML = sub
+    ? `<p>✓ <b>Notifiche attive su questo dispositivo.</b> Gli allarmi arrivano anche con l'app chiusa.</p>${off}
+       <div class="btns"><button type="button" class="btn small dark" id="pushTest">Invia una prova</button><button type="button" class="btn small ghost" id="pushOff">Disattiva</button></div>`
+    : `<p>Ricevi gli allarmi anche con l'app chiusa o il telefono bloccato, con suono e messaggio sullo schermo.</p>${off}
+       <div class="btns"><button type="button" class="btn small primary" id="pushOn">Attiva le notifiche su questo dispositivo</button></div>`;
+  if (!isStandalone() && !isIOS()) box.insertAdjacentHTML("beforeend", `<p class="muted small">${install}</p>`);
+  const on = $("#pushOn"), test = $("#pushTest"), offBtn = $("#pushOff");
+  if (on) on.addEventListener("click", enablePush);
+  if (test) test.addEventListener("click", async () => {
+    try { await api("/api/push/test", { method: "POST" }); toast("Notifica di prova inviata"); } catch (err) { toast(err.message); }
+  });
+  if (offBtn) offBtn.addEventListener("click", disablePush);
+}
+async function enablePush() {
+  try {
+    const perm = await Notification.requestPermission();
+    if (perm !== "granted") { toast("Permesso per le notifiche non concesso"); renderPushBox(); return; }
+    const { key } = await api("/api/push/key");
+    const reg = await swReg();
+    await navigator.serviceWorker.ready;
+    let sub = await reg.pushManager.getSubscription();
+    if (!sub) sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: b64uBytes(key) });
+    await api("/api/push/subscribe", { method: "POST", body: { subscription: sub.toJSON() } });
+    toast("Notifiche attivate");
+  } catch (err) { toast("Non riesco ad attivare le notifiche: " + err.message); }
+  renderPushBox();
+}
+async function disablePush() {
+  try {
+    const sub = await pushSubscription();
+    if (sub) {
+      await api("/api/push/unsubscribe", { method: "POST", body: { endpoint: sub.endpoint } });
+      await sub.unsubscribe();
+    }
+    toast("Notifiche disattivate su questo dispositivo");
+  } catch (err) { toast(err.message); }
+  renderPushBox();
+}
+function openFromUrl(url) {
+  const m = String(url || "").match(/#ev=(\d+)/);
+  if (m) openIncident(Number(m[1]));
+}
+
+/* ------------------------------------------------------------------ utente corrente e preferenze */
+function openMe() {
+  const m = state.me;
+  $("#meTitle").textContent = m.full_name || m.username;
+  const isMon = m.role === "monitor";
+  $("#meRole").textContent = `${ROLE_LABEL[m.role] || m.role} · ${m.username}${isMon ? " · accesso senza password da questo dispositivo" : ""}`;
+  document.querySelectorAll(".me-pw, #logout").forEach((el) => el.classList.toggle("hidden", isMon));
+  $("#meForm").reset();
+  $("#meErr").textContent = "";
+  $("#swSound").checked = !state.muted;
+  $("#swVoice").checked = state.voice;
+  $("#swDark").checked = state.theme === "dark";
+  renderPushBox();
+  $("#meSheet").classList.remove("hidden");
+}
+async function changePassword(ev) {
+  ev.preventDefault();
+  const f = $("#meForm");
+  try {
+    await api("/api/me/password", { method: "POST", body: { old: f.elements.old.value, new: f.elements.new.value } });
+    $("#meSheet").classList.add("hidden");
+    toast("Password cambiata");
+  } catch (err) { $("#meErr").textContent = err.message; }
+}
+async function logout() {
+  try { await api("/api/logout", { method: "POST" }); } catch {}
+  location.href = "/login";
+}
+
+function setMuted(v) {
+  state.muted = v;
+  localStorage.setItem("muted", v ? "1" : "0");
+  $("#mute").classList.toggle("off", v);
+  updateSound();
+}
+function setVoice(v) {
+  state.voice = v;
+  localStorage.setItem("voice", v ? "1" : "0");
+  $("#voice").classList.toggle("on", v);
+  if (v) say("Voce attivata");
+}
+function setTheme(t) {
+  state.theme = t === "dark" ? "dark" : "light";
+  localStorage.setItem("theme", state.theme);
+  document.documentElement.dataset.theme = state.theme;
+  $('meta[name="theme-color"]').setAttribute("content", state.theme === "dark" ? "#0a1311" : "#eaf4ee");
+  $("#theme").classList.toggle("off", state.theme === "dark");
+}
+
+/* ------------------------------------------------------------------ avvio + websocket */
+async function loadAll() {
+  const [pending, accounts] = await Promise.all([api("/api/events?unacked=1&limit=500"), api("/api/accounts")]);
+  state.pending = new Map(pending.map((e) => [e.id, e]));
+  state.accounts = accounts;
+  await Promise.all([loadLog(), loadCustomers(), loadDashboard(), loadCalendar()]);
+  renderPending(); showNextAlert();
+}
+
+let wsDelay = 1000, offlineTimer = null, firstLoad = true;
+// tiene acceso lo schermo (monitor, telefono in turno) quando il browser lo permette
+let wakeLock = null;
+async function keepAwake() {
+  try { if ("wakeLock" in navigator && !document.hidden && !wakeLock) { wakeLock = await navigator.wakeLock.request("screen"); wakeLock.addEventListener("release", () => { wakeLock = null; }); } } catch {}
+}
+document.addEventListener("visibilitychange", keepAwake);
+function setLink(ok) {
+  $("#link").classList.toggle("ok", ok);
+  $("#linkTxt").textContent = ok ? "In linea" : "Non collegato";
+}
+function connect() {
+  const ws = new WebSocket(`${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/ws`);
+  ws.onopen = async () => {
+    wsDelay = 1000;
+    setLink(true);
+    clearTimeout(offlineTimer);
+    $("#offlineBar").classList.add("hidden");
+    try { await loadAll(); } catch {}
+    if (firstLoad) {
+      firstLoad = false;
+      if (/^#ev=\d+$/.test(location.hash)) { openFromUrl(location.hash); history.replaceState(null, "", location.pathname); }
+    }
+  };
+  ws.onmessage = (m) => {
+    const msg = JSON.parse(m.data);
+    if (msg.type === "event") onEvent(msg.event);
+    else if (msg.type === "update") applyUpdate(msg.events);
+    else if (msg.type === "note") onNote(msg.note);
+    else if (msg.type === "dispatch") onDispatch(msg.dispatch);
+    else if (msg.type === "notices") onNotices(msg.account);
+    else if (msg.type === "presence") { state.operators = msg.operators || []; renderHome(); }
+    else if (msg.type === "journal") {
+      if (!state.journal.some((j) => j.id === msg.entry.id)) state.journal.unshift(msg.entry);
+      renderFeed();
+    } else if (msg.type === "journal_deleted") {
+      state.journal = state.journal.filter((j) => j.id !== msg.id);
+      renderFeed();
+    } else if (msg.type === "accounts") {
+      const sig = (l) => l.map((a) => a.account + a.registered).join();
+      const changed = sig(state.accounts) !== sig(msg.accounts);
+      state.accounts = msg.accounts;
+      mergeStatus(); renderCustomers();
+      if (state.editing) renderCustLive();
+      if (changed) loadCustomers().catch(() => {});
+    }
+  };
+  ws.onclose = () => {
+    setLink(false);
+    clearTimeout(offlineTimer);
+    offlineTimer = setTimeout(() => $("#offlineBar").classList.remove("hidden"), 5000);
+    setTimeout(async () => {
+      try { await api("/api/me"); } catch { return; }
+      connect();
+    }, wsDelay);
+    wsDelay = Math.min(wsDelay * 2, 15000);
+  };
+}
+
+function showView(name) {
+  if (!document.getElementById("view-" + name)) name = "home";
+  state.view = name;
+  document.querySelectorAll(".tab").forEach((x) => x.classList.toggle("active", x.dataset.view === name));
+  document.querySelectorAll(".view").forEach((v) => v.classList.toggle("active", v.id === "view-" + name));
+  const [title, sub] = VIEW_INFO[name] || ["", ""];
+  $("#viewTitle").textContent = title;
+  $("#viewSub").textContent = sub;
+  if (name === "home") { renderHome(); renderCalendar(); }
+  if (name === "admin") showSub(document.querySelector(".subtab.active").dataset.sub);
+  if (name === "report" && !$("#repList").children.length) runReport();
+  sessionStorage.setItem("view", name);
+}
+
+document.querySelectorAll(".tab").forEach((b) => b.addEventListener("click", () => showView(b.dataset.view)));
+document.querySelectorAll(".subtab").forEach((b) => b.addEventListener("click", () => showSub(b.dataset.sub)));
+document.querySelectorAll("[data-go]").forEach((el) => el.addEventListener("click", () => {
+  if (el.dataset.filter !== undefined) goCustomers(el.dataset.filter); else showView(el.dataset.go);
+}));
+$("#heroBtn").addEventListener("click", () => {
+  const untaken = sortedPending().filter((e) => !e.taken_by);
+  if (untaken.length) openIncident(untaken[0].id);
+  else showView(state.pending.size ? "pending" : "all");
+});
+$("#nextGo").addEventListener("click", () => (state.nextId ? openIncident(state.nextId) : showView("all")));
+$("#homeDisp").addEventListener("click", (ev) => {
+  const li = ev.target.closest("[data-ev]");
+  if (li) openIncident(Number(li.dataset.ev));
+});
+$("#homeNotices").addEventListener("click", (ev) => {
+  const c = ev.target.closest("[data-cid]");
+  if (c) openCustomer(Number(c.dataset.cid));
+});
+document.querySelectorAll(".seg-toggle button").forEach((b) => b.addEventListener("click", () => {
+  state.statRange = b.dataset.range;
+  document.querySelectorAll(".seg-toggle button").forEach((x) => x.classList.toggle("on", x === b));
+  renderStats();
+}));
+document.querySelectorAll(".feed-tabs button").forEach((b) => b.addEventListener("click", () => { state.feed = b.dataset.feed; renderFeed(); }));
+$("#feedList").addEventListener("click", async (ev) => {
+  const del = ev.target.closest("[data-del]"), open = ev.target.closest("[data-ev]");
+  if (open) openIncident(Number(open.dataset.ev));
+  if (del && confirm("Togliere questa nota dal diario?")) {
+    try { await api(`/api/journal/${del.dataset.del}`, { method: "DELETE" }); } catch (err) { toast(err.message); }
+  }
+});
+$("#journalForm").addEventListener("submit", async (ev) => {
+  ev.preventDefault();
+  const i = ev.target.elements.text;
+  const text = i.value.trim();
+  if (!text) return;
+  try { await api("/api/journal", { method: "POST", body: { text } }); i.value = ""; } catch (err) { toast(err.message); }
+});
+$("#calDays").addEventListener("click", (ev) => {
+  const d = ev.target.closest("[data-d]");
+  if (d) { state.cal.sel = d.dataset.d; renderCalendar(); }
+});
+$("#calInfo").addEventListener("click", (ev) => {
+  const r = ev.target.closest("[data-rep]");
+  if (r) reportForDay(r.dataset.rep);
+});
+for (const [id, delta] of [["#calPrev", -7], ["#calNext", 7]]) {
+  $(id).addEventListener("click", () => {
+    const s = new Date(state.cal.start); s.setDate(s.getDate() + delta);
+    state.cal.start = s;
+    loadCalendar();
+  });
+}
+
+$("#ackAll").addEventListener("click", ackAll);
+$("#alertOpen").addEventListener("click", () => {
+  const id = state.alertQueue.pop();
+  if (id) openIncident(id);
+});
+$("#alertLater").addEventListener("click", () => {
+  state.alertQueue = [];
+  state.snoozeUntil = Date.now() + 60000;   // silenzio per un minuto
+  showNextAlert(); updateSound();
+});
+$("#incBack").addEventListener("click", closeIncident);
+$("#incTake").addEventListener("click", takeIncident);
+$("#incCloseBtn").addEventListener("click", () => {
+  const f = $("#incClose");
+  f.classList.toggle("hidden");
+  if (!f.classList.contains("hidden")) f.elements.outcome.focus();
+});
+$("#incCloseCancel").addEventListener("click", () => $("#incClose").classList.add("hidden"));
+$("#incClose").addEventListener("submit", closeIncidentWithOutcome);
+$("#incNoteForm").addEventListener("submit", (ev) => {
+  ev.preventDefault();
+  const i = ev.target.elements.text;
+  addNote(i.value.trim());
+  i.value = "";
+});
+$("#incQuick").innerHTML = QUICK_NOTES.map((q) => `<button type="button">${esc(q)}</button>`).join("");
+$("#incQuick").querySelectorAll("button").forEach((b) => b.addEventListener("click", () => addNote(b.textContent)));
+$("#incDispatchForm").addEventListener("submit", async (ev) => {
+  ev.preventDefault();
+  const i = ev.target.elements.patrol;
+  const patrol = i.value.trim();
+  if (!patrol) { toast("Scrivi o scegli la pattuglia"); i.focus(); return; }
+  try {
+    await api(`/api/events/${state.incident.event.id}/dispatch`, { method: "POST", body: { patrol } });
+    i.value = "";
+    toast(`${patrol} inviata`);
+  } catch (err) { toast(err.message); }
+});
+$("#incDispatches").addEventListener("click", async (ev) => {
+  const arr = ev.target.closest("[data-arr]"), end = ev.target.closest("[data-end]");
+  try {
+    if (arr) await api(`/api/dispatches/${arr.dataset.arr}/arrive`, { method: "POST" });
+    if (end) {
+      const report = prompt("Com'è andato l'intervento? (cosa ha trovato la pattuglia)", "");
+      if (report === null) return;
+      await api(`/api/dispatches/${end.dataset.end}/end`, { method: "POST", body: { report } });
+    }
+  } catch (err) { toast(err.message); }
+});
+$("#more").addEventListener("click", async () => {
+  const last = state.all[state.all.length - 1];
+  if (!last) return;
+  const acc = state.logAccount ? `&account=${encodeURIComponent(state.logAccount)}` : "";
+  const older = await api(`/api/events?limit=200&before=${last.id}${acc}`);
+  state.all.push(...older);
+  renderAll();
+  if (!older.length) $("#more").disabled = true;
+});
+$("#logFilter").addEventListener("change", (e) => { state.logAccount = e.target.value; loadLog(); });
+$("#custSearch").addEventListener("input", renderCustomers);
+$("#custFilter").addEventListener("change", renderCustomers);
+$("#custNew").addEventListener("click", () => openCustomer(null));
+$("#custCancel").addEventListener("click", closeCustomer);
+$("#custForm").addEventListener("submit", saveCustomer);
+$("#custDelete").addEventListener("click", deleteCustomer);
+$("#noticeAdd").addEventListener("click", addNotice);
+$("#noticeText").addEventListener("keydown", (ev) => { if (ev.key === "Enter") { ev.preventDefault(); addNotice(); } });
+$("#custNotices").addEventListener("click", async (ev) => {
+  const b = ev.target.closest("[data-nid]");
+  if (!b || !confirm("Togliere questo avviso?")) return;
+  try { await api(`/api/notices/${b.dataset.nid}`, { method: "DELETE" }); toast("Avviso tolto"); } catch (err) { toast(err.message); }
+});
+$("#schedRows").addEventListener("click", (ev) => {
+  const b = ev.target.closest("[data-clear]");
+  if (b) b.closest("tr").querySelectorAll("input").forEach((i) => { i.value = ""; });
+});
+$("#schedCopy").addEventListener("click", () => {
+  const rows = [...$("#schedRows").querySelectorAll("tr")];
+  const src = [...rows[0].querySelectorAll("input")].map((i) => i.value);
+  rows.slice(1, 5).forEach((tr) => tr.querySelectorAll("input").forEach((i, k) => { i.value = src[k]; }));
+});
+$("#zoneAdd").addEventListener("click", () => {
+  const tr = zoneRow({ number: String(nextNumber($("#zoneRows"))) });
+  $("#zoneRows").appendChild(tr);
+  tr.querySelector('[data-f="name"]').focus();
+});
+$("#zoneBulk").addEventListener("click", () => {
+  const n = parseInt(prompt("Quante zone vuoi aggiungere?", "8") || "0", 10);
+  if (!(n > 0 && n <= 256)) return;
+  const start = nextNumber($("#zoneRows"));
+  for (let i = 0; i < n; i++) $("#zoneRows").appendChild(zoneRow({ number: String(start + i) }));
+});
+$("#puAdd").addEventListener("click", () => {
+  const tr = puRow({ number: String(nextNumber($("#puRows"))) });
+  $("#puRows").appendChild(tr);
+  tr.querySelector('[data-f="name"]').focus();
+});
+$("#partAdd").addEventListener("click", () => {
+  const tr = partRow({ number: String(nextNumber($("#partRows"))) });
+  $("#partRows").appendChild(tr);
+  refreshPartList();
+  tr.querySelector('[data-f="name"]').focus();
+});
+$("#logSearch").addEventListener("input", renderAll);
+$("#logAlarms").addEventListener("change", renderAll);
+$("#rxUnknown").addEventListener("change", (e) => saveRx({ accept_unknown: e.target.checked }));
+$("#rxBan").addEventListener("change", (e) => saveRx({ ban_enabled: e.target.checked }));
+$("#ctAdd").addEventListener("click", () => {
+  const tr = ctRow();
+  $("#ctRows").appendChild(tr);
+  tr.querySelector('[data-f="name"]').focus();
+});
+$("#repForm").addEventListener("submit", runReport);
+$("#repCsv").addEventListener("click", () => { location.href = `/api/report.csv?${repParams()}`; });
+$("#repPrint").addEventListener("click", () => window.print());
+$("#userNew").addEventListener("click", () => openUser(null));
+$("#userCancel").addEventListener("click", () => $("#userEditor").classList.add("hidden"));
+$("#userForm").addEventListener("submit", saveUser);
+$("#userDelete").addEventListener("click", deleteUser);
+$("#sub-notify").addEventListener("submit", saveSettings);
+$("#setTest").addEventListener("click", testSettings);
+$("#auditUser").addEventListener("change", () => loadAudit().catch((e) => toast(e.message)));
+$("#backupNow").addEventListener("click", async () => {
+  try { await api("/api/backups", { method: "POST" }); toast("Backup creato"); loadBackups(); } catch (err) { toast(err.message); }
+});
+$("#userBtn").addEventListener("click", openMe);
+$("#meClose").addEventListener("click", () => $("#meSheet").classList.add("hidden"));
+$("#meForm").addEventListener("submit", changePassword);
+$("#logout").addEventListener("click", logout);
+$("#railOut").addEventListener("click", () => { if (confirm("Uscire dalla centrale?")) logout(); });
+$("#mute").addEventListener("click", () => setMuted(!state.muted));
+$("#voice").addEventListener("click", () => setVoice(!state.voice));
+$("#theme").addEventListener("click", () => setTheme(state.theme === "dark" ? "light" : "dark"));
+$("#swSound").addEventListener("change", (e) => setMuted(!e.target.checked));
+$("#swVoice").addEventListener("change", (e) => setVoice(e.target.checked));
+$("#swDark").addEventListener("change", (e) => setTheme(e.target.checked ? "dark" : "light"));
+for (const id of ["#userEditor", "#meSheet"]) {
+  $(id).addEventListener("click", (ev) => { if (ev.target === $(id)) $(id).classList.add("hidden"); });
+}
+document.addEventListener("keydown", (ev) => {
+  if (ev.key !== "Escape") return;
+  for (const id of ["#userEditor", "#meSheet"]) if (!$(id).classList.contains("hidden")) return $(id).classList.add("hidden");
+  if (!$("#custEditor").classList.contains("hidden")) return closeCustomer();
+  if (!$("#incident").classList.contains("hidden")) return closeIncident();
+});
+document.addEventListener("pointerdown", () => { try { sound.ctx = sound.ctx || new AudioContext(); sound.ctx.resume(); } catch {} }, { once: true });
+window.addEventListener("hashchange", () => {
+  if (/^#ev=\d+$/.test(location.hash)) { openFromUrl(location.hash); history.replaceState(null, "", location.pathname); }
+});
+if ("serviceWorker" in navigator && window.isSecureContext) {
+  navigator.serviceWorker.register("/sw.js", { scope: "/" }).catch(() => {});
+  // tocco su una notifica push con l'app già aperta
+  navigator.serviceWorker.addEventListener("message", (ev) => {
+    if (ev.data && ev.data.type === "open") openFromUrl(ev.data.url);
+  });
+  pushSubscription().then((s) => { state.pushOn = !!s; });
+}
+
+/* ------------------------------------------------------------------ app per PC (Windows, Mac, Linux) */
+// Chrome ed Edge propongono l'installazione: la teniamo per il pulsante "Installa app" in alto
+let installPrompt = null;
+document.documentElement.classList.toggle("standalone", isStandalone());
+window.addEventListener("beforeinstallprompt", (ev) => {
+  ev.preventDefault();
+  installPrompt = ev;
+  $("#installBtn").classList.remove("hidden");
+});
+window.addEventListener("appinstalled", () => {
+  installPrompt = null;
+  $("#installBtn").classList.add("hidden");
+  toast("App installata: la trovi nel menu Start e puoi fissarla sulla barra delle applicazioni");
+});
+$("#installBtn").addEventListener("click", async () => {
+  if (!installPrompt) return;
+  installPrompt.prompt();
+  const { outcome } = await installPrompt.userChoice;
+  if (outcome === "accepted") $("#installBtn").classList.add("hidden");
+  installPrompt = null;
+});
+// l'app installata riaperta da una scorciatoia: va sulla vista richiesta invece di aprire un'altra finestra
+if ("launchQueue" in window) {
+  window.launchQueue.setConsumer((p) => {
+    if (!p || !p.targetURL || !state.me) return;
+    const u = new URL(p.targetURL);
+    const v = u.searchParams.get("vista");
+    if (v) showView(v);
+    if (/^#ev=\d+$/.test(u.hash)) openFromUrl(u.hash);
+  });
+}
+
+// tasti rapidi per chi lavora al PC: Alt+1…6 schede, Alt+A prossimo allarme, Alt+M audio, F2 cerca impianto
+const VIEW_KEYS = ["home", "pending", "all", "customers", "report", "admin"];
+window.addEventListener("keydown", (ev) => {
+  const typing = /^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement && document.activeElement.tagName);
+  if (ev.altKey && !ev.ctrlKey && !ev.metaKey) {
+    const n = Number(ev.key);
+    if (n >= 1 && n <= VIEW_KEYS.length) {
+      const tab = document.querySelector(`.tab[data-view="${VIEW_KEYS[n - 1]}"]`);
+      if (tab && !tab.classList.contains("hidden")) {
+        ev.preventDefault();
+        if (!$("#incident").classList.contains("hidden")) closeIncident();
+        showView(VIEW_KEYS[n - 1]);
+      }
+      return;
+    }
+    const k = ev.key.toLowerCase();
+    if (k === "a") {
+      ev.preventDefault();
+      const next = sortedPending().find((e) => !e.taken_by) || sortedPending()[0];
+      if (next) openIncident(next.id); else toast("Nessun allarme aperto");
+    } else if (k === "m") {
+      ev.preventDefault();
+      setMuted(!state.muted);
+      toast(state.muted ? "Audio spento" : "Audio acceso");
+    }
+    return;
+  }
+  if (ev.key === "F2" && !typing) {
+    ev.preventDefault();
+    showView("customers");
+    const s = document.querySelector("#view-customers input[type=search], #view-customers input");
+    if (s) s.focus();
+  }
+});
+
+function tick() {
+  const now = new Date();
+  $("#clock").textContent = now.toLocaleTimeString("it-IT", { hour: "2-digit", minute: "2-digit" });
+  $("#dateTxt").textContent = now.toLocaleDateString("it-IT", { weekday: "long", day: "numeric", month: "long" });
+}
+setInterval(tick, 5000); tick();
+setInterval(() => { renderCustomers(); if (state.editing) renderCustLive(); }, 60000);   // aggiorna "x min fa"
+setInterval(() => { loadDashboard(); loadCalendar(); }, 300000);
+setMuted(state.muted);
+$("#voice").classList.toggle("on", state.voice);
+setTheme(state.theme);
+
+(async () => {
+  try {
+    [state.me] = await Promise.all([api("/api/me"), api("/api/meta").then((m) => {
+      state.outcomesAll = m.outcomes;
+      CAT_LABEL = { ...CAT_LABEL, ...m.categories };
+      if (Array.isArray(m.days) && m.days.length === 7) state.days = m.days;
+      state.centerName = m.center_name || "";
+      if (state.centerName) VIEW_INFO.home[1] = `${state.centerName} · Alarmio`;
+      setPatrols(m.patrols);
+    })]);
+  } catch { return; }
+  state.outcomes = state.outcomesAll;   // nelle liste mostra anche "chiuso in blocco"
+  $("#incOutcome").innerHTML = `<option value="">— scegli —</option>` +
+    Object.entries(state.outcomesAll).filter(([k]) => k !== "bulk").map(([k, v]) => `<option value="${k}">${esc(v)}</option>`).join("");
+  const name = state.me.full_name || state.me.username;
+  $("#meName").textContent = name;
+  for (const id of ["#meAv", "#meAv2"]) {
+    $(id).textContent = initials(name);
+    $(id).classList.add(avColor(state.me.username));
+  }
+  document.querySelectorAll(".admin-only").forEach((el) => el.classList.toggle("hidden", !isAdmin()));
+  document.querySelectorAll(".staff-only").forEach((el) => el.classList.toggle("hidden", !isStaff()));
+  initReport();
+  // ?vista=... arriva dalle scorciatoie dell'app installata (menu Start / barra delle applicazioni)
+  const wanted = new URLSearchParams(location.search).get("vista");
+  if (wanted) history.replaceState(null, "", location.pathname + location.hash);
+  showView(wanted || sessionStorage.getItem("view") || "home");
+  keepAwake();
+  connect();
+})();

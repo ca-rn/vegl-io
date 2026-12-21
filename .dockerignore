@@ -1,0 +1,6 @@
+config
+data
+deploy
+*.md
+**/__pycache__
+*.db
