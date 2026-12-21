@@ -1,22 +1,22 @@
 #!/usr/bin/env bash
-# Alarmio — installazione veloce su un server Linux (Ubuntu, Debian, ecc.) con Docker.
+# Veglio — installazione veloce su un server Linux (Ubuntu, Debian, ecc.) con Docker.
 # Copyright (c) 2026 CA-RN.COM - Software gratuito, vedi LICENSE.
 #
-#   curl -fsSL https://raw.githubusercontent.com/ca-rn/alarmio/main/install.sh | sudo bash
+#   curl -fsSL https://raw.githubusercontent.com/ca-rn/veglio/main/install.sh | sudo bash
 #
 # Con HTTPS e ricezione email (il dominio deve già puntare all'IP del server):
-#   curl -fsSL https://raw.githubusercontent.com/ca-rn/alarmio/main/install.sh | sudo bash -s -- --domain allarmi.tuodominio.it --email
+#   curl -fsSL https://raw.githubusercontent.com/ca-rn/veglio/main/install.sh | sudo bash -s -- --domain allarmi.tuodominio.it --email
 #
 # Opzioni:
 #   --domain NOME   pagina in HTTPS con certificato Let's Encrypt automatico (porte 80 e 443)
 #   --email         riceve allarmi e foto via email da telecamere e NVR (porte 587 e 465)
-#   --dir CARTELLA  dove installare (predefinita /opt/alarmio)
+#   --dir CARTELLA  dove installare (predefinita /opt/veglio)
 #   --branch NOME   ramo da installare (predefinito main)
 # Rilanciato su un'installazione esistente la aggiorna: configurazione e dati restano.
 set -euo pipefail
 
-REPO="${ALARMIO_REPO:-https://github.com/ca-rn/alarmio.git}"
-BRANCH="main"; DIR="/opt/alarmio"; DOMAIN=""; EMAIL=0
+REPO="${VEGLIO_REPO:-https://github.com/ca-rn/veglio.git}"
+BRANCH="main"; DIR="/opt/veglio"; DOMAIN=""; EMAIL=0
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -51,11 +51,11 @@ systemctl enable --now docker >/dev/null 2>&1 || true
 
 # ------------------------------------------------------------------ codice
 if [[ -d "$DIR/.git" ]]; then
-  say "Aggiorno Alarmio in $DIR"
+  say "Aggiorno Veglio in $DIR"
   git -C "$DIR" fetch --depth 1 origin "$BRANCH"
   git -C "$DIR" reset --hard "origin/$BRANCH"
 else
-  say "Scarico Alarmio in $DIR"
+  say "Scarico Veglio in $DIR"
   git clone --depth 1 --branch "$BRANCH" "$REPO" "$DIR"
 fi
 cd "$DIR"
@@ -98,7 +98,7 @@ for _ in $(seq 1 30); do
   curl -fs "http://127.0.0.1:$WEB_PORT/healthz" >/dev/null 2>&1 && break
   sleep 1
 done
-curl -fs "http://127.0.0.1:$WEB_PORT/healthz" >/dev/null 2>&1 || fail "Alarmio non risponde: guarda 'docker compose logs siaip'"
+curl -fs "http://127.0.0.1:$WEB_PORT/healthz" >/dev/null 2>&1 || fail "Veglio non risponde: guarda 'docker compose logs siaip'"
 
 # primo amministratore, con password casuale mostrata una sola volta
 ADMIN_MSG=""
@@ -110,24 +110,24 @@ fi
 # ------------------------------------------------------------------ firewall
 if command -v ufw >/dev/null && ufw status | grep -q "Status: active"; then
   say "Apro le porte nel firewall (ufw)"
-  ufw allow "$RX_PORT/tcp" comment "Alarmio SIA DC-09" >/dev/null
-  ufw allow "$RX_PORT/udp" comment "Alarmio SIA DC-09" >/dev/null
+  ufw allow "$RX_PORT/tcp" comment "Veglio SIA DC-09" >/dev/null
+  ufw allow "$RX_PORT/udp" comment "Veglio SIA DC-09" >/dev/null
   if [[ -n "$DOMAIN" ]]; then
-    ufw allow 80/tcp comment "Alarmio certificato" >/dev/null
-    ufw allow 443/tcp comment "Alarmio HTTPS" >/dev/null
+    ufw allow 80/tcp comment "Veglio certificato" >/dev/null
+    ufw allow 443/tcp comment "Veglio HTTPS" >/dev/null
   else
-    ufw allow "$WEB_PORT/tcp" comment "Alarmio web" >/dev/null
+    ufw allow "$WEB_PORT/tcp" comment "Veglio web" >/dev/null
   fi
   if [[ $EMAIL -eq 1 ]]; then
-    ufw allow 587/tcp comment "Alarmio email" >/dev/null
-    ufw allow 465/tcp comment "Alarmio email TLS" >/dev/null
+    ufw allow 587/tcp comment "Veglio email" >/dev/null
+    ufw allow 465/tcp comment "Veglio email TLS" >/dev/null
   fi
 fi
 
 IP=$(hostname -I 2>/dev/null | awk '{print $1}')
 echo
 echo "================================================================"
-echo " Alarmio è in funzione"
+echo " Veglio è in funzione"
 echo "================================================================"
 if [[ -n "$DOMAIN" ]]; then echo " Pagina:        https://$DOMAIN"; else echo " Pagina:        http://$IP:$WEB_PORT"; fi
 echo " Centrali:      ${DOMAIN:-$IP} porta $RX_PORT (TCP/UDP, SIA DC-09)"

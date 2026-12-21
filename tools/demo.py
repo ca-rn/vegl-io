@@ -3,7 +3,7 @@
 Centrale DIMOSTRATIVA con dati finti: per provare la pagina, fare screenshot o presentare il prodotto.
 Non tocca la centrale vera: usa una cartella e porte sue (web 8099, SIA 11001, email 2525, solo 127.0.0.1).
 
-  python3 tools/demo.py /tmp/alarmio-demo        # crea la cartella, riempie i dati e avvia
+  python3 tools/demo.py /tmp/veglio-demo        # crea la cartella, riempie i dati e avvia
   poi apri http://127.0.0.1:8099  (utente "demo", password nel file credenziali-demo.txt della cartella)
 """
 import asyncio
@@ -108,7 +108,7 @@ def send_sia(seq: int, account: str, data: str):
 
 
 def main():
-    folder = Path(sys.argv[1] if len(sys.argv) > 1 else "alarmio-demo").resolve()
+    folder = Path(sys.argv[1] if len(sys.argv) > 1 else "veglio-demo").resolve()
     folder.mkdir(parents=True, exist_ok=True)
     db = folder / "demo.db"
     fresh = not db.exists()

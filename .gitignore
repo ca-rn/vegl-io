@@ -7,8 +7,8 @@ data/
 backups/
 
 # app Windows compilata e pacchetti (si pubblicano nelle Release)
-windows/Alarmio.exe
-windows/alarmio-url.txt
+windows/Veglio.exe
+windows/veglio-url.txt
 dist/
 
 # Python

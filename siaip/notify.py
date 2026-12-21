@@ -48,11 +48,11 @@ def settings_with_defaults(stored: dict) -> dict:
 
 
 def brand(settings: dict) -> str:
-    """Nome mostrato nei messaggi: quello della centrale, se impostato, altrimenti Alarmio."""
-    return str(settings.get("center_name") or "").strip() or "Alarmio"
+    """Nome mostrato nei messaggi: quello della centrale, se impostato, altrimenti Veglio."""
+    return str(settings.get("center_name") or "").strip() or "Veglio"
 
 
-def format_event(e: dict, cust: dict | None, page_url: str = "", name: str = "Alarmio") -> tuple[str, str]:
+def format_event(e: dict, cust: dict | None, page_url: str = "", name: str = "Veglio") -> tuple[str, str]:
     """(oggetto, testo) del messaggio."""
     cat = CATEGORY_LABEL.get(e.get("category"), e.get("category", ""))
     subject = f"{name} [{cat.upper()}] {e.get('site')} – {e.get('description')}"

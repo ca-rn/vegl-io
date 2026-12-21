@@ -22,7 +22,7 @@ services:
   # Caddy ottiene e rinnova da solo il certificato Let's Encrypt per il dominio in DOMAIN.
   caddy:
     image: caddy:2
-    container_name: alarmio-https
+    container_name: veglio-https
     profiles: ["https"]
     restart: unless-stopped
     network_mode: host

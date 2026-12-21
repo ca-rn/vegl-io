@@ -1,19 +1,19 @@
 <div align="center">
 
-<img src="siaip/static/icon-512.png" alt="Alarmio" width="120">
+<img src="siaip/static/icon-512.png" alt="Veglio" width="120">
 
-# Alarmio
+# Veglio
 
 ### Centrale di ricezione allarmi e centrale operativa, gratuita
 
-Riceve gli allarmi dalle centrali in **SIA DC-09** e dalle **telecamere via email con le foto**,<br>
+Riceve gli allarmi dalle centrali in **SIA DC-09** e dalle **telecamere via email con le foto**,
 e li fa gestire agli operatori da **browser, telefono e PC**.
 
 [![Gratuito](https://img.shields.io/badge/licenza-gratuita-2ea44f?style=flat-square)](LICENSE)
-[![Release](https://img.shields.io/github/v/release/ca-rn/alarmio?style=flat-square&label=versione&color=10302a)](https://github.com/ca-rn/alarmio/releases/latest)
+[![Release](https://img.shields.io/github/v/release/ca-rn/veglio?style=flat-square&label=versione&color=10302a)](https://github.com/ca-rn/veglio/releases/latest)
 [![Docker](https://img.shields.io/badge/Docker-pronto-2496ED?style=flat-square&logo=docker&logoColor=white)](#-installazione)
 [![Python](https://img.shields.io/badge/Python-3.11+-3776AB?style=flat-square&logo=python&logoColor=white)](#)
-[![Windows](https://img.shields.io/badge/app-Windows-0078D4?style=flat-square&logo=windows&logoColor=white)](https://github.com/ca-rn/alarmio/releases/latest)
+[![Windows](https://img.shields.io/badge/app-Windows-0078D4?style=flat-square&logo=windows&logoColor=white)](https://github.com/ca-rn/veglio/releases/latest)
 
 [**Installazione**](#-installazione) · [**Funzioni**](#-funzioni) · [**Configurazione**](#%EF%B8%8F-configurazione) · [**App**](#-app) · [**Licenza**](#-licenza)
 
@@ -64,7 +64,7 @@ e li fa gestire agli operatori da **browser, telefono e PC**.
 
 ```
  Centrali d'allarme ── SIA DC-09 · porta 10001 ──┐
-                                                  ├──►  Alarmio  ──►  operatori: browser · app Windows · iPhone/Android
+                                                  ├──►  Veglio  ──►  operatori: browser · app Windows · iPhone/Android
  Telecamere e NVR ──── email + foto · porta 587 ─┘   (Docker)    ──►  monitor sinottico in sala
 ```
 
@@ -72,17 +72,17 @@ e li fa gestire agli operatori da **browser, telefono e PC**.
 
 ## 🚀 Installazione
 
-Su un server o VPS **Linux** (Ubuntu, Debian…) basta un comando. Installa Docker se manca, scarica Alarmio,
+Su un server o VPS **Linux** (Ubuntu, Debian…) basta un comando. Installa Docker se manca, scarica Veglio,
 lo avvia e alla fine **mostra la password del primo amministratore**.
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/ca-rn/alarmio/main/install.sh | sudo bash
+curl -fsSL https://raw.githubusercontent.com/ca-rn/veglio/main/install.sh | sudo bash
 ```
 
 Con **HTTPS** e **ricezione email** (il dominio deve già puntare all'IP del server):
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/ca-rn/alarmio/main/install.sh | sudo bash -s -- --domain allarmi.tuodominio.it --email
+curl -fsSL https://raw.githubusercontent.com/ca-rn/veglio/main/install.sh | sudo bash -s -- --domain allarmi.tuodominio.it --email
 ```
 
 Per **aggiornare** si rilancia lo stesso comando: configurazione e dati restano.
@@ -91,8 +91,8 @@ Per **aggiornare** si rilancia lo stesso comando: configurazione e dati restano.
 <summary><b>Installazione manuale con Docker</b></summary>
 
 ```bash
-git clone https://github.com/ca-rn/alarmio.git
-cd alarmio
+git clone https://github.com/ca-rn/veglio.git
+cd veglio
 mkdir -p config && cp config.example.toml config/config.toml
 sudo docker compose up -d --build
 sudo docker exec -it siaip python -m siaip.admin add admin --role admin
@@ -209,7 +209,7 @@ e senza poter modificare nulla.
 
 | | |
 |:--|:--|
-| **Windows** | scarica [Alarmio-Windows.zip](https://github.com/ca-rn/alarmio/releases/latest), estrai e avvia `Alarmio.exe`: chiede l'indirizzo della centrale e si installa senza permessi di amministratore |
+| **Windows** | scarica [Veglio-Windows.zip](https://github.com/ca-rn/veglio/releases/latest), estrai e avvia `Veglio.exe`: chiede l'indirizzo della centrale e si installa senza permessi di amministratore |
 | **iPhone · Android** | apri la pagina e scegli *Aggiungi alla schermata Home*; attiva le notifiche dal menu utente |
 | **PC (Edge · Chrome)** | pulsante *Installa app* in alto nella pagina |
 
@@ -229,7 +229,7 @@ Usa il compilatore C# già presente in Windows: nessun download.
 ## 🧪 Provare senza impianti
 
 ```bash
-python3 tools/demo.py /tmp/alarmio-demo        # centrale dimostrativa con dati finti su http://127.0.0.1:8099
+python3 tools/demo.py /tmp/veglio-demo        # centrale dimostrativa con dati finti su http://127.0.0.1:8099
 python3 tools/simula_centrale.py --port 10001  # invia un allarme SIA DC-09
 python3 -m unittest discover -s tests          # test
 ```
@@ -254,23 +254,23 @@ python3 -m unittest discover -s tests          # test
 
 ## 📄 Licenza
 
-**Alarmio è gratuito.** Puoi installarlo e usarlo senza costi, anche per lavoro, per tutte le centrali e gli
+**Veglio è gratuito.** Puoi installarlo e usarlo senza costi, anche per lavoro, per tutte le centrali e gli
 impianti che vuoi, e puoi modificarlo.
 
 | ✅ Puoi | ❌ Non puoi |
 |:--|:--|
 | usarlo gratis, anche per la tua attività | venderlo o farlo pagare come prodotto |
-| modificarlo per le tue esigenze | togliere il nome Alarmio e il copyright CA-RN.COM |
+| modificarlo per le tue esigenze | togliere il nome Veglio e il copyright CA-RN.COM |
 | condividerlo gratis, citando questo repository | presentarlo come opera tua |
-| farti pagare installazione, assistenza e servizi | usare i nomi Alarmio e CA-RN.COM per altri prodotti |
+| farti pagare installazione, assistenza e servizi | usare i nomi Veglio e CA-RN.COM per altri prodotti |
 
-Testo completo in [LICENSE](LICENSE). Alarmio è fornito senza garanzie: chi lo usa per ricevere allarmi deve
+Testo completo in [LICENSE](LICENSE). Veglio è fornito senza garanzie: chi lo usa per ricevere allarmi deve
 verificarne il funzionamento e prevedere sistemi di riserva.
 
 <div align="center">
 
 ---
 
-**Alarmio** · © 2026 [CA-RN.COM](https://ca-rn.com)
+**Veglio** · © 2026 [CA-RN.COM](https://ca-rn.com)
 
 </div>

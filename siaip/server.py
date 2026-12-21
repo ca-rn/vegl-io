@@ -1,5 +1,5 @@
 """
-Alarmio: ricevitore SIA DC-09 + interfaccia web.
+Veglio: ricevitore SIA DC-09 + interfaccia web.
 
 Avvio:  python3 -m siaip.server -c config.toml
 """
@@ -849,7 +849,7 @@ def make_app(rx: Receiver, cfg: Config) -> web.Application:
 
     async def brand_info(_):
         """Pubblico: solo il nome della centrale, per la pagina di accesso."""
-        return web.json_response({"name": "Alarmio", "center_name": rx.settings.get("center_name", "")})
+        return web.json_response({"name": "Veglio", "center_name": rx.settings.get("center_name", "")})
 
     async def service_worker(_):
         return web.FileResponse(STATIC / "sw.js", headers={"Cache-Control": "no-cache", "Service-Worker-Allowed": "/"})
@@ -1512,7 +1512,7 @@ def make_app(rx: Receiver, cfg: Config) -> web.Application:
 
     @need("admin")
     async def settings_test(request):
-        errs = await notify.dispatch(rx.settings, "Prova notifiche Alarmio",
+        errs = await notify.dispatch(rx.settings, "Prova notifiche Veglio",
                                      f"Messaggio di prova inviato da {who(request)}.", force=True)
         audit(request, "prova_notifiche", "; ".join(errs) or "ok")
         if errs:
@@ -1714,7 +1714,7 @@ async def main_async(cfg: Config):
 
 
 def main():
-    ap = argparse.ArgumentParser(description="Alarmio (SIA DC-09)")
+    ap = argparse.ArgumentParser(description="Veglio (SIA DC-09)")
     ap.add_argument("-c", "--config", default="config.toml")
     ap.add_argument("-v", "--verbose", action="store_true")
     a = ap.parse_args()

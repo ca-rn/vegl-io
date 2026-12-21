@@ -22,7 +22,7 @@ const AUDIT_LABEL = {
 const QUICK_NOTES = ["Nessuna risposta", "Cliente avvisato", "Parola d'ordine corretta", "Falso allarme confermato dal cliente",
   "Inviata vigilanza", "Chiamato il 112"];
 const VIEW_INFO = {
-  home: ["Cruscotto", "Alarmio · centrale operativa"],
+  home: ["Cruscotto", "Veglio · centrale operativa"],
   pending: ["Allarmi", "Da gestire, in ordine di gravità"],
   all: ["Registro eventi", "Tutto quello che arriva dalle centrali"],
   customers: ["Impianti", "Clienti, zone, partizioni e stato in tempo reale"],
@@ -226,7 +226,7 @@ function renderPending() {
   $("#ackAll").disabled = n === 0;
   const untaken = items.filter((e) => !e.taken_by).length;
   $("#pendingHint").textContent = n ? `${n} ${n > 1 ? "allarmi aperti" : "allarme aperto"}${untaken ? ` · ${untaken} da prendere in carico` : ""}` : "Nessun allarme da gestire";
-  const title = state.centerName || "Alarmio";
+  const title = state.centerName || "Veglio";
   document.title = n ? `(${n}) ${title}` : title;
   if (navigator.setAppBadge) (n ? navigator.setAppBadge(n) : navigator.clearAppBadge()).catch(() => {});
   updateSound();
@@ -1461,10 +1461,10 @@ async function pushSubscription() {
 async function renderPushBox() {
   const box = $("#pushBox");
   const install = isIOS()
-    ? `In Safari tocca <b>Condividi</b> (il quadrato con la freccia) → <b>Aggiungi alla schermata Home</b>, poi apri <b>Alarmio</b> dalla Home.`
+    ? `In Safari tocca <b>Condividi</b> (il quadrato con la freccia) → <b>Aggiungi alla schermata Home</b>, poi apri <b>Veglio</b> dalla Home.`
     : /Windows|Macintosh|Linux x86/.test(navigator.userAgent) && !/Android/.test(navigator.userAgent)
       ? `Sul PC apri la pagina con <b>Edge</b> o <b>Chrome</b> e premi <b>Installa app</b> in alto (oppure l'icona con il monitor nella barra dell'indirizzo). ` +
-        `Alarmio diventa un'app con la sua finestra, l'icona nel menu Start e sulla barra delle applicazioni, il numero di allarmi sull'icona e le notifiche di Windows.`
+        `Veglio diventa un'app con la sua finestra, l'icona nel menu Start e sulla barra delle applicazioni, il numero di allarmi sull'icona e le notifiche di Windows.`
       : `Dal menu del browser scegli <b>Installa app</b> o <b>Aggiungi a schermata Home</b>.`;
   if (!window.isSecureContext) {
     box.innerHTML = `<p><b>Per le notifiche sull'iPhone serve l'indirizzo sicuro https://</b> (un dominio con certificato).
@@ -1481,7 +1481,7 @@ async function renderPushBox() {
     return;
   }
   if (Notification.permission === "denied") {
-    box.innerHTML = `<p>Le notifiche sono bloccate su questo dispositivo. Riattivale da <b>Impostazioni → Notifiche → Alarmio</b> (o dalle impostazioni del sito nel browser), poi riapri questa scheda.</p>`;
+    box.innerHTML = `<p>Le notifiche sono bloccate su questo dispositivo. Riattivale da <b>Impostazioni → Notifiche → Veglio</b> (o dalle impostazioni del sito nel browser), poi riapri questa scheda.</p>`;
     return;
   }
   let key = null;
@@ -1962,7 +1962,7 @@ setTheme(state.theme);
       CAT_LABEL = { ...CAT_LABEL, ...m.categories };
       if (Array.isArray(m.days) && m.days.length === 7) state.days = m.days;
       state.centerName = m.center_name || "";
-      if (state.centerName) VIEW_INFO.home[1] = `${state.centerName} · Alarmio`;
+      if (state.centerName) VIEW_INFO.home[1] = `${state.centerName} · Veglio`;
       setPatrols(m.patrols);
     })]);
   } catch { return; }

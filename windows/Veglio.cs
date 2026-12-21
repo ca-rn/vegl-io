@@ -1,4 +1,4 @@
-// Alarmio per Windows: apre la centrale in una finestra sua (motore di Edge), resta vicino all'orologio,
+// Veglio per Windows: apre la centrale in una finestra sua (motore di Edge), resta vicino all'orologio,
 // si avvia con Windows e riapre la finestra se viene chiusa per sbaglio, così gli allarmi non si perdono.
 // Si compila con il compilatore C# già presente in Windows (vedi windows\build.cmd): nessuna libreria da scaricare.
 using System;
@@ -10,23 +10,23 @@ using System.Threading;
 using System.Windows.Forms;
 using Microsoft.Win32;
 
-[assembly: System.Reflection.AssemblyTitle("Alarmio")]
-[assembly: System.Reflection.AssemblyProduct("Alarmio")]
-[assembly: System.Reflection.AssemblyDescription("Alarmio - centrale di ricezione allarmi")]
+[assembly: System.Reflection.AssemblyTitle("Veglio")]
+[assembly: System.Reflection.AssemblyProduct("Veglio")]
+[assembly: System.Reflection.AssemblyDescription("Veglio - centrale di ricezione allarmi")]
 [assembly: System.Reflection.AssemblyCompany("CA-RN.COM")]
 [assembly: System.Reflection.AssemblyCopyright("Copyright (c) 2026 CA-RN.COM")]
 [assembly: System.Reflection.AssemblyVersion("1.0.0.0")]
 [assembly: System.Reflection.AssemblyFileVersion("1.0.0.0")]
 
-namespace Alarmio
+namespace Veglio
 {
     static class Program
     {
-        const string AppName = "Alarmio";
+        const string AppName = "Veglio";
         const string RunKey = @"Software\Microsoft\Windows\CurrentVersion\Run";
         static readonly string DataDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), AppName);
         static readonly string InstallDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Programs", AppName);
-        static readonly string ConfigFile = Path.Combine(DataDir, "alarmio.ini");
+        static readonly string ConfigFile = Path.Combine(DataDir, "veglio.ini");
         static readonly string ProfileDir = Path.Combine(DataDir, "Edge");
 
         static NotifyIcon tray;
@@ -46,21 +46,21 @@ namespace Alarmio
         static void Main(string[] args)
         {
             bool first;
-            using (var mutex = new Mutex(true, "Local\\Alarmio.Desktop", out first))
+            using (var mutex = new Mutex(true, "Local\\Veglio.Desktop", out first))
             {
                 if (Array.IndexOf(args, "--uninstall") >= 0)
                 {
                     // dalle "App installate" di Windows
                     if (!first)
                     {
-                        MessageBox.Show("Chiudi prima Alarmio (icona vicino all'orologio → Esci), poi ripeti la disinstallazione.",
+                        MessageBox.Show("Chiudi prima Veglio (icona vicino all'orologio → Esci), poi ripeti la disinstallazione.",
                             AppName, MessageBoxButtons.OK, MessageBoxIcon.Information);
                         return;
                     }
                     Uninstall();
                     return;
                 }
-                var wake = new EventWaitHandle(false, EventResetMode.AutoReset, "Local\\Alarmio.Desktop.Show");
+                var wake = new EventWaitHandle(false, EventResetMode.AutoReset, "Local\\Veglio.Desktop.Show");
                 if (!first) { wake.Set(); return; }      // già aperta: la porta in primo piano
 
                 Application.EnableVisualStyles();
@@ -93,8 +93,8 @@ namespace Alarmio
         {
             if (!File.Exists(ConfigFile))
             {
-                // l'indirizzo può arrivare da un file alarmio-url.txt accanto all'exe (comodo per distribuirla già pronta)
-                string near = Path.Combine(Path.GetDirectoryName(Application.ExecutablePath), "alarmio-url.txt");
+                // l'indirizzo può arrivare da un file veglio-url.txt accanto all'exe (comodo per distribuirla già pronta)
+                string near = Path.Combine(Path.GetDirectoryName(Application.ExecutablePath), "veglio-url.txt");
                 if (File.Exists(near)) serverUrl = NormalizeUrl(File.ReadAllText(near));
                 return;
             }
@@ -128,7 +128,7 @@ namespace Alarmio
             string value = serverUrl.Length > 0 ? serverUrl : "https://";
             while (true)
             {
-                if (!InputBox("Alarmio", "Indirizzo della centrale (quello che apri nel browser):", ref value)) return false;
+                if (!InputBox("Veglio", "Indirizzo della centrale (quello che apri nel browser):", ref value)) return false;
                 string url = NormalizeUrl(value);
                 if (url.Length > 0) { serverUrl = url; SaveConfig(); return true; }
                 MessageBox.Show("Indirizzo non valido. Esempio: https://allarmi.miodominio.it", AppName, MessageBoxButtons.OK, MessageBoxIcon.Warning);
@@ -222,12 +222,12 @@ namespace Alarmio
         {
             tray = new NotifyIcon();
             try { tray.Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath); } catch { tray.Icon = SystemIcons.Shield; }
-            tray.Text = "Alarmio - centrale allarmi (c) CA-RN.COM";
+            tray.Text = "Veglio - centrale allarmi (c) CA-RN.COM";
             tray.Visible = true;
             tray.DoubleClick += (s, e) => ShowApp();
 
             var menu = new ContextMenuStrip();
-            var open = new ToolStripMenuItem("Apri Alarmio", null, (s, e) => ShowApp());
+            var open = new ToolStripMenuItem("Apri Veglio", null, (s, e) => ShowApp());
             open.Font = new Font(open.Font, FontStyle.Bold);
             menu.Items.Add(open);
             menu.Items.Add("Sinottico (schermo intero)", null, (s, e) => StartEdge(ProcessWindowStyle.Maximized, "/sinottico"));
@@ -247,11 +247,11 @@ namespace Alarmio
             {
                 if (AskServer()) { CloseEdge(); StartEdge(ProcessWindowStyle.Normal, "/"); }
             });
-            if (IsInstalled()) menu.Items.Add("Disinstalla Alarmio…", null, (s, e) => Uninstall());
+            if (IsInstalled()) menu.Items.Add("Disinstalla Veglio…", null, (s, e) => Uninstall());
             menu.Items.Add(new ToolStripSeparator());
             menu.Items.Add("Esci (gli allarmi non arrivano più qui)", null, (s, e) =>
             {
-                if (MessageBox.Show("Chiudendo Alarmio questo PC non riceve più gli allarmi. Uscire?", AppName,
+                if (MessageBox.Show("Chiudendo Veglio questo PC non riceve più gli allarmi. Uscire?", AppName,
                         MessageBoxButtons.YesNo, MessageBoxIcon.Warning) == DialogResult.Yes) Quit();
             });
             tray.ContextMenuStrip = menu;
@@ -307,20 +307,20 @@ namespace Alarmio
         static bool OfferInstall()
         {
             var r = MessageBox.Show(
-                "Installare Alarmio su questo computer?\n\n" +
+                "Installare Veglio su questo computer?\n\n" +
                 "• icona nel menu Start e sul desktop\n• avvio automatico con Windows\n• nessun permesso di amministratore\n\n" +
                 "Scegli No per usarla solo questa volta.", AppName, MessageBoxButtons.YesNo, MessageBoxIcon.Question);
             if (r != DialogResult.Yes) return false;
             try
             {
                 Directory.CreateDirectory(InstallDir);
-                string target = Path.Combine(InstallDir, "Alarmio.exe");
+                string target = Path.Combine(InstallDir, "Veglio.exe");
                 File.Copy(Application.ExecutablePath, target, true);
-                string near = Path.Combine(Path.GetDirectoryName(Application.ExecutablePath), "alarmio-url.txt");
-                if (File.Exists(near) && !File.Exists(ConfigFile)) File.Copy(near, Path.Combine(InstallDir, "alarmio-url.txt"), true);
+                string near = Path.Combine(Path.GetDirectoryName(Application.ExecutablePath), "veglio-url.txt");
+                if (File.Exists(near) && !File.Exists(ConfigFile)) File.Copy(near, Path.Combine(InstallDir, "veglio-url.txt"), true);
 
-                MakeShortcut(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Programs), "Alarmio.lnk"), target);
-                MakeShortcut(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory), "Alarmio.lnk"), target);
+                MakeShortcut(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Programs), "Veglio.lnk"), target);
+                MakeShortcut(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory), "Veglio.lnk"), target);
                 using (var k = Registry.CurrentUser.CreateSubKey(RunKey)) k.SetValue(AppName, "\"" + target + "\" --minimized");
                 WriteUninstallEntry(target);
 
@@ -329,7 +329,7 @@ namespace Alarmio
             }
             catch (Exception ex)
             {
-                MessageBox.Show("Installazione non riuscita: " + ex.Message + "\nAlarmio si apre lo stesso.", AppName,
+                MessageBox.Show("Installazione non riuscita: " + ex.Message + "\nVeglio si apre lo stesso.", AppName,
                     MessageBoxButtons.OK, MessageBoxIcon.Warning);
                 return false;
             }
@@ -342,18 +342,18 @@ namespace Alarmio
             dynamic sc = shell.CreateShortcut(lnk);
             sc.TargetPath = target;
             sc.WorkingDirectory = Path.GetDirectoryName(target);
-            sc.Description = "Alarmio - centrale di ricezione allarmi";
+            sc.Description = "Veglio - centrale di ricezione allarmi";
             sc.IconLocation = target + ",0";
             sc.Save();
         }
 
-        const string UninstallKey = @"Software\Microsoft\Windows\CurrentVersion\Uninstall\Alarmio";
+        const string UninstallKey = @"Software\Microsoft\Windows\CurrentVersion\Uninstall\Veglio";
 
         static void WriteUninstallEntry(string target)
         {
             using (var k = Registry.CurrentUser.CreateSubKey(UninstallKey))
             {
-                k.SetValue("DisplayName", "Alarmio");
+                k.SetValue("DisplayName", "Veglio");
                 k.SetValue("DisplayVersion", "1.0.0");
                 k.SetValue("Publisher", "CA-RN.COM");
                 k.SetValue("DisplayIcon", target + ",0");
@@ -366,13 +366,13 @@ namespace Alarmio
 
         static void Uninstall()
         {
-            if (MessageBox.Show("Disinstallare Alarmio da questo computer?", AppName, MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes)
+            if (MessageBox.Show("Disinstallare Veglio da questo computer?", AppName, MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes)
                 return;
             quitting = true;
             CloseEdge();
             SetAutostart(false);
-            try { File.Delete(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Programs), "Alarmio.lnk")); } catch { }
-            try { File.Delete(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory), "Alarmio.lnk")); } catch { }
+            try { File.Delete(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Programs), "Veglio.lnk")); } catch { }
+            try { File.Delete(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory), "Veglio.lnk")); } catch { }
             try { Registry.CurrentUser.DeleteSubKeyTree(UninstallKey, false); } catch { }
             // l'exe in uso si cancella dopo la chiusura, con un comando che aspetta qualche secondo
             var psi = new ProcessStartInfo("cmd.exe", "/c ping 127.0.0.1 -n 4 >nul & rmdir /s /q \"" + InstallDir + "\" & rmdir /s /q \"" + DataDir + "\"");

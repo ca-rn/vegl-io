@@ -2,7 +2,7 @@
 if (localStorage.getItem("theme") === "dark") document.documentElement.dataset.theme = "dark";
 const form = document.getElementById("login");
 const err = document.getElementById("err");
-// il nome della centrale che usa Alarmio (impostato in Gestione)
+// il nome della centrale che usa Veglio (impostato in Gestione)
 fetch("/api/brand").then((r) => r.json()).then((b) => {
   if (b.center_name) {
     document.getElementById("centerName").textContent = b.center_name;

@@ -1,4 +1,4 @@
-/* Alarmio — service worker dell'app:
+/* Veglio — service worker dell'app:
    mostra le notifiche push degli allarmi (iPhone dalla schermata Home, Android, PC)
    e al tocco apre l'allarme nella pagina. Nessuna cache: i dati devono essere sempre in tempo reale. */
 "use strict";
@@ -22,9 +22,9 @@ self.addEventListener("push", (ev) => {
   } catch {
     d = { body: ev.data ? ev.data.text() : "" };
   }
-  ev.waitUntil(self.registration.showNotification(d.title || "Alarmio", {
+  ev.waitUntil(self.registration.showNotification(d.title || "Veglio", {
     body: d.body || "",
-    tag: d.tag || "alarmio",
+    tag: d.tag || "veglio",
     renotify: true,
     requireInteraction: true,
     icon: "/static/icon-192.png",

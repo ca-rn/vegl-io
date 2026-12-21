@@ -1,7 +1,7 @@
 {
   "id": "/",
-  "name": "Alarmio",
-  "short_name": "Alarmio",
+  "name": "Veglio",
+  "short_name": "Veglio",
   "description": "Centrale operativa: allarmi SIA DC-09 ed email con foto, impianti, interventi e report",
   "lang": "it",
   "dir": "ltr",
