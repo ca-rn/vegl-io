@@ -159,15 +159,16 @@ def recovery_hash(code: str) -> str:
     return hashlib.sha256(code.strip().lower().replace(" ", "").encode()).hexdigest()
 
 
-def qr_svg(text: str) -> str:
-    """QR code in SVG se c'è la libreria segno (immagine Docker), altrimenti stringa vuota:
-    la pagina mostra comunque la chiave da scrivere nell'app."""
+def qr_image(text: str) -> str:
+    """QR code come immagine (data:image/svg+xml) se c'è la libreria segno (immagine Docker),
+    altrimenti stringa vuota: la pagina mostra comunque la chiave da scrivere nell'app.
+    È un'immagine e non un SVG nella pagina, così gli stili delle icone non lo deformano."""
     try:
         import segno
     except ImportError:
         return ""
     try:
-        return segno.make(text, error="m").svg_inline(scale=5, border=2, dark="#000", light="#fff")
+        return segno.make(text, error="m").svg_data_uri(scale=8, border=0, dark="#000", light="#fff")
     except Exception:            # noqa: BLE001 - un QR non riuscito non deve bloccare la configurazione
         return ""
 

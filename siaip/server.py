@@ -1179,7 +1179,7 @@ def make_app(rx: Centrale, cfg: Config) -> web.Application:
         u = store.get_user(t["uid"])
         t["secret"] = t["secret"] or auth.totp_secret()
         uri = auth.totp_uri(t["secret"], u["username"], notify.brand(rx.settings))
-        return web.json_response({"secret": t["secret"], "uri": uri, "qr": auth.qr_svg(uri)})
+        return web.json_response({"secret": t["secret"], "uri": uri, "qr": auth.qr_image(uri)})
 
     async def login_2fa(request):
         ip = client_ip(request)
@@ -1289,7 +1289,7 @@ def make_app(rx: Centrale, cfg: Config) -> web.Application:
         secret = auth.totp_secret()
         pending_totp[u["id"]] = (secret, time.monotonic() + 600)
         uri = auth.totp_uri(secret, u["username"], notify.brand(rx.settings))
-        return web.json_response({"secret": secret, "uri": uri, "qr": auth.qr_svg(uri)})
+        return web.json_response({"secret": secret, "uri": uri, "qr": auth.qr_image(uri)})
 
     async def my_2fa_enable(request):
         u = request[USER_KEY]

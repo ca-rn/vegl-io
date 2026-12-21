@@ -1024,7 +1024,7 @@ pre.cmd { white-space: pre-wrap; word-break: break-all; font-size: 12.5px; backg
 .perm-grid .check, .acc-pick .check { display: flex; gap: 8px; align-items: flex-start; margin: 5px 0; font-size: 14px; }
 .acc-pick { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 2px 14px; max-height: 260px; overflow-y: auto; margin-top: 6px; }
 .qr { display: flex; justify-content: center; margin: 10px 0; }
-.qr svg { width: 200px; height: 200px; background: #fff; padding: 8px; border-radius: 8px; }
+.qr img { width: 200px; height: 200px; background: #fff; padding: 12px; border-radius: 8px; image-rendering: pixelated; }
 .qr:empty { display: none; }
 .recovery-codes { columns: 2; font-family: ui-monospace, "SF Mono", Consolas, monospace; font-size: 15px; padding-left: 26px; margin: 10px 0; }
 .recovery-codes li { margin: 3px 0; }
@@ -1086,3 +1086,95 @@ pre.cmd { white-space: pre-wrap; word-break: break-all; font-size: 12.5px; backg
   body.print-compliance .table { font-size: 11px; border: 1px solid #ccc; }
   body.print-compliance .table td, body.print-compliance .table th { color: #000; border-color: #ccc; }
 }#siList .ev .sub, #rxList .ev .sub, #backupList .ev .sub, #monList .ev .sub { white-space: normal; overflow: visible; }
+
+/* ============================================================ accesso e doppia verifica
+   Riquadro stretto per password e codice; si allarga per collegare il telefono e salvare i codici. */
+.login-card { width: min(410px, 100%); padding: 28px 30px 22px; gap: 16px; transition: width .2s ease; }
+.login-card.wide { width: min(700px, 100%); }
+.login-head { display: flex; flex-direction: column; align-items: center; gap: 10px; }
+.login-title { text-align: center; }
+.login-title h1 { line-height: 1.1; }
+.login-title .login-sub { margin: 4px 0 0 !important; }
+.login-card.wide .login-head { flex-direction: row; gap: 14px; }
+.login-card.wide .login-title { text-align: left; }
+.login-card.wide .login-logo { width: 46px; height: 46px; }
+.login-card.wide .login-logo svg { width: 28px; height: 28px; }
+.login-card.wide h1 { font-size: 24px; text-align: left; }
+.login-card.wide .login-sub { text-align: left; margin: 0 !important; }
+
+/* avanzamento: password, telefono, codici */
+.mfa-steps { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; counter-reset: ms; }
+.mfa-steps li { counter-increment: ms; display: flex; align-items: center; gap: 8px; font-size: 13px; font-weight: 600; color: var(--muted);
+  padding-top: 9px; border-top: 3px solid var(--line2); }
+.mfa-steps li::before { content: counter(ms); display: grid; place-items: center; width: 20px; height: 20px; border-radius: 50%;
+  font: 700 11.5px/1 var(--display); background: var(--soft); color: var(--muted); flex: none; }
+.mfa-steps li.now { color: var(--ink); border-top-color: var(--accent); }
+.mfa-steps li.now::before { background: var(--accent); color: var(--accent-ink); }
+.mfa-steps li.done { color: var(--text); border-top-color: color-mix(in srgb, var(--accent) 45%, var(--line2)); }
+.mfa-steps li.done::before { content: "✓"; background: var(--mint3); color: var(--accent); }
+
+.step-intro h2 { margin: 0 0 4px; font: 600 21px/1.2 var(--display); color: var(--ink); letter-spacing: .1px; }
+.step-intro .login-help { margin: 0; }
+.step-links { display: flex; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
+.linkbtn { background: none; border: 0; padding: 4px 0; color: var(--muted); font-size: 13.5px; text-decoration: underline;
+  text-underline-offset: 3px; text-decoration-color: var(--line2); }
+.linkbtn:hover { color: var(--ink); text-decoration-color: currentColor; }
+
+/* codice di 6 cifre */
+.input.otp { height: 58px; text-align: center; font: 600 28px/1 ui-monospace, "Cascadia Mono", "SF Mono", Consolas, monospace;
+  letter-spacing: .45em; padding: 0 0 0 .45em; color: var(--ink); }
+.input.otp::placeholder { color: var(--line2); }
+.input.otp.rc { font-size: 22px; letter-spacing: .12em; padding: 0; }
+.otp-row { display: grid; grid-template-columns: 1fr auto; gap: 10px; }
+.otp-row .btn { height: 58px; padding: 0 26px; font-family: var(--display); font-size: 17px; letter-spacing: .3px; }
+
+/* collegamento del telefono: QR a sinistra, istruzioni a destra */
+.pair { display: grid; grid-template-columns: auto 1fr; gap: 22px; align-items: center;
+  border: 1px solid var(--card-b); background: var(--raised); border-radius: 10px; padding: 18px; }
+.no-qr .pair { grid-template-columns: 1fr; }
+.qr-tile { margin: 0; background: #fff; padding: 14px; border-radius: 8px; line-height: 0; }
+.qr-tile img { width: 216px; height: 216px; image-rendering: pixelated; display: block; }
+.pair-howto { list-style: none; margin: 0; padding: 0; counter-reset: ph; display: flex; flex-direction: column; gap: 14px; }
+.pair-howto li { counter-increment: ph; position: relative; padding-left: 38px; font-size: 14px; line-height: 1.4; }
+.pair-howto li::before { content: counter(ph); position: absolute; left: 0; top: -1px; width: 26px; height: 26px; border-radius: 50%;
+  display: grid; place-items: center; border: 1.5px solid var(--accent); color: var(--accent); font: 700 13px/1 var(--display); }
+.pair-howto b { display: block; color: var(--ink); font-weight: 650; }
+.pair-howto span { display: block; color: var(--muted); margin-top: 2px; }
+.pair-howto i { font-style: normal; color: var(--text); font-weight: 600; }
+.open-app { margin-top: 10px; display: inline-flex; text-decoration: none; color: var(--ink); }
+
+.manual-key { border: 1px dashed var(--line2); border-radius: 8px; padding: 0 14px; }
+.manual-key summary { cursor: pointer; padding: 11px 0; font-size: 13.5px; color: var(--muted); font-weight: 600; }
+.manual-key summary:hover { color: var(--ink); }
+.manual-key[open] { padding-bottom: 12px; }
+.key-row { display: flex; gap: 8px; align-items: stretch; }
+.secret.big { flex: 1; font-size: 16px; letter-spacing: .06em; padding: 10px 12px; display: flex; align-items: center; }
+.manual-key .login-help { margin-top: 8px; }
+
+/* codici di recupero */
+.rc-grid { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(2, 1fr); gap: 8px; counter-reset: rc; }
+.rc-grid li { counter-increment: rc; display: flex; align-items: center; gap: 12px; background: var(--raised); border: 1px solid var(--card-b);
+  border-radius: 8px; padding: 10px 14px; }
+.rc-grid li::before { content: counter(rc); color: var(--muted); font: 600 12px/1 var(--display); width: 14px; text-align: right; }
+.rc-grid code { font: 600 17px/1 ui-monospace, "Cascadia Mono", "SF Mono", Consolas, monospace; letter-spacing: .08em; color: var(--ink); user-select: all; }
+.rc-actions { display: flex; gap: 8px; flex-wrap: wrap; }
+.rc-actions .btn { flex: 1; }
+.login-step .check { flex-direction: row; align-items: center; gap: 10px; font-size: 14.5px; color: var(--ink); cursor: pointer; }
+.login-step .check input { width: 18px; height: 18px; accent-color: var(--accent); }
+.btn.primary:disabled { opacity: .45; cursor: not-allowed; }
+
+@media (max-width: 640px) {
+  .login-card, .login-card.wide { padding: 22px 18px 18px; }
+  .pair { grid-template-columns: 1fr; justify-items: center; padding: 16px; }
+  .pair-howto { width: 100%; }
+  .rc-grid { grid-template-columns: 1fr; }
+  .mfa-steps li { font-size: 12px; }
+}
+
+/* stampa dei codici di recupero: solo i codici, in nero su bianco */
+@media print {
+  .login-body .bg, .login-head, .mfa-steps, .rc-actions, .login-step .check, #goOn, .login-banner, .login-copy, #err { display: none !important; }
+  .login-body, .login-card { background: #fff !important; border: 0 !important; color: #000 !important; }
+  .rc-grid li { background: #fff; border-color: #999; }
+  .rc-grid code, .step-intro h2, .login-help { color: #000 !important; }
+}

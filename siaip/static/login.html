@@ -17,12 +17,24 @@
 </head>
 <body class="login-body">
 <div class="bg" aria-hidden="true"></div>
-<div class="login-card">
-  <div class="login-logo" aria-hidden="true">
-    <svg viewBox="0 0 24 24"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="M7.5 12h2.2l1.4-2.8 2 5.6 1.4-2.8h2"/></svg>
-  </div>
-  <h1>Vegl<em>io</em></h1>
-  <p class="login-sub" id="centerName">Centrale di ricezione allarmi</p>
+<div class="login-card" id="card" role="main">
+  <header class="login-head">
+    <div class="login-logo" aria-hidden="true">
+      <svg viewBox="0 0 24 24"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="M7.5 12h2.2l1.4-2.8 2 5.6 1.4-2.8h2"/></svg>
+    </div>
+    <div class="login-title">
+      <h1>Vegl<em>io</em></h1>
+      <p class="login-sub" id="centerName">Centrale di ricezione allarmi</p>
+    </div>
+  </header>
+
+  <!-- avanzamento della prima attivazione: password, telefono, codici di recupero -->
+  <ol class="mfa-steps hidden" id="mfaSteps" aria-label="Attivazione della doppia verifica">
+    <li class="done">Password</li>
+    <li data-s="setup">Telefono</li>
+    <li data-s="recovery">Codici di recupero</li>
+  </ol>
+
   <p id="notice" class="login-notice hidden" role="status"></p>
 
   <!-- 1. nome utente e password -->
@@ -38,35 +50,89 @@
 
   <!-- 2. codice della app di autenticazione -->
   <form id="code" class="login-step hidden" autocomplete="off">
-    <p class="login-help">Apri l'app di autenticazione sul telefono e scrivi il codice di 6 cifre di <b>Veglio</b>.
-      Se hai perso il telefono usa uno dei codici di recupero.</p>
-    <label>Codice
-      <input name="code" class="input code-input" inputmode="numeric" autocomplete="one-time-code" maxlength="20" required>
-    </label>
+    <div class="step-intro">
+      <h2>Codice dal telefono</h2>
+      <p class="login-help">Apri l'app di autenticazione e scrivi le 6 cifre che compaiono sotto <b>Veglio</b>.</p>
+    </div>
+    <input name="code" class="input otp" inputmode="numeric" autocomplete="one-time-code" maxlength="6"
+           pattern="[0-9]*" placeholder="000000" aria-label="Codice di 6 cifre" required>
     <button class="btn primary wide" type="submit">Verifica</button>
-    <button class="btn ghost wide" type="button" data-back>Torna indietro</button>
+    <div class="step-links">
+      <button class="linkbtn" type="button" id="useRecovery">Non ho il telefono</button>
+      <button class="linkbtn" type="button" data-back>Torna all'accesso</button>
+    </div>
+  </form>
+
+  <!-- 2b. codice di recupero al posto del telefono -->
+  <form id="rcode" class="login-step hidden" autocomplete="off">
+    <div class="step-intro">
+      <h2>Codice di recupero</h2>
+      <p class="login-help">Scrivi uno dei codici di recupero che hai salvato quando hai attivato la doppia verifica,
+        nella forma <code>abcd-efgh</code>. Ogni codice vale una volta sola.</p>
+    </div>
+    <input name="code" class="input otp rc" autocomplete="off" autocapitalize="none" spellcheck="false"
+           maxlength="12" placeholder="abcd-efgh" aria-label="Codice di recupero" required>
+    <button class="btn primary wide" type="submit">Entra</button>
+    <div class="step-links">
+      <button class="linkbtn" type="button" id="usePhone">Uso il telefono</button>
+      <button class="linkbtn" type="button" data-back>Torna all'accesso</button>
+    </div>
   </form>
 
   <!-- 3. prima configurazione obbligatoria -->
   <form id="setup" class="login-step hidden" autocomplete="off">
-    <p class="login-help">Il tuo account richiede la <b>doppia verifica</b>. Inquadra il codice con un'app di
-      autenticazione (Google Authenticator, Microsoft Authenticator, Aegis, 1Password…), poi scrivi il codice che compare.</p>
-    <div id="qr" class="qr"></div>
-    <p class="login-help small">Senza fotocamera inserisci a mano questa chiave:<br><code id="secret" class="secret"></code></p>
-    <label>Codice dall'app
-      <input name="code" class="input code-input" inputmode="numeric" autocomplete="one-time-code" maxlength="7" required>
-    </label>
-    <button class="btn primary wide" type="submit">Attiva e accedi</button>
-    <button class="btn ghost wide" type="button" data-back>Torna indietro</button>
+    <div class="step-intro">
+      <h2>Collega il telefono</h2>
+      <p class="login-help">Il tuo gruppo richiede la doppia verifica: oltre alla password servirà un codice
+        che cambia ogni 30 secondi. Ci vuole un minuto.</p>
+    </div>
+    <div class="pair">
+      <figure class="qr-tile" id="qrTile">
+        <img id="qrImg" alt="Codice QR da inquadrare con l'app di autenticazione" width="216" height="216">
+      </figure>
+      <ol class="pair-howto">
+        <li><b>Installa un'app di autenticazione</b>
+          <span>Google Authenticator, Microsoft Authenticator, Aegis, 1Password o simili.</span></li>
+        <li><b id="scanTitle">Inquadra il codice QR</b>
+          <span id="scanHelp">Nell'app tocca «+» o «Aggiungi account», poi inquadra il riquadro.</span>
+          <a class="btn ghost open-app" id="openApp" href="#">Apri nell'app di autenticazione</a></li>
+        <li><b>Scrivi il codice che compare</b>
+          <span>Sono 6 cifre sotto la voce <i id="acctName">Veglio</i>.</span></li>
+      </ol>
+    </div>
+    <details class="manual-key">
+      <summary id="keyTitle">Non riesci a inquadrarlo? Inserisci la chiave a mano</summary>
+      <div class="key-row">
+        <code id="secret" class="secret big"></code>
+        <button class="btn ghost" type="button" id="copyKey">Copia</button>
+      </div>
+      <p class="login-help small">Tipo: basato sul tempo, 6 cifre, ogni 30 secondi.</p>
+    </details>
+    <div class="otp-row">
+      <input name="code" class="input otp" inputmode="numeric" autocomplete="one-time-code" maxlength="6"
+             pattern="[0-9]*" placeholder="000000" aria-label="Codice di 6 cifre dall'app" required>
+      <button class="btn primary" type="submit">Attiva</button>
+    </div>
+    <div class="step-links">
+      <button class="linkbtn" type="button" data-back>Annulla e torna all'accesso</button>
+    </div>
   </form>
 
   <!-- 4. codici di recupero (una volta sola) -->
   <div id="recovery" class="login-step hidden">
-    <p class="login-help">Doppia verifica attiva. Conserva questi <b>codici di recupero</b> in un posto sicuro:
-      ognuno vale una volta sola, se perdi il telefono. Non verranno più mostrati.</p>
-    <ol id="codes" class="recovery-codes"></ol>
-    <button class="btn ghost wide" type="button" id="copyCodes">Copia i codici</button>
-    <button class="btn primary wide" type="button" id="goOn">Li ho salvati, entra</button>
+    <div class="step-intro">
+      <h2>Salva i codici di recupero</h2>
+      <p class="login-help">La doppia verifica è attiva. Se perdi il telefono potrai entrare con uno di questi
+        codici, una volta ciascuno. Conservali fuori dal telefono: <b>non verranno più mostrati</b>.</p>
+    </div>
+    <ol id="codes" class="rc-grid"></ol>
+    <div class="rc-actions">
+      <button class="btn ghost" type="button" id="copyCodes">Copia</button>
+      <button class="btn ghost" type="button" id="saveCodes">Scarica come file</button>
+      <button class="btn ghost" type="button" id="printCodes">Stampa</button>
+    </div>
+    <label class="check"><input type="checkbox" id="savedOk"> Ho messo i codici in un posto sicuro</label>
+    <button class="btn primary wide" type="button" id="goOn" disabled>Entra in Veglio</button>
   </div>
 
   <p id="err" class="error" role="alert"></p>

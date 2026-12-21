@@ -2047,7 +2047,7 @@ function renderTfa(setup) {
   if (setup) {
     box.innerHTML = `<p class="muted small">Inquadra il codice con l'app di autenticazione (Google o Microsoft Authenticator, Aegis, 1Password…)
       oppure inserisci a mano la chiave, poi scrivi il codice che compare e la tua password.</p>
-      <div class="qr">${setup.qr || ""}</div><code class="secret">${esc(setup.secret.replace(/(.{4})/g, "$1 ").trim())}</code>
+      <div class="qr">${setup.qr ? `<img src="${esc(setup.qr)}" alt="Codice QR da inquadrare con l'app" width="200" height="200">` : ""}</div><code class="secret">${esc(setup.secret.replace(/(.{4})/g, "$1 ").trim())}</code>
       <div class="grid"><label>Codice dall'app<input id="tfaCode" class="input code-input" inputmode="numeric" autocomplete="one-time-code" maxlength="7"></label>
       <label>La tua password<input id="tfaPw" class="input" type="password" autocomplete="current-password"></label></div>
       <div class="form-actions"><button type="button" class="btn ghost" id="tfaCancel">Annulla</button><button type="button" class="btn primary" id="tfaOn">Attiva</button></div>`;
@@ -2096,7 +2096,7 @@ function renderTfa(setup) {
 }
 function showRecovery(codes) {
   $("#tfaBox").innerHTML = `<p><b>Codici di recupero</b>: ognuno vale una volta sola, se perdi il telefono. Salvali ora, non verranno più mostrati.</p>
-    <ol class="recovery-codes">${codes.map((c) => `<li><code>${esc(c)}</code></li>`).join("")}</ol>
+    <ol class="rc-grid">${codes.map((c) => `<li><code>${esc(c)}</code></li>`).join("")}</ol>
     <div class="form-actions"><button type="button" class="btn ghost" id="tfaCopy">Copia</button><button type="button" class="btn primary" id="tfaDone">Li ho salvati</button></div>`;
   $("#tfaCopy").addEventListener("click", () => copyText(codes.join("\n"), "Codici copiati"));
   $("#tfaDone").addEventListener("click", () => { if (state.reloadAfterCodes) location.reload(); else renderTfa(); });
