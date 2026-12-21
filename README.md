@@ -52,13 +52,13 @@ Su un server o VPS Linux (Ubuntu, Debian…), un solo comando: installa Docker s
 `/opt/alarmio`, crea la configurazione, avvia tutto e stampa la password del primo amministratore.
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/ALARMIO_OWNER/alarmio/main/install.sh | sudo bash
+curl -fsSL https://raw.githubusercontent.com/ca-rn/alarmio/main/install.sh | sudo bash
 ```
 
 Con HTTPS e ricezione email (il dominio deve già puntare all'IP del server):
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/ALARMIO_OWNER/alarmio/main/install.sh | sudo bash -s -- --domain allarmi.tuodominio.it --email
+curl -fsSL https://raw.githubusercontent.com/ca-rn/alarmio/main/install.sh | sudo bash -s -- --domain allarmi.tuodominio.it --email
 ```
 
 Rilanciato più tardi, lo stesso comando aggiorna Alarmio senza toccare configurazione e dati.
@@ -68,7 +68,7 @@ Rilanciato più tardi, lo stesso comando aggiorna Alarmio senza toccare configur
 Serve un server o VPS con Docker e il plugin `compose` (es. Ubuntu 24.04+).
 
 ```bash
-git clone https://github.com/ALARMIO_OWNER/alarmio.git
+git clone https://github.com/ca-rn/alarmio.git
 cd alarmio
 mkdir -p config && cp config.example.toml config/config.toml     # e adattalo
 sudo docker compose up -d --build
