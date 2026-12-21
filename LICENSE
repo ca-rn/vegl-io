@@ -1,39 +1,45 @@
-Alarmio
+Licenza d'uso gratuita di Alarmio
 Copyright (c) 2026 CA-RN.COM - https://ca-rn.com
-Tutti i diritti riservati / All rights reserved.
 
-ITALIANO
+Alarmio (il "Software") è gratuito. CA-RN.COM ne resta l'unico titolare.
 
-Il presente software, comprensivo di codice sorgente, documentazione, grafica e nome "Alarmio"
-(il "Software"), è di proprietà esclusiva di CA-RN.COM ed è protetto dalla legge sul diritto
-d'autore (L. 633/1941) e dai trattati internazionali.
+COSA PUOI FARE, GRATIS
+  1. Installare e usare il Software, per un numero qualsiasi di centrali, impianti e utenti,
+     anche per un'attività professionale (istituti di vigilanza, installatori, centrali operative).
+  2. Modificare il Software per adattarlo alle tue esigenze.
+  3. Condividere copie del Software, anche modificate, purché gratuitamente, con questa licenza
+     e con il riferimento al repository originale https://github.com/ca-rn/alarmio.
 
-La pubblicazione del codice sorgente ha solo scopo di consultazione. Senza autorizzazione scritta
-di CA-RN.COM non è consentito:
-  - usare il Software, in tutto o in parte, per scopi commerciali o in produzione;
-  - copiarlo, modificarlo, tradurlo o crearne opere derivate;
-  - distribuirlo, venderlo, concederlo in licenza, noleggiarlo o metterlo a disposizione di terzi,
-    anche come servizio online;
-  - rimuovere o alterare le indicazioni di copyright e di questa licenza.
+COSA NON PUOI FARE
+  1. Vendere il Software o versioni modificate, né farlo pagare come prodotto a sé.
+     Puoi invece farti pagare i tuoi servizi: installazione, assistenza, gestione degli allarmi.
+  2. Rimuovere o modificare il nome Alarmio, l'indicazione "© CA-RN.COM" e questa licenza,
+     né presentare il Software come opera tua.
+  3. Usare il nome "Alarmio" o "CA-RN.COM" per prodotti diversi senza il consenso di CA-RN.COM.
 
-Per licenze d'uso, installazioni presso centrali operative o collaborazioni contattare CA-RN.COM
-tramite https://ca-rn.com.
+NESSUNA GARANZIA
+Il Software è fornito "così com'è", senza garanzie di alcun tipo. CA-RN.COM non risponde di danni
+derivanti dal suo uso, compresi allarmi non ricevuti, ricevuti in ritardo o non gestiti.
+Chi usa il Software per la ricezione di allarmi è responsabile di verificarne il funzionamento
+e di prevedere sistemi di riserva.
 
-IL SOFTWARE È FORNITO "COSÌ COM'È", SENZA GARANZIE DI ALCUN TIPO, ESPLICITE O IMPLICITE.
-IN NESSUN CASO CA-RN.COM SARÀ RESPONSABILE PER DANNI DERIVANTI DALL'USO O DAL MANCATO USO DEL
-SOFTWARE, INCLUSI ALLARMI NON RICEVUTI, RICEVUTI IN RITARDO O NON GESTITI.
+Per usi diversi da quelli consentiti scrivi a CA-RN.COM tramite https://ca-rn.com.
 
-ENGLISH
+-------------------------------------------------------------------------------------------------
 
-This software, including source code, documentation, graphics and the name "Alarmio"
-(the "Software"), is the exclusive property of CA-RN.COM and is protected by copyright law and
-international treaties.
+Alarmio free license
+Copyright (c) 2026 CA-RN.COM - https://ca-rn.com
 
-The source code is published for viewing purposes only. Without the prior written permission of
-CA-RN.COM you may not use the Software for commercial or production purposes; copy, modify,
-translate or create derivative works of it; distribute, sell, sublicense, rent or make it available
-to third parties, including as an online service; or remove or alter copyright and license notices.
+Alarmio (the "Software") is free of charge. CA-RN.COM remains its sole owner.
 
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED. IN NO EVENT
-SHALL CA-RN.COM BE LIABLE FOR ANY DAMAGES ARISING FROM THE USE OR INABILITY TO USE THE SOFTWARE,
-INCLUDING ALARMS THAT ARE NOT RECEIVED, DELAYED OR NOT HANDLED.
+You may, free of charge: install and use the Software for any number of monitoring centres,
+sites and users, including for professional purposes; modify it; and share copies, modified or not,
+provided they are free of charge, carry this license and link to https://github.com/ca-rn/alarmio.
+
+You may not: sell the Software or modified versions, or charge for it as a product (you may charge
+for your own services such as installation, support or alarm handling); remove or alter the name
+Alarmio, the "© CA-RN.COM" notice or this license, or present the Software as your own work; use the
+names "Alarmio" or "CA-RN.COM" for other products without the consent of CA-RN.COM.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND. CA-RN.COM SHALL NOT BE LIABLE FOR
+ANY DAMAGES ARISING FROM ITS USE, INCLUDING ALARMS THAT ARE NOT RECEIVED, DELAYED OR NOT HANDLED.

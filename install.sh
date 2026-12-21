@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Alarmio — installazione veloce su un server Linux (Ubuntu, Debian, ecc.) con Docker.
-# Copyright (c) 2026 CA-RN.COM - Tutti i diritti riservati. Vedi LICENSE.
+# Copyright (c) 2026 CA-RN.COM - Software gratuito, vedi LICENSE.
 #
 #   curl -fsSL https://raw.githubusercontent.com/ca-rn/alarmio/main/install.sh | sudo bash
 #
