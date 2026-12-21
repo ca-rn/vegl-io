@@ -383,9 +383,11 @@ class Store:
                 if (table, col) == ("events", "priority"):
                     for cat, p in PRIORITY.items():
                         self.db.execute("UPDATE events SET priority=? WHERE category=?", (p, cat))
-        # utenti senza gruppo (versione con i ruoli): amministratore -> Amministratori, operatore -> Operatori
+        # utenti senza gruppo (versione con i ruoli): amministratore -> Amministratori, operatore -> Operatori,
+        # monitor (sola visione) -> Consultazione: nessuno deve ricevere più permessi di prima
         self.db.execute("UPDATE web_users SET group_id=(SELECT id FROM groups WHERE key="
-                        "CASE web_users.role WHEN 'admin' THEN 'admin' ELSE 'operator' END) "
+                        "CASE web_users.role WHEN 'admin' THEN 'admin' WHEN 'operator' THEN 'operator' "
+                        "ELSE 'viewer' END) "
                         "WHERE group_id IS NULL OR group_id NOT IN (SELECT id FROM groups)")
         # rubrica: le vecchie righe di testo "contacts" diventano contatti
         for c in self.db.execute("SELECT id, contacts FROM customers WHERE contacts != ''").fetchall():
