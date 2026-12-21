@@ -28,6 +28,7 @@ services:
     network_mode: host
     environment:
       DOMAIN: ${DOMAIN:-}
+      OLD_DOMAINS: ${OLD_DOMAINS:-}       # vecchi indirizzi che rimandano a DOMAIN (facoltativo)
       WEB_PORT: ${WEB_PORT:-8080}
     volumes:
       - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro

@@ -1,7 +1,11 @@
 # Veglio: pagina web in HTTPS per l'accesso da remoto.
 # Il dominio arriva dalla variabile DOMAIN (file .env), es. allarmi.miodominio.it o un DDNS tipo allarmi.duckdns.org.
-# Servono le porte 80 e 443 inoltrate dal router a questo server (80 solo per ottenere il certificato).
-{$DOMAIN} {
+# OLD_DOMAINS (facoltativo, separati da spazio): vecchi indirizzi che rimandano a DOMAIN, con il loro certificato.
+# Servono le porte 80 e 443 aperte verso questo server (80 solo per ottenere il certificato).
+{$DOMAIN} {$OLD_DOMAINS} {
+	@vecchio not host {$DOMAIN}
+	redir @vecchio https://{$DOMAIN}{uri} permanent
+
 	encode zstd gzip
 	reverse_proxy 127.0.0.1:{$WEB_PORT}
 	header {
