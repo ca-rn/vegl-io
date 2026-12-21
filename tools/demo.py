@@ -113,13 +113,14 @@ def main():
     db = folder / "demo.db"
     fresh = not db.exists()
     (folder / "config.toml").write_text(
-        f'[receiver]\nhost = "127.0.0.1"\nport = {SIA}\nudp = false\n'
+        f'[receiver]\nmode = "integrato"\nhost = "127.0.0.1"\nport = {SIA}\nudp = false\n'
         f'[web]\nhost = "127.0.0.1"\nport = {WEB}\n'
         f'[storage]\ndb = "{db.as_posix()}"\n'
         f'[smtp]\nenabled = true\nhost = "127.0.0.1"\nports = [{MAIL}]\ntls_ports = []\nhostname = "demo.local"\n')
     smtp_pw = {}
     if fresh:
         st = Store(str(db))
+        st.set_settings({"mfa_privileged": False})   # demo: si entra senza app di autenticazione
         pw = secrets.token_urlsafe(12)
         st.create_user("demo", auth.hash_password(pw), "admin", "Operatore demo")
         (folder / "credenziali-demo.txt").write_text(f"utente: demo\npassword: {pw}\n")

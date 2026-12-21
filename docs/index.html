@@ -42,11 +42,11 @@
       <svg viewBox="0 0 24 24"><path d="M3 10.5 12 3l9 7.5"/><path d="M5 9.5V21h14V9.5"/><path d="M10 21v-6h4v6"/></svg>
       <span>Impianti</span><b id="offlineCount" class="count hidden">0</b>
     </button>
-    <button class="tab staff-only hidden" data-view="report" data-tip="Report e statistiche" aria-label="Report">
+    <button class="tab hidden" data-perm="reports" data-view="report" data-tip="Report e statistiche" aria-label="Report">
       <svg viewBox="0 0 24 24"><path d="M3 3v18h18"/><path d="M8 16v-3M12.5 16V9M17 16V6"/></svg>
       <span>Report</span>
     </button>
-    <button class="tab admin-only hidden" data-view="admin" data-tip="Gestione" aria-label="Gestione">
+    <button class="tab hidden" data-perm="users|settings|receivers|backups|audit|security" data-view="admin" data-tip="Gestione" aria-label="Gestione">
       <svg viewBox="0 0 24 24"><path d="M4 21v-7M4 10V3M12 21v-9M12 8V3M20 21v-5M20 12V3M2 14h4M10 8h4M18 16h4"/></svg>
       <span>Gestione</span>
     </button>
@@ -86,6 +86,8 @@
   </header>
 
   <div id="offlineBar" class="offline-bar hidden" role="alert">Collegamento al server perso: riprovo…</div>
+  <div id="nodeBar" class="node-bar hidden" role="status"></div>
+  <div id="mfaBar" class="node-bar warn hidden" role="alert">Per i permessi del tuo gruppo serve la doppia verifica. <button type="button" class="btn small" id="mfaBarBtn">Attivala ora</button></div>
 
   <main>
     <!-- ================= cruscotto ================= -->
@@ -174,7 +176,7 @@
           <div class="side-block feed">
             <header><h3>Notifiche</h3></header>
             <div class="feed-tabs" role="tablist"><button class="on" data-feed="journal">Diario</button><button data-feed="events">Eventi</button><button data-feed="ops">Operatori</button></div>
-            <form id="journalForm" class="journal-form staff-only hidden"><input name="text" class="input" maxlength="2000" placeholder="Nota per il turno: consegne, chiavi, avvisi…" autocomplete="off"><button class="btn dark small">Scrivi</button></form>
+            <form id="journalForm" class="journal-form hidden" data-perm="journal"><input name="text" class="input" maxlength="2000" placeholder="Nota per il turno: consegne, chiavi, avvisi…" autocomplete="off"><button class="btn dark small">Scrivi</button></form>
             <ul id="feedList" class="feed-list"></ul>
           </div>
         </aside>
@@ -185,7 +187,7 @@
     <section id="view-pending" class="view">
       <div class="toolbar">
         <span class="hint" id="pendingHint">Nessun allarme da gestire</span>
-        <button id="ackAll" class="btn ghost small staff-only hidden" disabled>Chiudi tutti</button>
+        <button id="ackAll" class="btn ghost small hidden" data-perm="events.bulk" disabled>Chiudi tutti</button>
       </div>
       <ul id="pendingList" class="list"></ul>
       <h3 class="section-title" id="statusTitle">Stato impianti</h3>
@@ -213,7 +215,7 @@
           <option value="test">In test</option><option value="alarm">Con allarmi</option>
           <option value="notice">Con avvisi</option>
         </select>
-        <button id="custNew" class="btn primary admin-only hidden">+ Nuovo impianto</button>
+        <button id="custNew" class="btn primary hidden" data-perm="customers.edit">+ Nuovo impianto</button>
       </div>
       <ul id="custList" class="accounts"></ul>
       <h3 id="unregTitle" class="section-title hidden">Centrali non registrate</h3>
@@ -246,16 +248,22 @@
     <!-- ================= gestione ================= -->
     <section id="view-admin" class="view">
       <nav class="subtabs">
-        <button class="subtab active" data-sub="users">Utenti</button>
-        <button class="subtab" data-sub="notify">Centrale e notifiche</button>
-        <button class="subtab" data-sub="audit">Attività</button>
-        <button class="subtab" data-sub="receiver">Ricevitore</button>
-        <button class="subtab" data-sub="backup">Backup</button>
+        <button class="subtab active" data-sub="users" data-perm="users">Utenti e gruppi</button>
+        <button class="subtab" data-sub="notify" data-perm="settings">Centrale e notifiche</button>
+        <button class="subtab" data-sub="receiver" data-perm="receivers">Ricevitori</button>
+        <button class="subtab" data-sub="monitors" data-perm="users">Monitor</button>
+        <button class="subtab" data-sub="backup" data-perm="backups">Backup</button>
+        <button class="subtab" data-sub="security" data-perm="security|settings|users">Sicurezza</button>
+        <button class="subtab" data-sub="audit" data-perm="audit">Attività</button>
       </nav>
+
       <div id="sub-users" class="subpanel active">
         <div class="toolbar"><span class="hint">Chi può accedere alla pagina</span><button id="userNew" class="btn primary">+ Nuovo utente</button></div>
         <ul id="userList" class="list"></ul>
+        <div class="toolbar"><span class="hint">Gruppi: cosa possono fare e quali impianti vedono</span><button id="groupNew" class="btn ghost">+ Nuovo gruppo</button></div>
+        <ul id="groupList" class="list"></ul>
       </div>
+
       <form id="sub-notify" class="subpanel" autocomplete="off">
         <fieldset class="grid">
           <legend>Centrale operativa</legend>
@@ -295,24 +303,116 @@
           <button type="submit" class="btn primary">Salva</button>
         </div>
       </form>
-      <div id="sub-audit" class="subpanel">
-        <div class="toolbar"><select id="auditUser" class="input grow"><option value="">Tutti gli utenti</option></select></div>
-        <ul id="auditList" class="list compact"></ul>
-      </div>
+
       <div id="sub-receiver" class="subpanel">
-        <div id="rxInfo" class="tiles"></div>
+        <div id="nodeInfo" class="node-info"></div>
+        <div class="toolbar">
+          <span class="hint">Ricevitori SIA IP: ricevono dalle centrali e consegnano qui, con la coda se la centrale non risponde</span>
+          <button id="rxNew" class="btn primary">+ Ricevitore</button>
+          <button id="replicaNew" class="btn ghost">+ Nodo di riserva</button>
+        </div>
+        <ul id="rxList" class="list"></ul>
         <fieldset class="grid">
-          <legend>Centrali</legend>
+          <legend>Regole per tutti i ricevitori</legend>
           <label class="check span2"><input type="checkbox" id="rxUnknown"> Accetta centrali non ancora registrate tra i clienti</label>
           <label class="check span2"><input type="checkbox" id="rxBan"> Blocca per 15 minuti gli indirizzi che mandano solo dati non validi</label>
           <p class="span2 muted small" id="rxHelp"></p>
         </fieldset>
-        <h3 class="section-title">Chi si è collegato al ricevitore</h3>
+        <div id="rxSmtp" class="tiles"></div>
+        <h3 class="section-title" id="rxSourcesTitle">Chi si è collegato</h3>
         <ul id="rxSources" class="list compact"></ul>
       </div>
+
+      <div id="sub-monitors" class="subpanel">
+        <div class="toolbar">
+          <span class="hint">Schermi che mostrano il sinottico senza password (sala operativa, Raspberry)</span>
+          <button id="monNew" class="btn primary">+ Abbina un monitor</button>
+        </div>
+        <div id="monLink" class="link-box hidden"></div>
+        <ul id="monList" class="list"></ul>
+        <p class="muted small" id="monHelp"></p>
+      </div>
+
       <div id="sub-backup" class="subpanel">
-        <div class="toolbar"><span class="hint">Copia automatica ogni giorno del database</span><button id="backupNow" class="btn primary">Backup adesso</button></div>
-        <ul id="backupList" class="list compact"></ul>
+        <div id="dbInfo" class="tiles"></div>
+        <div class="toolbar wrap">
+          <span class="hint">Copia automatica ogni giorno, controllata e con impronta SHA-256</span>
+          <button id="backupNow" class="btn primary">Backup adesso</button>
+          <button id="backupReindex" class="btn ghost">Ricontrolla tutti</button>
+          <label class="btn ghost file-btn">Carica un backup<input type="file" id="backupUpload" accept=".db,application/octet-stream" hidden></label>
+          <button id="dbMaint" class="btn ghost">Manutenzione database</button>
+        </div>
+        <p id="backupMsg" class="muted small"></p>
+        <ul id="backupList" class="list"></ul>
+      </div>
+
+      <div id="sub-security" class="subpanel">
+        <nav class="seg" id="secTabs">
+          <button class="active" data-sec="compliance" data-perm="security">Conformità</button>
+          <button data-sec="incidents" data-perm="security">Incidenti</button>
+          <button data-sec="access" data-perm="users">Revisione accessi</button>
+          <button data-sec="policy" data-perm="settings">Regole di sicurezza</button>
+        </nav>
+
+        <div id="sec-compliance" class="secpanel active">
+          <div class="toolbar wrap">
+            <span class="hint" id="compSummary"></span>
+            <button id="compPrint" class="btn ghost">Stampa il rapporto</button>
+          </div>
+          <p class="muted small" id="compNote"></p>
+          <table class="table comp-table">
+            <thead><tr><th>Misura</th><th>Stato</th><th>NIS2</th><th>ISO/IEC 27001</th></tr></thead>
+            <tbody id="compRows"></tbody>
+          </table>
+        </div>
+
+        <div id="sec-incidents" class="secpanel">
+          <div class="toolbar">
+            <span class="hint">Registro degli incidenti di sicurezza, con le scadenze NIS2 (24 ore, 72 ore, un mese)</span>
+            <button id="siNew" class="btn primary">+ Registra incidente</button>
+          </div>
+          <ul id="siList" class="list"></ul>
+        </div>
+
+        <div id="sec-access" class="secpanel">
+          <div class="toolbar wrap">
+            <span class="hint" id="accSummary"></span>
+            <a class="btn ghost" href="/api/security/access?format=csv" download>Esporta CSV</a>
+            <button id="accDone" class="btn primary">Revisione eseguita</button>
+          </div>
+          <table class="table">
+            <thead><tr><th>Utente</th><th>Gruppo</th><th>Doppia verifica</th><th>Impianti</th><th>Ultimo accesso</th><th>Sessioni</th></tr></thead>
+            <tbody id="accRows"></tbody>
+          </table>
+        </div>
+
+        <form id="sec-policy" class="secpanel" autocomplete="off">
+          <fieldset class="grid">
+            <legend>Accesso</legend>
+            <label class="check span2"><input type="checkbox" name="mfa_privileged"> Doppia verifica obbligatoria per chi ha permessi di amministrazione (utenti, impostazioni, ricevitori, backup, chiavi)</label>
+            <label>Lunghezza minima della password<input name="password_min_length" class="input" type="number" min="8" max="64"></label>
+            <label>Chiudi la sessione dopo (minuti senza collegamento, 0 = mai)<input name="session_idle_minutes" class="input" type="number" min="0" max="1440"></label>
+            <label>Disattiva gli utenti che non entrano da (giorni, 0 = mai)<input name="inactive_days" class="input" type="number" min="0" max="730"></label>
+            <label>Conserva il registro attività per (giorni, minimo 365)<input name="audit_keep_days" class="input" type="number" min="365" max="3650"></label>
+            <label class="span2">Avviso nella pagina di accesso<textarea name="login_banner" class="input" rows="2" maxlength="1000" placeholder="Accesso riservato al personale autorizzato. Le attività sono registrate."></textarea></label>
+          </fieldset>
+          <fieldset class="grid">
+            <legend>Incidenti</legend>
+            <label class="span2">Referente per la sicurezza e contatto con il CSIRT Italia<input name="security_contact" class="input" maxlength="300" placeholder="Nome, telefono, email del referente"></label>
+          </fieldset>
+          <p id="polErr" class="error" role="alert"></p>
+          <div class="form-actions"><button type="submit" class="btn primary">Salva</button></div>
+        </form>
+      </div>
+
+      <div id="sub-audit" class="subpanel">
+        <div class="toolbar wrap">
+          <select id="auditUser" class="input grow"><option value="">Tutti gli utenti</option></select>
+          <button id="auditVerify" class="btn ghost">Verifica integrità</button>
+          <a id="auditCsv" class="btn ghost" href="/api/security/audit.csv" download>Esporta CSV</a>
+        </div>
+        <p id="auditMsg" class="muted small"></p>
+        <ul id="auditList" class="list compact"></ul>
       </div>
     </section>
   </main>
@@ -342,8 +442,8 @@
     <div id="incHead" class="inc-head"></div>
     <div id="incNotices" class="notices"></div>
     <div class="inc-actions">
-      <button id="incTake" class="btn peach staff-only">Prendo in carico</button>
-      <button id="incCloseBtn" class="btn dark staff-only">Chiudi con esito…</button>
+      <button id="incTake" class="btn peach">Prendo in carico</button>
+      <button id="incCloseBtn" class="btn dark">Chiudi con esito…</button>
     </div>
     <form id="incClose" class="close-box card hidden">
       <label>Esito<select name="outcome" class="input" id="incOutcome" required></select></label>
@@ -363,7 +463,7 @@
         <section class="card" id="incDispatchBox">
           <h3>Intervento pattuglia</h3>
           <ul id="incDispatches" class="disp-list"></ul>
-          <form id="incDispatchForm" class="note-form staff-only">
+          <form id="incDispatchForm" class="note-form">
             <input name="patrol" class="input grow" list="patrolList" maxlength="80" placeholder="Pattuglia o guardia da inviare…" autocomplete="off">
             <button class="btn dark">Invia</button>
           </form>
@@ -372,11 +472,11 @@
         <section class="card">
           <h3>Cronologia</h3>
           <ul id="incNotes" class="diary"></ul>
-          <form id="incNoteForm" class="note-form staff-only">
+          <form id="incNoteForm" class="note-form">
             <input name="text" class="input grow" maxlength="2000" placeholder="Aggiungi nota: chiamato Mario, non risponde…" autocomplete="off">
             <button class="btn">Aggiungi</button>
           </form>
-          <div class="quick staff-only" id="incQuick"></div>
+          <div class="quick" id="incQuick"></div>
         </section>
         <section class="card"><h3>Ultimi eventi dell'impianto</h3><ul id="incRecent" class="list compact"></ul></section>
         <details class="card tech"><summary>Dati tecnici</summary><dl id="incTech"></dl></details>
@@ -403,7 +503,7 @@
     <section class="card notices-card" id="custNoticesBox">
       <h3>Avvisi temporanei <span class="muted small">— compaiono in evidenza quando arriva un allarme</span></h3>
       <ul id="custNotices" class="notice-list"></ul>
-      <div class="notice-add staff-only keep">
+      <div class="notice-add keep" data-perm="customers.notes">
         <input id="noticeText" class="input grow keep" maxlength="500" placeholder="Es. cliente in ferie fino al 6/1, chiavi dal vicino">
         <select id="noticeHours" class="input keep" aria-label="Durata">
           <option value="12">12 ore</option><option value="24" selected>1 giorno</option><option value="72">3 giorni</option>
@@ -510,14 +610,95 @@
     <div class="grid">
       <label>Nome utente<input name="username" class="input" required pattern="[A-Za-z0-9._\-]{3,32}" autocapitalize="none"></label>
       <label>Nome e cognome<input name="full_name" class="input" maxlength="80"></label>
-      <label>Ruolo<select name="role" class="input"><option value="operator">Operatore (gestisce gli allarmi)</option><option value="admin">Amministratore (gestisce tutto)</option></select></label>
+      <label>Gruppo<select name="group_id" class="input" required></select></label>
       <label>Password <span id="pwHint" class="muted"></span><input name="password" class="input" type="password" autocomplete="new-password" minlength="8"></label>
       <label class="check span2"><input name="enabled" type="checkbox" checked> Accesso attivo</label>
+      <p class="span2 muted small" id="user2fa"></p>
     </div>
     <p id="userErr" class="error" role="alert"></p>
     <div class="form-actions">
       <button type="button" id="userDelete" class="btn danger">Elimina</button>
+      <button type="button" id="user2faReset" class="btn ghost">Azzera doppia verifica</button>
       <button type="button" id="userCancel" class="btn ghost">Annulla</button>
+      <button type="submit" class="btn primary">Salva</button>
+    </div>
+  </form>
+</div>
+
+<!-- gruppo di utenti -->
+<div id="groupEditor" class="sheet hidden">
+  <form id="groupForm" class="sheet-box wide" autocomplete="off">
+    <h2 id="groupTitle">Gruppo</h2>
+    <div class="grid">
+      <label>Nome<input name="name" class="input" required maxlength="60"></label>
+      <label>Descrizione<input name="description" class="input" maxlength="200"></label>
+      <label class="check span2"><input type="checkbox" name="require_2fa"> Doppia verifica obbligatoria per gli utenti del gruppo</label>
+    </div>
+    <h3 class="sheet-sec">Cosa possono fare</h3>
+    <div id="groupPerms" class="perm-grid"></div>
+    <h3 class="sheet-sec">Impianti visibili</h3>
+    <label class="check"><input type="checkbox" id="groupAll"> Tutti gli impianti</label>
+    <div id="groupAccounts" class="acc-pick"></div>
+    <p id="groupErr" class="error" role="alert"></p>
+    <div class="form-actions">
+      <button type="button" id="groupDelete" class="btn danger">Elimina</button>
+      <button type="button" id="groupCancel" class="btn ghost">Annulla</button>
+      <button type="submit" class="btn primary">Salva</button>
+    </div>
+  </form>
+</div>
+
+<!-- ricevitore SIA IP o nodo di riserva -->
+<div id="rxEditor" class="sheet hidden">
+  <form id="rxForm" class="sheet-box" autocomplete="off">
+    <h2 id="rxTitle">Ricevitore</h2>
+    <div class="grid">
+      <label>Nome<input name="name" class="input" required maxlength="40" placeholder="es. Backup Milano"></label>
+      <label class="rx-only">Ruolo<select name="role" class="input"><option value="primary">Principale</option><option value="backup">Backup</option></select></label>
+      <label class="rx-only">Porte TCP (separate da virgola)<input name="tcp_ports" class="input mono" placeholder="10001"></label>
+      <label class="rx-only">Porte UDP (separate da virgola)<input name="udp_ports" class="input mono" placeholder="10001"></label>
+      <label class="rx-only">Indirizzo di ascolto<input name="host" class="input mono" placeholder="0.0.0.0"></label>
+      <label class="check"><input type="checkbox" name="enabled" checked> Attivo</label>
+      <label class="span2">Note<input name="notes" class="input" maxlength="300"></label>
+    </div>
+    <div id="rxToken" class="token-box hidden"></div>
+    <p id="rxErr" class="error" role="alert"></p>
+    <div class="form-actions">
+      <button type="button" id="rxDelete" class="btn danger">Elimina</button>
+      <button type="button" id="rxNewToken" class="btn ghost">Nuova chiave</button>
+      <button type="button" id="rxCancel" class="btn ghost">Chiudi</button>
+      <button type="submit" class="btn primary">Salva</button>
+    </div>
+  </form>
+</div>
+
+<!-- incidente di sicurezza -->
+<div id="siEditor" class="sheet hidden">
+  <form id="siForm" class="sheet-box wide" autocomplete="off">
+    <h2 id="siTitle">Incidente di sicurezza</h2>
+    <div class="grid">
+      <label class="span2">Titolo<input name="title" class="input" required maxlength="200"></label>
+      <label>Categoria<select name="category" class="input"></select></label>
+      <label>Gravità<select name="severity" class="input"></select></label>
+      <label>Stato<select name="status" class="input"></select></label>
+      <label>Rilevato il<input name="detected_at" class="input" type="datetime-local" required></label>
+      <label class="check span2"><input type="checkbox" name="significant"> Incidente significativo (NIS2 art. 23): va notificato al CSIRT Italia</label>
+      <label class="span2">Cosa è successo<textarea name="description" class="input" rows="3"></textarea></label>
+      <label class="span2">Impatto (servizi, impianti, dati, durata)<textarea name="impact" class="input" rows="2"></textarea></label>
+      <label class="span2">Azioni intraprese<textarea name="actions" class="input" rows="2"></textarea></label>
+      <label class="span2">Causa<textarea name="root_cause" class="input" rows="2"></textarea></label>
+    </div>
+    <fieldset class="grid nis2-box">
+      <legend>Comunicazioni al CSIRT Italia</legend>
+      <label>Preallarme inviato il (entro 24 ore)<input name="early_warning_at" class="input" type="datetime-local"></label>
+      <label>Notifica inviata il (entro 72 ore)<input name="notification_at" class="input" type="datetime-local"></label>
+      <label>Relazione finale il (entro un mese)<input name="final_report_at" class="input" type="datetime-local"></label>
+      <label>Riferimento della segnalazione<input name="authority_ref" class="input" maxlength="200"></label>
+      <div id="siDeadlines" class="span2 deadlines"></div>
+    </fieldset>
+    <p id="siErr" class="error" role="alert"></p>
+    <div class="form-actions">
+      <button type="button" id="siCancel" class="btn ghost">Annulla</button>
       <button type="submit" class="btn primary">Salva</button>
     </div>
   </form>
@@ -546,6 +727,10 @@
         <dt><kbd>F2</kbd></dt><dd>Cerca un impianto</dd>
         <dt><kbd>Esc</kbd></dt><dd>Chiudi la scheda aperta</dd>
       </dl>
+    </div>
+    <div class="me-pw">
+      <h3 class="sheet-sec">Doppia verifica</h3>
+      <div id="tfaBox" class="tfa-box"></div>
     </div>
     <div class="me-pw">
       <h3 class="sheet-sec">Cambia password</h3>

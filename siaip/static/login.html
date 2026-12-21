@@ -17,22 +17,62 @@
 </head>
 <body class="login-body">
 <div class="bg" aria-hidden="true"></div>
-<form id="login" class="login-card" autocomplete="on">
+<div class="login-card">
   <div class="login-logo" aria-hidden="true">
     <svg viewBox="0 0 24 24"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="M7.5 12h2.2l1.4-2.8 2 5.6 1.4-2.8h2"/></svg>
   </div>
   <h1>Vegl<em>io</em></h1>
   <p class="login-sub" id="centerName">Centrale di ricezione allarmi</p>
-  <label>Nome utente
-    <input name="username" class="input" autocomplete="username" autocapitalize="none" required autofocus>
-  </label>
-  <label>Password
-    <input name="password" class="input" type="password" autocomplete="current-password" required>
-  </label>
+  <p id="notice" class="login-notice hidden" role="status"></p>
+
+  <!-- 1. nome utente e password -->
+  <form id="login" class="login-step" autocomplete="on">
+    <label>Nome utente
+      <input name="username" class="input" autocomplete="username" autocapitalize="none" required autofocus>
+    </label>
+    <label>Password
+      <input name="password" class="input" type="password" autocomplete="current-password" required>
+    </label>
+    <button class="btn primary wide" type="submit">Accedi</button>
+  </form>
+
+  <!-- 2. codice della app di autenticazione -->
+  <form id="code" class="login-step hidden" autocomplete="off">
+    <p class="login-help">Apri l'app di autenticazione sul telefono e scrivi il codice di 6 cifre di <b>Veglio</b>.
+      Se hai perso il telefono usa uno dei codici di recupero.</p>
+    <label>Codice
+      <input name="code" class="input code-input" inputmode="numeric" autocomplete="one-time-code" maxlength="20" required>
+    </label>
+    <button class="btn primary wide" type="submit">Verifica</button>
+    <button class="btn ghost wide" type="button" data-back>Torna indietro</button>
+  </form>
+
+  <!-- 3. prima configurazione obbligatoria -->
+  <form id="setup" class="login-step hidden" autocomplete="off">
+    <p class="login-help">Il tuo account richiede la <b>doppia verifica</b>. Inquadra il codice con un'app di
+      autenticazione (Google Authenticator, Microsoft Authenticator, Aegis, 1Password…), poi scrivi il codice che compare.</p>
+    <div id="qr" class="qr"></div>
+    <p class="login-help small">Senza fotocamera inserisci a mano questa chiave:<br><code id="secret" class="secret"></code></p>
+    <label>Codice dall'app
+      <input name="code" class="input code-input" inputmode="numeric" autocomplete="one-time-code" maxlength="7" required>
+    </label>
+    <button class="btn primary wide" type="submit">Attiva e accedi</button>
+    <button class="btn ghost wide" type="button" data-back>Torna indietro</button>
+  </form>
+
+  <!-- 4. codici di recupero (una volta sola) -->
+  <div id="recovery" class="login-step hidden">
+    <p class="login-help">Doppia verifica attiva. Conserva questi <b>codici di recupero</b> in un posto sicuro:
+      ognuno vale una volta sola, se perdi il telefono. Non verranno più mostrati.</p>
+    <ol id="codes" class="recovery-codes"></ol>
+    <button class="btn ghost wide" type="button" id="copyCodes">Copia i codici</button>
+    <button class="btn primary wide" type="button" id="goOn">Li ho salvati, entra</button>
+  </div>
+
   <p id="err" class="error" role="alert"></p>
-  <button class="btn primary wide" type="submit">Accedi</button>
+  <p id="banner" class="login-banner hidden"></p>
   <p class="login-copy">Veglio © 2026 <a href="https://ca-rn.com" target="_blank" rel="noopener">CA-RN.COM</a> · software gratuito</p>
-</form>
+</div>
 <script src="/static/login.js"></script>
 </body>
 </html>

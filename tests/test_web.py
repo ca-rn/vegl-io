@@ -20,6 +20,7 @@ class WebTest(AioHTTPTestCase):
                            '[storage]\ndb = "t.db"\n')
         self.cfg = Config(str(cfgfile))
         self.store = Store(self.cfg.db)
+        self.store.set_settings({"mfa_privileged": False})   # la doppia verifica obbligatoria ha i suoi test
         self.store.create_user("capo", auth.hash_password("password-capo"), "admin", "Capo")
         self.store.create_user("oper", auth.hash_password("password-oper"), "operator")
         self.rx = Receiver(self.cfg, self.store)

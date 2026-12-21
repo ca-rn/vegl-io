@@ -13,10 +13,13 @@
 #   --dir CARTELLA  dove installare (predefinita /opt/veglio)
 #   --branch NOME   ramo da installare (predefinito main)
 # Rilanciato su un'installazione esistente la aggiorna: configurazione e dati restano.
+#
+# Solo un ricevitore SIA di backup su un altro server (chiave creata in Gestione → Ricevitori):
+#   curl -fsSL https://raw.githubusercontent.com/ca-rn/vegl-io/main/install.sh | sudo bash -s -- ricevitore https://centrale.example.com CHIAVE
 set -euo pipefail
 
 REPO="${VEGLIO_REPO:-https://github.com/ca-rn/vegl-io.git}"
-BRANCH="main"; DIR="/opt/veglio"; DOMAIN=""; EMAIL=0
+BRANCH="main"; DIR="/opt/veglio"; DOMAIN=""; EMAIL=0; MODE="centrale"; RX_URL=""; RX_TOKEN=""
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -24,6 +27,7 @@ while [[ $# -gt 0 ]]; do
     --email)  EMAIL=1; shift ;;
     --dir)    DIR="${2:-}"; shift 2 ;;
     --branch) BRANCH="${2:-}"; shift 2 ;;
+    ricevitore|receiver) MODE="ricevitore"; RX_URL="${2:-}"; RX_TOKEN="${3:-}"; shift $(( $# >= 3 ? 3 : $# )) ;;
     -h|--help) sed -n '2,16p' "$0" 2>/dev/null || true; exit 0 ;;
     *) echo "Opzione sconosciuta: $1"; exit 1 ;;
   esac
@@ -33,6 +37,11 @@ say()  { printf '\n\033[1;32m==> %s\033[0m\n' "$*"; }
 fail() { printf '\n\033[1;31mErrore: %s\033[0m\n' "$*"; exit 1; }
 
 [[ $EUID -eq 0 ]] || fail "lancia lo script con sudo"
+if [[ $MODE == ricevitore ]]; then
+  [[ "$RX_URL" =~ ^https?://[A-Za-z0-9.:-]+(/.*)?$ ]] || fail "indirizzo della centrale non valido: usa ricevitore https://centrale.example.com CHIAVE"
+  [[ ${#RX_TOKEN} -ge 20 ]] || fail "manca la chiave del ricevitore (Gestione → Ricevitori → Nuova chiave)"
+  [[ $DIR == /opt/veglio ]] && DIR=/opt/veglio-rx
+fi
 if [[ -n "$DOMAIN" && ! "$DOMAIN" =~ ^[A-Za-z0-9.-]+\.[A-Za-z]{2,}$ ]]; then fail "dominio non valido: $DOMAIN"; fi
 
 # ------------------------------------------------------------------ programmi necessari
@@ -59,6 +68,33 @@ else
   git clone --depth 1 --branch "$BRANCH" "$REPO" "$DIR"
 fi
 cd "$DIR"
+
+# ------------------------------------------------------------------ solo ricevitore SIA
+if [[ $MODE == ricevitore ]]; then
+  mkdir -p data/rx
+  umask 077
+  printf 'VEGLIO_URL=%s\nVEGLIO_TOKEN=%s\n' "$RX_URL" "$RX_TOKEN" > rx.env
+  chmod 600 rx.env; chmod 700 data
+  say "Costruisco e avvio il ricevitore"
+  docker compose -f docker-compose.rx.yml up -d --build --remove-orphans
+  if command -v ufw >/dev/null && ufw status | grep -q "Status: active"; then
+    ufw allow 10001/tcp comment "Veglio SIA DC-09" >/dev/null
+    ufw allow 10001/udp comment "Veglio SIA DC-09" >/dev/null
+  fi
+  sleep 5
+  echo
+  echo "================================================================"
+  echo " Ricevitore Veglio in funzione, collegato a $RX_URL"
+  echo "================================================================"
+  echo " Lo stato compare nella centrale in Gestione → Ricevitori entro un minuto."
+  echo " Porte: quelle impostate nella centrale per questo ricevitore (di solito 10001 TCP/UDP):"
+  echo " aprile anche nel firewall del provider."
+  echo " Log:       cd $DIR && sudo docker compose -f docker-compose.rx.yml logs -f"
+  echo " Aggiornare: rilancia lo stesso comando"
+  echo "================================================================"
+  exit 0
+fi
+
 mkdir -p config data
 
 # ------------------------------------------------------------------ configurazione (solo la prima volta)
@@ -66,9 +102,6 @@ CFG=config/config.toml
 if [[ ! -f $CFG ]]; then
   say "Creo la configurazione"
   cp config.example.toml "$CFG"
-  KEY=$(head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n')
-  sed -i "s|^# monitor_key = .*|monitor_key = \"$KEY\"|" "$CFG"
-  echo "    chiave del sinottico senza login creata (la trovi in $DIR/$CFG)"
 fi
 sed -i 's|^db = .*|db = "/data/siaip.db"|' "$CFG"      # nel container il database sta nel volume /data
 
@@ -136,10 +169,13 @@ if [[ -n "$ADMIN_MSG" ]]; then
   echo
   echo " Primo accesso: utente admin"
   echo " $(echo "$ADMIN_MSG" | grep '^Password:')"
+  echo " Al primo accesso la pagina chiede di attivare la doppia verifica (app di autenticazione sul telefono)."
 fi
 echo
 echo " Se il server ha un firewall del provider (pannello cloud), apri lì le stesse porte."
 echo " Aggiornare:    rilancia questo script"
 echo " Log:           cd $DIR && sudo docker compose logs -f"
 echo " Utenti:        sudo docker exec -it siaip python -m siaip.admin passwd admin"
+echo " Telefono perso: sudo docker exec -it siaip python -m siaip.admin reset-2fa admin"
+echo " Monitor:       abbinali da Gestione → Monitor (link valido 15 minuti)"
 echo "================================================================"

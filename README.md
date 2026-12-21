@@ -59,19 +59,21 @@ e li fa gestire agli operatori da **browser, telefono e PC**.
 </td>
 <td valign="top">
 
-**🔒 Sicuro**
-- HTTPS automatico con Let's Encrypt
-- utenti con ruoli, blocco dei tentativi, registro di tutto
-- i dati restano sul **tuo** server
+**🔒 Sicuro e ridondante**
+- **doppia verifica** (app di autenticazione), **gruppi di utenti** con permessi e impianti visibili
+- ricevitori SIA **separati e di backup**, con coda; **nodo di riserva** che subentra
+- registro attività **a prova di modifica**, incidenti con scadenze **NIS2**, controlli **ISO/IEC 27001**
 
 </td>
 </tr>
 </table>
 
 ```
- Centrali d'allarme ── SIA DC-09 · porta 10001 ──┐
-                                                  ├──►  Veglio  ──►  operatori: browser · app Windows · iPhone/Android
- Telecamere e NVR ──── email + foto · porta 587 ─┘   (Docker)    ──►  monitor sinottico in sala
+ Centrali d'allarme ─ SIA DC-09 ─► ricevitore principale ─┐  (coda se la centrale è ferma)
+                    └ 2° ricevitore ─► ricevitore di backup ┤
+ Telecamere e NVR ─── email + foto · porta 587 ────────────┼─► Veglio ─► operatori: browser · app Windows · telefono
+                                                           │      │    ─► monitor sinottico abbinati
+                                                           │      └──► nodo di riserva (copia, subentra se cade)
 ```
 
 ---
@@ -120,16 +122,24 @@ curl -fsSL https://raw.githubusercontent.com/ca-rn/vegl-io/main/install.sh | sud
 ```
 
 Per **aggiornare** si rilancia lo stesso comando: configurazione e dati restano.
+Al primo accesso gli amministratori **attivano la doppia verifica** con un'app di autenticazione sul telefono.
+
+**Ricevitore SIA di backup** su un altro server (la chiave si crea in *Gestione → Ricevitori → + Ricevitore*,
+che mostra anche il comando già pronto):
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/ca-rn/vegl-io/main/install.sh | sudo bash -s -- ricevitore https://allarmi.tuodominio.it CHIAVE
+```
 
 <details>
 <summary><b>Installazione manuale con Docker</b></summary>
 
 ```bash
 git clone https://github.com/ca-rn/vegl-io.git
-cd veglio
+cd vegl-io
 mkdir -p config && cp config.example.toml config/config.toml
-sudo docker compose up -d --build
-sudo docker exec -it siaip python -m siaip.admin add admin --role admin
+sudo docker compose up -d --build          # avvia la centrale (siaip) e il ricevitore SIA (veglio-rx)
+sudo docker exec -it siaip python -m siaip.admin add admin --group admin
 ```
 
 Per l'HTTPS crea un file `.env` con
@@ -149,7 +159,7 @@ metti `host = "127.0.0.1"` nella sezione `[web]` di `config/config.toml` e rilan
 
 | Porta | Protocollo | A cosa serve | Da internet |
 |:--|:--|:--|:--|
-| `10001` | TCP e UDP | centrali d'allarme (SIA DC-09) | ✅ se hai centrali fuori sede |
+| `10001` | TCP e UDP | centrali d'allarme (SIA DC-09); si cambia in *Gestione → Ricevitori* | ✅ se hai centrali fuori sede |
 | `443` · `80` | TCP | pagina in HTTPS · rinnovo del certificato | ✅ |
 | `587` | TCP | email da telecamere (STARTTLS) | ✅ se usi le email |
 | `465` | TCP | email con SSL/TLS | facoltativa |
@@ -190,12 +200,57 @@ metti `host = "127.0.0.1"` nella sezione `[web]` di `config/config.toml` e rilan
 
 </details>
 
+<details open>
+<summary><b>Utenti, gruppi e accessi</b></summary>
+
+- **gruppi** pronti (Amministratori, Capiturno, Operatori, Tecnici, Consultazione) o creati da te: per ogni gruppo
+  scegli **cosa può fare** (18 permessi: gestire allarmi, pattuglie, modificare impianti, vedere le chiavi AES,
+  report, utenti, ricevitori, backup, sicurezza…) e **quali impianti vede**
+- **doppia verifica** con qualsiasi app di autenticazione (TOTP) e 10 codici di recupero; obbligatoria per chi
+  amministra e, se vuoi, per interi gruppi
+- password robuste, sessioni chiuse dopo l'inattività, utenti inattivi disattivati, blocco dei tentativi
+- **monitor del sinottico abbinati** con un link valido 15 minuti e revocabili uno per uno: senza abbinamento
+  `/sinottico` chiede l'accesso
+
+</details>
+
+<details open>
+<summary><b>Ricevitori, ridondanza e backup</b></summary>
+
+- il **ricevitore SIA è un programma separato**: se la centrale si ferma o si aggiorna, tiene gli allarmi in coda e li
+  consegna appena torna, senza perderne uno
+- **porte modificabili** dalla pagina e **ricevitori di backup** su altri server (il secondo ricevitore delle centrali),
+  con stato, coda e blocchi visibili in *Gestione → Ricevitori*
+- **nodo di riserva**: una seconda Veglio su un altro server copia l'archivio ogni 5 minuti, subentra se la principale
+  non risponde e al ritorno le restituisce gli allarmi ricevuti nel frattempo
+- **backup** giornalieri con impronta SHA-256: elenco con eventi, impianti e periodo di ogni copia, **ricontrollo e
+  reindicizzazione**, caricamento di un backup esterno, **ripristino** con copia di sicurezza, manutenzione del database
+
+</details>
+
+<details open>
+<summary><b>Sicurezza e conformità (NIS2 · ISO/IEC 27001)</b></summary>
+
+- **registro attività a catena di impronte**: ogni riga è legata alla precedente, una modifica o una cancellazione si
+  scopre con *Verifica integrità* (anche ogni notte in automatico); esportazione CSV
+- **registro degli incidenti di sicurezza** con le scadenze NIS2 per gli incidenti significativi: preallarme entro 24 ore,
+  notifica entro 72 ore, relazione finale entro un mese. Forza bruta, ricevitori o nodi fermi, registro o backup alterati
+  aprono un incidente da soli
+- **revisione periodica degli accessi** con esportazione, e una pagina **Conformità** che controlla 20 misure tecniche e
+  raccoglie le dichiarazioni sulle misure organizzative, con i riferimenti agli articoli NIS2 e ai controlli ISO
+
+Come usarlo per NIS2 e ISO 27001, e cosa resta a carico dell'organizzazione: [docs/CONFORMITA.md](docs/CONFORMITA.md).
+Per segnalare una vulnerabilità: [SECURITY.md](SECURITY.md).
+
+</details>
+
 ---
 
 ## ⚙️ Configurazione
 
-Clienti, zone, utenti e notifiche si gestiscono **dalla pagina**. Il file `config/config.toml`
-([esempio](config.example.toml)) contiene solo le opzioni del server: porte, IP fidati, chiave del sinottico, email.
+Clienti, zone, utenti, gruppi, ricevitori, porte e notifiche si gestiscono **dalla pagina**. Il file
+`config/config.toml` ([esempio](config.example.toml)) contiene solo le opzioni del server: indirizzi, email e
+l'eventuale nodo di riserva (`[replica]`).
 
 <details>
 <summary><b>Centrale d'allarme</b></summary>
@@ -228,12 +283,26 @@ Nella scheda impianto premi **Crea password**, poi nel dispositivo imposta:
 <details>
 <summary><b>Monitor sinottico (Raspberry Pi)</b></summary>
 
+In *Gestione → Monitor* premi **Abbina un monitor**, poi sul Raspberry (entro 15 minuti):
+
 ```bash
-sudo bash deploy/install-kiosk.sh "https://allarmi.tuodominio.it/sinottico?k=CHIAVE"
+sudo bash deploy/install-kiosk.sh "https://allarmi.tuodominio.it/sinottico?pair=CODICE"
 ```
 
-La chiave è `monitor_key` in `config/config.toml`: il monitor mostra lo stato degli impianti senza fare login
-e senza poter modificare nulla.
+Il link vale una volta sola: il monitor resta abbinato, mostra lo stato degli impianti senza poter modificare
+nulla e si revoca dalla stessa pagina.
+
+</details>
+
+<details>
+<summary><b>Nodo di riserva</b></summary>
+
+1. installa Veglio su un secondo server, come la principale
+2. nella principale: *Gestione → Ricevitori → + Nodo di riserva*: copia la sezione `[replica]` mostrata
+3. incollala in `config/config.toml` del secondo server e riavvia (`sudo docker compose restart`)
+4. nelle centrali imposta il secondo ricevitore verso il secondo server
+
+Il nodo di riserva resta in sola lettura finché la principale risponde; se non risponde per 90 secondi diventa attivo.
 
 </details>
 
@@ -279,8 +348,11 @@ pubblica dalla cartella `docs/` con GitHub Pages.
 |:--|:--|
 | `siaip/dc09.py` | protocollo DC-09: frame, CRC, AES, ACK/NAK |
 | `siaip/smtp.py` | ricevitore email con foto |
-| `siaip/server.py` | ricevitore, supervisione, API web e WebSocket |
-| `siaip/store.py` | database SQLite |
+| `siaip/receiver.py` | ricevitore SIA separato: ascolto, coda, consegna e passaggio al backup |
+| `siaip/replica.py` | nodo di riserva: copia, subentro e restituzione degli allarmi |
+| `siaip/server.py` | centrale: supervisione, API web, WebSocket, sicurezza e conformità |
+| `siaip/auth.py` | password, doppia verifica, permessi e gruppi |
+| `siaip/store.py` | database SQLite, registro a catena, backup |
 | `siaip/static/` | pagina web, sinottico e web app |
 | `windows/` | app per Windows |
 | `deploy/` | Docker, Caddy, systemd, kiosk per Raspberry |

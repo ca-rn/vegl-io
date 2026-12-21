@@ -26,6 +26,12 @@ if [[ ! -f /etc/siaip/config.toml ]]; then
   sed 's#^db = .*#db = "/var/lib/siaip/siaip.db"#' "$SRC/config.example.toml" > /etc/siaip/config.toml
   echo "    creato /etc/siaip/config.toml: modificalo con i tuoi account"
 fi
+# installazione senza Docker: un solo servizio, con il ricevitore SIA dentro la centrale
+if grep -q '^mode *=' /etc/siaip/config.toml; then
+  sed -i '/^\[receiver\]/,/^\[/ s|^mode *=.*|mode = "integrato"|' /etc/siaip/config.toml
+else
+  sed -i '/^\[receiver\]/a mode = "integrato"' /etc/siaip/config.toml
+fi
 chown root:siaip /etc/siaip/config.toml
 chmod 640 /etc/siaip/config.toml   # contiene le chiavi AES
 

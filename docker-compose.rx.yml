@@ -1,0 +1,27 @@
+# Veglio — solo il ricevitore SIA DC-09, su un altro server (ricevitore di backup o in un'altra sede).
+# Lo installa install.sh con:  sudo bash install.sh ricevitore https://centrale.example.com CHIAVE
+# Le variabili stanno nel file rx.env (VEGLIO_URL, VEGLIO_TOKEN); porte e regole arrivano dalla centrale.
+services:
+  veglio-rx:
+    build: .
+    image: siaip-receiver:latest
+    container_name: veglio-rx
+    restart: unless-stopped
+    network_mode: host          # il ricevitore vede l'IP vero delle centrali
+    command: ["python", "-m", "siaip.receiver"]
+    env_file: rx.env
+    environment:
+      TZ: Europe/Rome
+      RX_SPOOL: /rx/spool.db
+    volumes:
+      - ./data/rx:/rx
+    healthcheck:
+      test: ["CMD", "python", "-c", "import os; os.stat('/rx/spool.db')"]
+      interval: 60s
+      timeout: 5s
+      start_period: 30s
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"

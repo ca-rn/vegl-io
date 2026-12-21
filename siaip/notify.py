@@ -29,6 +29,16 @@ DEFAULTS = {
     "email_to": "",                # indirizzi separati da virgola
     "page_url": "",                # es. http://192.168.1.10:8080 (link nei messaggi)
     "backup_keep": 14,
+    # sicurezza (NIS2 art. 21, ISO/IEC 27001 Allegato A)
+    "mfa_privileged": True,        # doppia verifica obbligatoria per chi ha permessi di amministrazione
+    "password_min_length": 12,
+    "session_idle_minutes": 120,   # sessione chiusa dopo questo tempo senza collegamento (0 = mai)
+    "inactive_days": 90,           # utenti che non entrano da tanti giorni vengono disattivati (0 = mai)
+    "audit_keep_days": 730,        # conservazione del registro attività (minimo 365)
+    "login_banner": "",            # avviso mostrato nella pagina di accesso
+    "security_contact": "",        # referente per la sicurezza / punto di contatto con il CSIRT
+    "access_review_at": "",        # ultima revisione periodica degli accessi
+    "compliance_attest": {},       # misure organizzative dichiarate: {chiave: {"at", "by", "note"}}
     # ricevitore
     "accept_unknown": True,        # accetta (e registra) centrali non ancora tra i clienti
     "ban_enabled": True,           # blocca per 15 minuti gli IP che mandano solo dati non validi

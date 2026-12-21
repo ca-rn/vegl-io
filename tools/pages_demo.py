@@ -47,7 +47,8 @@ def record(base: str, user: str, password: str, out: str) -> None:
     g = snap["get"]
     for p in ["/api/me", "/api/meta", "/api/brand", "/api/dashboard", "/api/stats/days", "/api/accounts",
               "/api/customers", "/api/users", "/api/settings", "/api/audit?limit=500", "/api/backups",
-              "/api/receiver", "/api/smtp", "/api/synoptic", "/api/journal"]:
+              "/api/receivers", "/api/monitors", "/api/smtp", "/api/synoptic", "/api/journal",
+              "/api/security/compliance", "/api/security/incidents", "/api/security/access"]:
         try:
             g[p.split("?")[0]] = get(p)
         except Exception as e:                       # noqa: BLE001 - alcune voci possono mancare
@@ -70,7 +71,7 @@ def record(base: str, user: str, password: str, out: str) -> None:
     # in una demo pubblica non devono comparire chiavi o password, nemmeno quelle finte della centrale di prova
     def scrub(v):
         if isinstance(v, dict):
-            return {k: ("" if re.search(r"(^|_)key$|pass|secret|token|vapid", k, re.I) and isinstance(val, str) else scrub(val))
+            return {k: ("" if re.search(r"(^|_)key$|pass|secret|token|vapid|folder|hash", k, re.I) and isinstance(val, str) else scrub(val))
                     for k, val in v.items()}
         if isinstance(v, list):
             return [scrub(x) for x in v]

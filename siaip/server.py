@@ -1,13 +1,16 @@
 """
-Veglio: ricevitore SIA DC-09 + interfaccia web.
+Veglio: centrale operativa (interfaccia web, archivio, notifiche) che riceve gli allarmi dai ricevitori SIA IP.
 
 Avvio:  python3 -m siaip.server -c config.toml
+I ricevitori SIA DC-09 sono processi separati (python -m siaip.receiver) che consegnano i messaggi qui;
+con [receiver] mode = "integrato" il ricevitore gira invece dentro la centrale, come nelle prime versioni.
 """
 from __future__ import annotations
 
 import argparse
 import asyncio
 import csv
+import gzip
 import hashlib
 import hmac
 import io
@@ -15,9 +18,13 @@ import ipaddress
 import json
 import logging
 import mimetypes
+import os
 import re
+import secrets
+import shutil
 import signal
 import sqlite3
+import tempfile
 import time
 from datetime import date, datetime, timedelta, timezone
 from datetime import time as dtime
@@ -31,7 +38,9 @@ try:
 except ModuleNotFoundError:
     import tomli as tomllib             # Python 3.10: pacchetto python3-tomli
 
-from . import auth, codes, dc09, notify, schedule, smtp, webpush
+from . import __version__, auth, codes, notify, schedule, smtp, webpush
+from . import receiver as rxmod
+from .replica import Replica
 from .store import ATTENTION, OUTCOMES, Store, norm_num, now_iso
 
 log = logging.getLogger("siaip")
@@ -40,10 +49,14 @@ STATIC = Path(__file__).parent / "static"
 COOKIE = "siaip_session"
 MONITOR_COOKIE = "siaip_monitor"
 ACCOUNT_RE = re.compile(r"^[0-9A-F]{1,16}$")
+SYSTEM_ACCOUNT = "SISTEMA"            # eventi della centrale stessa: ricevitori, nodo di riserva
 ZONE_TYPES = ("", "furto", "perimetrale", "volumetrica", "24h", "incendio", "gas", "allagamento",
               "panico", "tecnica", "manomissione", "altro")
 PARTIAL_CODES = {"CG", "NL"}
+BACKUP_RE = re.compile(r"^siaip-\d{8}-\d{6}(-\d{1,3})?\.db$")
 USER_KEY = web.RequestKey("user", dict) if hasattr(web, "RequestKey") else "user"
+RX_KEY = web.RequestKey("rx", dict) if hasattr(web, "RequestKey") else "rx"
+LOCAL_RX = {"id": None, "name": "integrato", "kind": "receiver", "role": "primary"}
 
 
 # --------------------------------------------------------------------------- config
@@ -52,24 +65,29 @@ class Config:
         with open(path, "rb") as f:
             c = tomllib.load(f)
         r, w, s = c.get("receiver", {}), c.get("web", {}), c.get("storage", {})
+        # ricevitore: "separato" (processo/container a parte, consigliato) oppure "integrato" nella centrale
+        mode = str(r.get("mode", "separato")).lower()
+        self.rx_mode = "integrato" if mode in ("integrato", "embedded", "interno") else "separato"
+        # host/porte qui servono solo per creare il primo ricevitore: poi si cambiano da Gestione → Ricevitori
         self.rx_host = r.get("host", "0.0.0.0")
         self.rx_port = int(r.get("port", 10001))
         self.rx_tcp = bool(r.get("tcp", True))
         self.rx_udp = bool(r.get("udp", True))
         self.accept_unknown = r.get("unknown_accounts", "accept") == "accept"
         self.max_skew = int(r.get("max_time_skew", 0))
+        self.max_conn_per_ip = int(r.get("max_connections_per_ip", 10))
+        self.rx_offline_after = int(r.get("offline_after", 90))
         self.web_host = w.get("host", "0.0.0.0")
         self.web_port = int(w.get("port", 8080))
-        # indirizzi/reti che vedono la pagina senza login (es. il Raspberry col monitor), ruolo "monitor"
+        # indirizzi/reti che vedono il sinottico senza login (es. il Raspberry col monitor)
         self.trusted = [ipaddress.ip_network(n, strict=False) for n in w.get("trusted", [])]
-        # chiave segreta del monitor: chi apre /sinottico?k=CHIAVE vede il sinottico senza login,
-        # anche da internet (il Raspberry col monitor). Vuota o corta (< 24 caratteri) = spenta.
+        # vecchia chiave del monitor (/sinottico?k=CHIAVE): ogni browser che la usa diventa un monitor registrato,
+        # visibile e revocabile in Gestione → Monitor. Meglio l'abbinamento con link monouso.
         mk = str(w.get("monitor_key", "")).strip()
         self.monitor_key = mk if len(mk) >= 24 else ""
         # reverse proxy HTTPS (es. Caddy sullo stesso server): da questi indirizzi si accetta X-Forwarded-For
         self.trusted_proxies = [ipaddress.ip_network(n, strict=False)
                                 for n in w.get("trusted_proxies", ["127.0.0.1", "::1"])]
-        self.max_conn_per_ip = int(r.get("max_connections_per_ip", 10))
         self.session_days = int(w.get("session_days", 7))
         self.secure_cookie = bool(w.get("secure_cookie", False))   # true se servito in HTTPS
         self.supervision = int(w.get("supervision_timeout", 0))
@@ -83,12 +101,20 @@ class Config:
         self.smtp_cert = str(m.get("cert", "")).strip()
         self.smtp_key = str(m.get("key", "")).strip()
         self.smtp_max_bytes = int(m.get("max_mb", 25)) << 20
-        # molte telecamere non sanno cifrare: l'accesso senza TLS è permesso, salvo diversa scelta
         self.smtp_allow_plain_auth = bool(m.get("allow_plain_auth", True))
         base = Path(path).resolve().parent
         self.db = str((base / s.get("db", "siaip.db")).resolve())
         self.backup_dir = str(Path(self.db).parent / "backups")
         self.keep_days = int(s.get("keep_days", 365))
+        # chiave del ricevitore installato insieme alla centrale (letta dal container veglio-rx)
+        self.rx_token_file = str(Path(self.db).parent / "rx" / "token")
+        # nodo di riserva: se c'è [replica] primary, questo server copia il principale e subentra se cade
+        rp = c.get("replica", {})
+        self.replica_url = str(rp.get("primary", "")).strip()
+        self.replica_token = str(rp.get("token", "")).strip()
+        self.replica_interval = int(rp.get("interval", 300))
+        self.replica_takeover = int(rp.get("takeover_after", 90))
+        self.replica_verify_tls = bool(rp.get("verify_tls", True))
         # i blocchi [[account]] vengono importati come clienti solo al primo avvio
         self.import_accounts = c.get("account", [])
 
@@ -99,112 +125,55 @@ def parse_iso(s: str | None) -> datetime | None:
     try:
         d = datetime.fromisoformat(s)
         return d if d.tzinfo else d.replace(tzinfo=timezone.utc)
-    except ValueError:
+    except (ValueError, TypeError):
         return None
 
 
-def ip_of(remote: str) -> str:
-    """'1.2.3.4:5678' -> '1.2.3.4' ; '[::1]:5' o '::1:5' -> '::1'"""
-    return remote.rsplit(":", 1)[0].strip("[]") if remote else ""
-
-
-# --------------------------------------------------------------------------- protezione ricevitore
-class Guard:
-    """Statistiche per indirizzo IP e blocco temporaneo di chi manda solo dati non validi
-    (scanner di internet, apparati configurati male)."""
-    BAD_LIMIT = 20          # frame non validi...
-    WINDOW = 60             # ...in questi secondi
-    BAN_SECONDS = 900
-
-    def __init__(self):
-        self.sources: dict[str, dict] = {}
-        self.connections: dict[str, int] = {}
-
-    def _src(self, ip: str) -> dict:
-        s = self.sources.get(ip)
-        if s is None:
-            if len(self.sources) > 5000:     # non crescere all'infinito
-                oldest = sorted(self.sources, key=lambda k: self.sources[k]["last"])[:1000]
-                for k in oldest:
-                    self.sources.pop(k, None)
-            s = self.sources[ip] = {"ip": ip, "first": now_iso(), "last": now_iso(), "ok": 0, "bad": 0,
-                                    "recent_bad": [], "accounts": [], "last_error": "", "banned_until": 0.0}
-        return s
-
-    def banned(self, ip: str) -> bool:
-        s = self.sources.get(ip)
-        return bool(s and s["banned_until"] > time.time())
-
-    def ok(self, ip: str, account: str):
-        s = self._src(ip)
-        s["ok"] += 1
-        s["last"] = now_iso()
-        s["recent_bad"] = []
-        if account and account not in s["accounts"]:
-            s["accounts"] = (s["accounts"] + [account])[-10:]
-
-    def bad(self, ip: str, why: str, ban_enabled: bool) -> bool:
-        """Registra un frame non valido; True se l'IP viene bloccato adesso."""
-        s = self._src(ip)
-        now = time.time()
-        s["bad"] += 1
-        s["last"] = now_iso()
-        s["last_error"] = why[:200]
-        s["recent_bad"] = [t for t in s["recent_bad"] if now - t < self.WINDOW] + [now]
-        if ban_enabled and len(s["recent_bad"]) >= self.BAD_LIMIT and s["banned_until"] <= now:
-            s["banned_until"] = now + self.BAN_SECONDS
-            s["recent_bad"] = []
-            return True
-        return False
-
-    def unban(self, ip: str):
-        if ip in self.sources:
-            self.sources[ip]["banned_until"] = 0.0
-            self.sources[ip]["recent_bad"] = []
-
-    def snapshot(self) -> list[dict]:
-        now = time.time()
-        out = []
-        for s in self.sources.values():
-            d = {k: v for k, v in s.items() if k != "recent_bad"}
-            d["banned"] = s["banned_until"] > now
-            d["banned_until"] = (datetime.fromtimestamp(s["banned_until"], timezone.utc).isoformat(timespec="seconds")
-                                 if d["banned"] else None)
-            d["connections"] = self.connections.get(s["ip"], 0)
-            out.append(d)
-        return sorted(out, key=lambda d: d["last"], reverse=True)
+ip_of = rxmod.ip_of
+Guard = rxmod.Guard          # compatibilità
 
 
 # --------------------------------------------------------------------------- core
-class Receiver:
+class Centrale:
     def __init__(self, cfg: Config, store: Store):
         self.cfg, self.store = cfg, store
         self.clients: dict[web.WebSocketResponse, dict] = {}   # pagine degli operatori -> chi è collegato
         self.watchers: set[web.WebSocketResponse] = set()     # sinottici in sola visione
         self.tz = timezone.utc
-        stored = store.get_settings()
+        self.offline: set[str] = set()
+        self.rx_offline: set[int] = set()
+        self.unban_queue: dict[int, list[str]] = {}
+        self.customers: dict[str, dict] = {}
+        self.settings: dict = {}
+        self.tasks: set[asyncio.Task] = set()
+        self.started = now_iso()
+        self.started_mono = time.monotonic()
+        self._acc_pending = False
+        self.replica: Replica | None = None
+        # ricevitore "integrato" (e per le prove): stessa logica del ricevitore separato, consegna diretta
+        self.local = rxmod.FrameHandler(self._local_sink, self._local_seen)
+        self.guard = self.local.guard
+        self.listeners = rxmod.Listeners(self.local)
+        self._load_vapid()
+        self.reload_settings()
+        self.reload_customers()
+        self.smtp = smtp.SMTPReceiver(self, cfg)
+
+    def _load_vapid(self):
+        stored = self.store.get_settings()
         try:
             self.vapid = webpush.Vapid(stored.get("vapid_private") or None)
         except (ValueError, TypeError):
             self.vapid = webpush.Vapid()
         if stored.get("vapid_private") != self.vapid.pem():
-            store.set_settings({"vapid_private": self.vapid.pem()})
-        self.recent: dict[tuple[str, str], float] = {}   # (account, seq) -> istante, anti-duplicati
-        self.offline: set[str] = set()
-        self.customers: dict[str, dict] = {}
-        self.settings: dict = {}
-        self.tasks: set[asyncio.Task] = set()
-        self.guard = Guard()
-        self.started = now_iso()
-        self.reload_customers()
-        self.reload_settings()
-        self.smtp = smtp.SMTPReceiver(self, cfg)
+            self.store.set_settings({"vapid_private": self.vapid.pem()})
 
+    # ---- stato in memoria
     def reload_customers(self):
         out = {}
         for c in self.store.all_customers_full():
             try:
-                key = dc09.parse_key(c["aes_key"])
+                key = rxmod.dc09.parse_key(c["aes_key"])
             except ValueError:
                 log.error("chiave AES non valida per il cliente %s: ignorata", c["account"])
                 key = None
@@ -226,6 +195,7 @@ class Receiver:
                 "check_open": bool(c.get("check_open")),
             }
         self.customers = out
+        self._configure_local()
 
     def reload_settings(self):
         stored = self.store.get_settings()
@@ -237,12 +207,37 @@ class Receiver:
         except (ZoneInfoNotFoundError, ValueError):
             log.error("fuso orario %r non disponibile: uso UTC", self.settings.get("timezone"))
             self.tz = timezone.utc
+        self._configure_local()       # regole e chiavi nuove anche al ricevitore integrato
+
+    def after_restore(self):
+        """Dopo un ripristino o la copia dal nodo principale: si ricarica tutto e le pagine si aggiornano."""
+        self._load_vapid()
+        self.reload_settings()
+        self.reload_customers()
+        self.broadcast({"type": "reload"})
 
     def now_local(self) -> datetime:
         return datetime.now(self.tz)
 
+    @staticmethod
+    def now_utc_iso() -> str:
+        return now_iso()
+
+    @property
+    def writable(self) -> bool:
+        """Falso sul nodo di riserva finché il principale funziona (sola lettura)."""
+        return self.replica is None or self.replica.writable
+
+    def node_info(self) -> dict:
+        if self.replica:
+            return {**self.replica.info(), "writable": self.writable, "version": __version__}
+        reps = [{"name": r["name"], "last_seen": r["last_seen"], "enabled": r["enabled"]}
+                for r in self.store.list_receivers() if r["kind"] == "replica"]
+        return {"enabled": bool(reps), "role": "primary", "state": "active", "writable": True,
+                "replicas": reps, "version": __version__}
+
     def presence_info(self) -> list[dict]:
-        seen = {u["username"]: u for u in self.clients.values()}
+        seen = {u["username"]: {"username": u["username"], "full_name": u["full_name"]} for u in self.clients.values()}
         return sorted(seen.values(), key=lambda u: u["username"].lower())
 
     def push_presence(self):
@@ -260,58 +255,168 @@ class Receiver:
         self.tasks.add(t)
         t.add_done_callback(self.tasks.discard)
 
-    # ---- elaborazione di un frame
-    def _reject(self, remote: str, why: str, text: str) -> bytes:
-        ip = ip_of(remote)
-        s = self.guard.sources.get(ip)
-        quiet = s is not None and s["bad"] > 5 and s["ok"] == 0      # non riempire il log con lo stesso apparato
-        (log.debug if quiet else log.warning)("NAK a %s: %s | %r", remote, why, text[:120])
-        if self.guard.bad(ip, why, self.settings.get("ban_enabled", True)):
-            log.warning("IP %s bloccato per %d minuti: troppi dati non validi (%s)", ip,
-                        Guard.BAN_SECONDS // 60, why)
-        return dc09.build_nak()
+    # ---- configurazione dei ricevitori
+    def local_row(self) -> dict | None:
+        return next((r for r in self.store.list_receivers() if r["local"] and r["kind"] == "receiver"), None)
 
+    def rx_config(self, r: dict | None) -> tuple[dict, str]:
+        """Configurazione inviata a un ricevitore: porte, regole e chiavi AES degli account registrati."""
+        cfg = {
+            "host": (r or {}).get("host") or self.cfg.rx_host,
+            "tcp_ports": (r or {}).get("tcp_ports", [self.cfg.rx_port] if self.cfg.rx_tcp else []),
+            "udp_ports": (r or {}).get("udp_ports", [self.cfg.rx_port] if self.cfg.rx_udp else []),
+            "accept_unknown": bool(self.settings.get("accept_unknown", True)),
+            "ban_enabled": bool(self.settings.get("ban_enabled", True)),
+            "max_skew": self.cfg.max_skew, "max_conn_per_ip": self.cfg.max_conn_per_ip,
+            "keys": {acc: (c["key"].hex().upper() if c["key"] else "") for acc, c in self.customers.items()},
+        }
+        return cfg, hashlib.sha256(json.dumps(cfg, sort_keys=True).encode()).hexdigest()[:32]
+
+    def _configure_local(self):
+        cfg, _ = self.rx_config(self.local_row())
+        self.local.configure(cfg)
+
+    async def apply_local_ports(self):
+        """Ricevitore integrato: porte prese dalla riga del ricevitore locale (si cambiano dalla pagina)."""
+        if self.cfg.rx_mode != "integrato":
+            return
+        r = self.local_row()
+        if r and not r["enabled"]:
+            await self.listeners.close()
+            return
+        cfg = self.local.cfg
+        await self.listeners.apply(cfg["host"], cfg["tcp_ports"], cfg["udp_ports"])
+
+    def local_status(self) -> dict:
+        g = self.local.guard
+        return {"version": __version__, "node": "integrato", "started": self.started,
+                "listening": self.listeners.listening, "errors": self.listeners.errors, "queue": 0, "oldest": None,
+                "frames_ok": g.frames_ok, "frames_bad": g.frames_bad, "connections": sum(g.connections.values()),
+                "sources": g.snapshot(200), "active_url": "interno"}
+
+    # ---- messaggi dal ricevitore integrato
     def handle_frame(self, text: str, remote: str) -> bytes:
-        try:
-            frame = dc09.parse_frame(text, self.keys())
-        except dc09.DC09Error as e:
-            return self._reject(remote, str(e), text)
+        return self.local.handle(text, remote)
 
-        cust = self.customers.get(frame.account)
-        if cust is None and not self.settings.get("accept_unknown", True):
-            return self._reject(remote, f"account {frame.account} non registrato", text)
-        key = cust["key"] if cust else None
+    def _local_sink(self, item: dict):
+        item["uid"] = "local-" + secrets.token_hex(8)
+        self.ingest([item], None)
 
-        if self.cfg.max_skew and frame.panel_time:
-            skew = (frame.panel_time - datetime.now(timezone.utc)).total_seconds()
-            if abs(skew) > self.cfg.max_skew:
-                return self._reject(remote, f"orario centrale {frame.account} fuori tolleranza ({skew:+.0f}s)", text)
-        self.guard.ok(ip_of(remote), frame.account)
+    def _local_seen(self, account: str, remote: str, at: str):
+        self.ingest_seen({account: [at, remote]})
 
-        if frame.msg_id not in ("SIA-DCS", "ADM-CID", "NULL"):
-            log.info("ID messaggio non gestito %s da %s", frame.msg_id, frame.account)
-            return dc09.build_duh(frame)
+    # ---- messaggi dai ricevitori
+    def ingest_seen(self, seen: dict):
+        if not isinstance(seen, dict):
+            return
+        for acc, v in list(seen.items())[:5000]:
+            acc = str(acc).upper()
+            if not ACCOUNT_RE.match(acc) or not isinstance(v, (list, tuple)) or len(v) != 2:
+                continue
+            at = parse_iso(str(v[0]))
+            if not at:
+                continue
+            self.touch(acc, str(v[1])[:80], self._clamp(at))
+        self.schedule_accounts()
 
-        self.store.touch_account(frame.account, remote)
-        if frame.account in self.offline:
-            self.offline.discard(frame.account)
-            self._synthetic(frame.account, "SUPR", "Comunicazione centrale ripristinata", "restore")
+    @staticmethod
+    def _clamp(at: datetime) -> str:
+        """Orario di ricezione dichiarato dal ricevitore, mai nel futuro."""
+        now = datetime.now(timezone.utc)
+        return (at if at <= now else now).isoformat(timespec="seconds")
 
-        dup_key = (frame.account, frame.seq)
-        now = time.monotonic()
-        self.recent = {k: t for k, t in self.recent.items() if now - t < 120}
-        if frame.is_heartbeat:
-            log.debug("supervisione da %s (%s)", frame.account, remote)
-        elif dup_key in self.recent:
-            log.info("duplicato %s seq %s ignorato (ACK reinviato)", *dup_key)
-        else:
-            self.recent[dup_key] = now
-            for ev in codes.decode(frame.msg_id, frame.data, frame.extended):
-                self._save(frame, ev, remote, cust)
-        asyncio.get_running_loop().call_soon(self.push_accounts)
-        return dc09.build_ack(frame, key)
+    def touch(self, account: str, remote: str, at: str):
+        self.store.touch_account(account, remote, at)
+        if account in self.offline:
+            last = self.store.accounts_seen().get(account, {}).get("last_seen")
+            c = self.customers.get(account)
+            timeout = c["supervision"] if c else self.cfg.supervision
+            age = (datetime.now(timezone.utc) - parse_iso(last)).total_seconds() if parse_iso(last) else None
+            if not timeout or (age is not None and age <= timeout):
+                self.offline.discard(account)
+                self._synthetic(account, "SUPR", "Comunicazione centrale ripristinata", "restore")
 
-    def _save(self, frame: dc09.Frame, ev: codes.Event, remote: str, cust: dict | None):
+    def ingest(self, items: list, src: dict | None) -> list[str]:
+        """Messaggi consegnati da un ricevitore (o restituiti dalla riserva). Ogni messaggio ha un uid: se arriva
+        due volte (consegna ripetuta) o da due ricevitori (doppio percorso della centrale) si registra una volta."""
+        accepted: list[str] = []
+        rx_name = (src or LOCAL_RX)["name"]
+        for it in items if isinstance(items, list) else []:
+            if not isinstance(it, dict):
+                continue
+            uid = str(it.get("uid") or "")[:100]
+            acc = str(it.get("account") or "").strip().upper()[:16]
+            if not uid:
+                continue
+            if not ACCOUNT_RE.match(acc) or self.store.ingested(uid):
+                accepted.append(uid)
+                continue
+            at = self._clamp(parse_iso(str(it.get("received_at") or "")) or datetime.now(timezone.utc))
+            remote = str(it.get("remote") or "")[:80]
+            msg_id = str(it.get("msg_id") or "")
+            ids: list[int] = []
+            self.touch(acc, remote, at)
+            if msg_id in ("SIA-DCS", "ADM-CID"):
+                ext = [str(x)[:500] for x in (it.get("extended") or [])][:20]
+                key = hashlib.sha1(f"{acc}|{msg_id}|{it.get('seq')}|{it.get('data')}|{'|'.join(ext)}".encode()).hexdigest()
+                if self.store.ingest_key_seen(key, at):
+                    log.info("messaggio %s seq %s già ricevuto da un altro ricevitore (%s): ignorato",
+                             acc, it.get("seq"), rx_name)
+                else:
+                    ids = self.process_item(it, acc, at, remote, rx_name, ext)
+            self.store.mark_ingested(uid, ids)
+            if ids and self.replica is not None and it.get("via") != "riserva":
+                self.store.add_handover(uid, {k: v for k, v in it.items() if k != "handled"}, ids)
+                self.replica.kick.set()
+            accepted.append(uid)
+        if accepted:
+            self.schedule_accounts()
+        return accepted
+
+    def process_item(self, it: dict, acc: str, at: str, remote: str, rx_name: str, ext: list[str]) -> list[int]:
+        cust = self.customers.get(acc)
+        msg_id = str(it.get("msg_id"))
+        ids = []
+        for ev in codes.decode(msg_id, str(it.get("data") or "")[:2000], ext):
+            ids.append(self._save(acc, ev, cust, panel_time=it.get("panel_time"), protocol=msg_id,
+                                  seq=str(it.get("seq") or "")[:8], remote=remote, raw=str(it.get("raw") or "")[:4000],
+                                  received_at=at, rx=rx_name))
+        handled = it.get("handled")
+        if isinstance(handled, list) and handled:
+            for eid, h in zip(ids, handled):
+                if isinstance(h, dict):
+                    self.apply_handling(eid, h, rx_name)
+        return ids
+
+    def handling_of(self, eid: int) -> dict:
+        """Gestione di un allarme (presa in carico, chiusura, note) da restituire al nodo principale."""
+        e = self.store.get_event(eid) or {}
+        return {k: e.get(k) for k in ("taken_at", "taken_by", "acked_at", "acked_by", "outcome")} | {
+            "notes": [{k: n[k] for k in ("at", "user", "kind", "text")} for n in self.store.notes(eid)]}
+
+    def apply_handling(self, eid: int, h: dict, via: str):
+        st = self.store
+        with st.lock, st.db:
+            for n in (h.get("notes") or [])[:200]:
+                if isinstance(n, dict):
+                    st.db.execute("INSERT INTO event_notes(event_id,at,user,kind,text) VALUES(?,?,?,?,?)",
+                                  (eid, str(n.get("at") or now_iso()), str(n.get("user") or "?")[:64],
+                                   str(n.get("kind") or "note")[:20], str(n.get("text") or "")[:2000]))
+            if h.get("taken_at"):
+                st.db.execute("UPDATE events SET taken_at=?, taken_by=? WHERE id=? AND taken_at IS NULL",
+                              (str(h["taken_at"]), str(h.get("taken_by") or "")[:64], eid))
+            if h.get("acked_at") and h.get("outcome") in OUTCOMES:
+                st.db.execute("UPDATE events SET acked_at=?, acked_by=?, outcome=? WHERE id=? AND acked_at IS NULL",
+                              (str(h["acked_at"]), str(h.get("acked_by") or "")[:64], h["outcome"], eid))
+            if h.get("taken_at") or h.get("acked_at") or h.get("notes"):
+                st.db.execute("INSERT INTO event_notes(event_id,at,user,kind,text) VALUES(?,?,?,?,?)",
+                              (eid, now_iso(), "sistema", "note", "Gestito sul nodo di riserva durante il guasto"))
+        row = st.get_event(eid)
+        if row:
+            self.broadcast({"type": "update", "events": [row]})
+
+    def _save(self, account: str, ev: codes.Event, cust: dict | None, *, panel_time, protocol: str, seq: str,
+              remote: str, raw: str, received_at: str, rx: str) -> int:
         zone, user = norm_num(ev.zone), norm_num(ev.user)
         zones = cust["zones"] if cust else {}
         users = cust["users"] if cust else {}
@@ -322,17 +427,17 @@ class Receiver:
             area = cust["zone_area"].get(zone, "")
         area_name = cust["partitions"].get(area, "") if cust and area else ""
         row = self.store.add_event(
-            panel_time=frame.panel_time.isoformat() if frame.panel_time else None,
-            account=frame.account,
-            site=cust["name"] if cust else f"Account {frame.account} (non registrato)",
-            protocol=frame.msg_id, seq=frame.seq,
+            received_at=received_at, panel_time=panel_time if isinstance(panel_time, str) else None,
+            account=account, site=cust["name"] if cust else f"Account {account} (non registrato)",
+            protocol=protocol, seq=seq,
             code=ev.code, description=ev.description, category=ev.category,
             area=area, area_name=area_name, zone=zone, zone_name=zones.get(zone, ""),
-            user=user_txt, text=ev.text, remote=remote, raw=frame.raw,
-            in_test=1 if self.in_test(frame.account) else 0,
+            user=user_txt, text=ev.text, remote=remote, raw=raw, rx=rx,
+            in_test=1 if self.in_test(account) else 0,
         )
-        log.info("EVENTO %s [%s] %s zona=%s area=%s%s", row["site"], ev.code, ev.description, zone, ev.area,
-                 " (in test)" if row["in_test"] else "")
+        late = (datetime.now(timezone.utc) - parse_iso(received_at)).total_seconds() > 60
+        log.info("EVENTO %s [%s] %s zona=%s area=%s via %s%s%s", row["site"], ev.code, ev.description, zone, ev.area,
+                 rx, " (in test)" if row["in_test"] else "", " (consegnato in ritardo)" if late else "")
         if cust and ev.category in ("arm", "disarm"):
             st = "disarmed" if ev.category == "disarm" else (
                 "partial" if ev.code in PARTIAL_CODES or ev.code[-3:] in ("441", "456") else "armed")
@@ -341,32 +446,85 @@ class Receiver:
             detail = ", ".join(x for x in (
                 (f"partizione {part}" + (f" {cust['partitions'][part]}" if part in cust["partitions"] else ""))
                 if part else "", f"utente {user_txt}" if user_txt else "") if x)
-            overall, _ = self.store.set_arm_state(frame.account, part, st, detail)
+            overall, _ = self.store.set_arm_state(account, part, st, detail)
             cust.update(arm_state=overall, arm_detail=detail, arm_changed_at=now_iso())
         self.broadcast({"type": "event", "event": row})
-        self._maybe_notify(row)
+        if not late or ev.category in ATTENTION:
+            self._maybe_notify(row)
         # il ripristino della zona si vede sugli allarmi della stessa zona ancora recenti
         if ev.category == "restore" and zone:
-            ids = self.store.mark_restored(frame.account, zone)
+            ids = self.store.mark_restored(account, zone)
             if ids:
                 self.broadcast({"type": "update", "events": [self.store.get_event(i) for i in ids]})
         # disinserimento fuori dall'orario di apertura dell'impianto
-        if cust and ev.category == "disarm":
+        if cust and ev.category == "disarm" and not late:
             why = schedule.disarm_outside(cust["schedule"], cust["closed"], cust["grace"], self.now_local())
             if why:
-                self._synthetic(frame.account, "OFH", why, "schedule", zone=zone, area=area,
+                self._synthetic(account, "OFH", why, "schedule", zone=zone, area=area,
                                 area_name=area_name, user=user_txt)
+        return row["id"]
 
     def _synthetic(self, account: str, code: str, desc: str, cat: str, **extra):
         cust = self.customers.get(account)
-        row = self.store.add_event(account=account, site=cust["name"] if cust else account,
-                                   protocol="RICEVITORE", code=code, description=desc, category=cat,
-                                   in_test=1 if self.in_test(account) else 0, **extra)
+        site = extra.pop("site", None) or (cust["name"] if cust else account)
+        row = self.store.add_event(account=account, site=site, protocol="RICEVITORE", code=code,
+                                   description=desc, category=cat, in_test=1 if self.in_test(account) else 0, **extra)
         self.broadcast({"type": "event", "event": row})
         self._maybe_notify(row)
+        return row
+
+    def node_event(self, code: str, desc: str, cat: str):
+        """Evento della centrale stessa (ricevitori, nodo di riserva): lo vedono i gruppi senza limiti di impianti."""
+        if code == "NODA":
+            self.security_event("nodo-principale", "Nodo principale non raggiungibile: subentrata la riserva",
+                                "continuita", "alta", desc)
+        return self._synthetic(SYSTEM_ACCOUNT, code, desc, cat, site="Sistema Veglio")
+
+    def security_event(self, source: str, title: str, category: str, severity: str, detail: str = "") -> dict:
+        """Possibile incidente di sicurezza rilevato in automatico: finisce nel registro degli incidenti
+        «da valutare» (una volta al giorno per causa), nel registro attività e, se grave, nelle notifiche."""
+        st = self.store
+        inc = st.open_incident_like(source)
+        if inc:
+            note = f"{inc['description']}\n{datetime.now(self.tz):%d/%m %H:%M} di nuovo: {detail}".strip()[-4000:]
+            st.save_incident({"description": note}, inc["id"])
+        else:
+            iid = st.save_incident({"title": title, "category": category, "severity": severity, "status": "da_valutare",
+                                    "description": detail, "source": source}, by="sistema")
+            inc = st.get_incident(iid)
+            st.audit("sistema", "-", "incidente_rilevato", f"n. {iid}: {title}")
+            log.warning("possibile incidente di sicurezza n. %d: %s", iid, title)
+            if severity in ("alta", "critica") and (self.settings["telegram_enabled"] or self.settings["email_enabled"]):
+                subject = f"{notify.brand(self.settings)} · incidente di sicurezza: {title}"
+                text = (f"{title}\n{detail}\n\nDa valutare entro 24 ore: se è significativo per la NIS2 serve il "
+                        f"preallarme al CSIRT Italia. {self.settings.get('page_url') or ''}")
+
+                async def send():
+                    for e in await notify.dispatch(self.settings, subject, text):
+                        log.warning("notifica incidente non inviata: %s", e)
+                try:
+                    asyncio.get_running_loop()
+                    self.spawn(send())
+                except RuntimeError:
+                    pass
+        self.broadcast({"type": "incident", "incident": st.get_incident(inc["id"])})
+        return inc
+
+    def daily_security(self):
+        """Controlli giornalieri: utenti inattivi, integrità del registro attività."""
+        days = int(self.settings.get("inactive_days") or 0)
+        for name in self.store.disable_inactive(days):
+            self.store.audit("sistema", "-", "utente_disattivato_inattivo", f"{name}: nessun accesso da {days} giorni")
+            log.warning("utente %s disattivato: nessun accesso da %d giorni", name, days)
+        v = self.store.verify_audit()
+        if not v["ok"]:
+            self.security_event("registro-attivita", "Registro attività alterato", "integrita", "critica",
+                                "; ".join(f"riga {e['id']}: {e['why']}" for e in v["errors"][:10]))
 
     def _maybe_notify(self, row: dict):
         if row["in_test"] or row["category"] not in self.settings["notify_categories"]:
+            return
+        if not self.writable:          # la riserva in attesa non manda doppioni: notifica il principale
             return
         self.notify(row)
 
@@ -385,11 +543,26 @@ class Receiver:
                 for e in await notify.dispatch(s, prefix + subject, prefix + text):
                     log.warning("notifica non inviata: %s", e)
             if push:
-                await self.push(notify.format_push(row, prefix))
+                await self.push(notify.format_push(row, prefix), account=row["account"])
         self.spawn(run())
 
-    async def push(self, message: dict, user: str | None = None) -> tuple[int, list[str]]:
+    def users_who_see(self, account: str) -> set[str]:
+        out = set()
+        for u in self.store.list_users():
+            if not u["enabled"]:
+                continue
+            g = self.store.get_group(u["group_id"]) if u["group_id"] else None
+            if not g or "events.view" not in g["perms"]:
+                continue
+            if not g["accounts"] or account in g["accounts"]:
+                out.add(u["username"])
+        return out
+
+    async def push(self, message: dict, user: str | None = None, account: str | None = None) -> tuple[int, list[str]]:
         subs = self.store.list_push_subs(user)
+        if account is not None:
+            allowed = self.users_who_see(account)
+            subs = [s for s in subs if s["user"] in allowed]
         if not subs:
             return 0, []
         url = str(self.settings.get("page_url") or "")
@@ -432,18 +605,41 @@ class Receiver:
                     continue        # già segnalato come disinserimento fuori orario
                 self._synthetic(acc, code, desc, "schedule")
 
+    def check_receivers(self):
+        """Un ricevitore che non si fa sentire è un guasto: la centrale potrebbe non ricevere allarmi."""
+        now = datetime.now(timezone.utc)
+        for r in self.store.list_receivers():
+            if not r["enabled"] or not r["last_seen"] or (r["local"] and self.cfg.rx_mode == "integrato"):
+                continue
+            age = (now - parse_iso(r["last_seen"])).total_seconds()
+            what = "Nodo di riserva" if r["kind"] == "replica" else "Ricevitore"
+            if age > self.cfg.rx_offline_after and r["id"] not in self.rx_offline:
+                self.rx_offline.add(r["id"])
+                log.warning("%s «%s» non in linea da %d secondi", what, r["name"], age)
+                self.node_event("RXF", f"{what} «{r['name']}» non in linea", "fault")
+                self.security_event(f"ricevitore-{r['id']}", f"{what} «{r['name']}» non in linea", "disponibilita",
+                                    "alta" if r["role"] == "primary" else "media",
+                                    f"ultimo contatto {r['last_seen']} da {r['last_ip'] or '?'}")
+
+    def receiver_back(self, r: dict):
+        if r["id"] in self.rx_offline:
+            self.rx_offline.discard(r["id"])
+            what = "Nodo di riserva" if r["kind"] == "replica" else "Ricevitore"
+            self.node_event("RXR", f"{what} «{r['name']}» di nuovo in linea", "restore")
+
     # ---- stato centrali / clienti
     def account_status(self) -> list[dict]:
         seen = self.store.accounts_seen()
         unacked = self.store.unacked_by_account()
         arm = self.store.all_arm_states()
+        now = datetime.now(timezone.utc)
         out = []
         for acc in sorted(set(seen) | set(self.customers)):
             c = self.customers.get(acc)
             s = seen.get(acc, {})
             last = s.get("last_seen")
             timeout = c["supervision"] if c else self.cfg.supervision
-            age = (datetime.now(timezone.utc) - datetime.fromisoformat(last)).total_seconds() if last else None
+            age = (now - parse_iso(last)).total_seconds() if parse_iso(last) else None
             if last is None:
                 state = "never"
             elif not timeout:
@@ -466,30 +662,62 @@ class Receiver:
     def push_accounts(self):
         self.broadcast({"type": "accounts", "accounts": self.account_status()})
 
+    def schedule_accounts(self):
+        """Lo stato delle centrali alle pagine al massimo due volte al secondo, anche con tanti messaggi."""
+        if self._acc_pending:
+            return
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            return
+        self._acc_pending = True
+
+        def fire():
+            self._acc_pending = False
+            self.push_accounts()
+        loop.call_later(0.5, fire)
+
     async def supervision_loop(self):
         last_purge = 0.0
         last_backup = time.time() - 86400 + 300     # primo backup 5 minuti dopo l'avvio
         while True:
             await asyncio.sleep(30)
-            for a in self.account_status():
-                if a["state"] == "offline" and a["account"] not in self.offline:
-                    self.offline.add(a["account"])
-                    self._synthetic(a["account"], "SUP", "Centrale non in linea (supervisione scaduta)", "fault")
-            # fine della modalità test
-            for acc, c in self.customers.items():
-                if c["test_until"] and c["test_until"] <= datetime.now(timezone.utc):
-                    self.store.set_test_until(c["id"], None)
-                    c["test_until"] = None
-                    self._synthetic(acc, "TEND", "Fine modalità test", "info")
-            try:
-                self.check_escalation()
-                self.check_schedules()
-            except (sqlite3.Error, ValueError, KeyError) as e:
-                log.error("controlli periodici: %s", e)
+            if self.cfg.rx_mode == "integrato":
+                r = self.local_row()
+                if r:
+                    self.store.receiver_seen(r["id"], "interno", self.local_status())
+            # sulla riserva in attesa i controlli li fa il principale; all'avvio si aspetta che i ricevitori
+            # consegnino i messaggi rimasti in coda prima di dichiarare le centrali non in linea
+            if self.writable and time.monotonic() - self.started_mono > 120:
+                for a in self.account_status():
+                    if a["state"] == "offline" and a["account"] not in self.offline:
+                        self.offline.add(a["account"])
+                        self._synthetic(a["account"], "SUP", "Centrale non in linea (supervisione scaduta)", "fault")
+                try:
+                    self.check_receivers()
+                except (sqlite3.Error, ValueError, TypeError) as e:
+                    log.error("controllo ricevitori: %s", e)
+            if self.writable:
+                # fine della modalità test
+                for acc, c in self.customers.items():
+                    if c["test_until"] and c["test_until"] <= datetime.now(timezone.utc):
+                        self.store.set_test_until(c["id"], None)
+                        c["test_until"] = None
+                        self._synthetic(acc, "TEND", "Fine modalità test", "info")
+                try:
+                    self.check_escalation()
+                    self.check_schedules()
+                except (sqlite3.Error, ValueError, KeyError) as e:
+                    log.error("controlli periodici: %s", e)
             self.push_accounts()
             if time.time() - last_purge > 86400:
                 last_purge = time.time()
-                n = self.store.purge(self.cfg.keep_days)
+                if self.writable:
+                    try:
+                        self.daily_security()
+                    except sqlite3.Error as e:
+                        log.error("controlli di sicurezza: %s", e)
+                n = self.store.purge(self.cfg.keep_days, int(self.settings.get("audit_keep_days") or 730))
                 if n:
                     log.info("eliminati %d eventi più vecchi di %d giorni", n, self.cfg.keep_days)
                 m = self.smtp.delete_orphans()
@@ -502,23 +730,51 @@ class Receiver:
     async def backup(self) -> str | None:
         try:
             keep = int(self.settings.get("backup_keep") or 14)
-            path = await asyncio.get_running_loop().run_in_executor(
-                None, self.store.backup, self.cfg.backup_dir, keep)
+            loop = asyncio.get_running_loop()
+            path = await loop.run_in_executor(None, self.store.backup, self.cfg.backup_dir, keep)
+            await loop.run_in_executor(None, catalog, Path(path), True)
             log.info("backup creato: %s", path)
             return path
         except (OSError, sqlite3.Error) as e:
             log.error("backup non riuscito: %s", e)
             return None
 
+    # ---- pagine collegate
+    @staticmethod
+    def _filter_msg(msg: dict, sc: set) -> dict | None:
+        t = msg.get("type")
+        if t == "event":
+            return msg if msg["event"]["account"] in sc else None
+        if t == "update":
+            evs = [e for e in msg["events"] if e and e["account"] in sc]
+            return dict(msg, events=evs) if evs else None
+        if t == "accounts":
+            return dict(msg, accounts=[a for a in msg["accounts"] if a["account"] in sc])
+        if t == "dispatch":
+            return msg if msg["dispatch"].get("account") in sc else None
+        if t in ("notices", "note"):
+            return msg if msg.get("account") in sc else None
+        return msg
+
     def broadcast(self, msg: dict):
         data = json.dumps(msg)
-        for ws in list(self.clients):
+        for ws, info in list(self.clients.items()):
             if ws.closed:
                 self.clients.pop(ws, None)
+                continue
+            if msg.get("type") == "incident" and "security" not in info.get("perms", ()):
+                continue
+            sc = info.get("scope")
+            if sc is None:
+                payload = data
             else:
-                self.spawn(ws.send_str(data))
+                m = self._filter_msg(msg, sc)
+                if m is None:
+                    continue
+                payload = data if m is msg else json.dumps(m)
+            self.spawn(ws.send_str(payload))
         # il sinottico riceve solo "è cambiato qualcosa": i dati li rilegge da /api/synoptic, già filtrati
-        if msg.get("type") in ("event", "update", "accounts"):
+        if msg.get("type") in ("event", "update", "accounts", "reload"):
             ping = json.dumps({"type": msg["type"]})
             for ws in list(self.watchers):
                 if ws.closed:
@@ -527,71 +783,44 @@ class Receiver:
                     self.spawn(ws.send_str(ping))
 
 
-# --------------------------------------------------------------------------- rete SIA
-class TcpHandler:
-    def __init__(self, rx: Receiver):
-        self.rx = rx
+Receiver = Centrale          # nome usato dalle versioni precedenti (e dal ricevitore SMTP)
 
-    async def __call__(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter):
-        peer = writer.get_extra_info("peername")
-        remote = f"{peer[0]}:{peer[1]}" if peer else "?"
-        ip = peer[0] if peer else "?"
-        g = self.rx.guard
-        if g.banned(ip) or g.connections.get(ip, 0) >= self.rx.cfg.max_conn_per_ip \
-                or sum(g.connections.values()) >= 1000:
-            writer.close()
-            return
-        g.connections[ip] = g.connections.get(ip, 0) + 1
-        buf = b""
+
+# --------------------------------------------------------------------------- indice dei backup
+def catalog(path: Path, refresh: bool = False) -> dict:
+    """Informazioni su un backup (integrità, eventi, periodo), salvate accanto al file come .json."""
+    side = Path(str(path) + ".json")
+    old: dict = {}
+    if side.exists():
         try:
-            while True:
-                chunk = await asyncio.wait_for(reader.read(4096), timeout=120)
-                if not chunk:
-                    break
-                buf += chunk
-                if len(buf) > 65536:
-                    log.warning("buffer troppo grande da %s, chiudo", remote)
-                    break
-                while b"\r" in buf:
-                    line, buf = buf.split(b"\r", 1)
-                    text = line.decode("latin-1").lstrip("\n\x00 ")
-                    if text:
-                        writer.write(self.rx.handle_frame(text, remote))
-                        await writer.drain()
-                        if g.banned(ip):
-                            return
-        except (asyncio.TimeoutError, ConnectionError):
-            pass
-        finally:
-            n = g.connections.get(ip, 1) - 1
-            if n > 0:
-                g.connections[ip] = n
-            else:
-                g.connections.pop(ip, None)
-            writer.close()
-
-
-class UdpHandler(asyncio.DatagramProtocol):
-    def __init__(self, rx: Receiver):
-        self.rx = rx
-
-    def connection_made(self, transport):
-        self.transport = transport
-
-    def datagram_received(self, data: bytes, addr):
-        remote = f"{addr[0]}:{addr[1]}"
-        if self.rx.guard.banned(addr[0]) or len(data) > 4096:
-            return
-        for line in data.split(b"\r"):
-            text = line.decode("latin-1").lstrip("\n\x00 ")
-            if text:
-                self.transport.sendto(self.rx.handle_frame(text, remote), addr)
+            old = json.loads(side.read_text())
+        except (OSError, ValueError):
+            old = {}
+    if old and not refresh and side.stat().st_mtime >= path.stat().st_mtime:
+        return old
+    info = Store.inspect(str(path))
+    info["checked_at"] = now_iso()
+    # l'impronta presa alla creazione resta: se il file cambia dopo, il backup non è più affidabile
+    original = old.get("sha256_original") or old.get("sha256") or info.get("sha256")
+    info["sha256_original"] = original
+    if original and info.get("sha256") and info["sha256"] != original:
+        info["ok"] = False
+        info["tampered"] = True
+        info["error"] = "il file è stato modificato dopo il backup (impronta SHA-256 diversa)"
+    try:
+        side.write_text(json.dumps(info))
+    except OSError:
+        pass
+    return info
 
 
 # --------------------------------------------------------------------------- web
-MONITOR_USER = {"id": 0, "username": "monitor", "full_name": "Monitor", "role": "monitor"}
-PUBLIC = ("/login", "/healthz", "/api/login", "/api/brand", "/sw.js")
+MONITOR_PERMS = ["synoptic"]
+PUBLIC = ("/login", "/healthz", "/api/login", "/api/login/2fa", "/api/login/2fa/setup", "/api/brand", "/sw.js")
 MONITOR_API = ("/api/me", "/api/synoptic")
+MFA_SETUP_OK = ("/api/me", "/api/meta", "/api/brand", "/api/logout", "/api/me/2fa/setup", "/api/me/2fa/enable",
+                "/api/me/password")
+WRITE_OK_ON_STANDBY = ("/api/login", "/api/login/2fa", "/api/login/2fa/setup", "/api/logout")
 MASK = "••••"
 
 
@@ -600,23 +829,34 @@ def bad(msg: str, status: int = 400):
 
 
 def public_user(u: dict) -> dict:
-    return {k: u.get(k) for k in ("id", "username", "full_name", "role", "enabled", "created_at", "last_login")}
+    out = {k: u.get(k) for k in ("id", "username", "full_name", "role", "enabled", "created_at", "last_login")}
+    out["perms"] = list(u.get("perms") or [])
+    out["group"] = u.get("group") or {}
+    out["scoped"] = bool(u.get("accounts"))
+    out["totp_enabled"] = bool(u.get("totp_enabled"))
+    return out
 
 
-def day_start(s: str | None, add_days: int = 0) -> str | None:
-    """'2026-12-20' (ora locale del browser non nota: si usa UTC) -> ISO."""
-    if not s:
+def parse_ports(v) -> list[int] | None:
+    if isinstance(v, str):
+        v = [p for p in re.split(r"[\s,;]+", v) if p]
+    if not isinstance(v, list):
         return None
     try:
-        d = datetime.strptime(s, "%Y-%m-%d").replace(tzinfo=timezone.utc) + timedelta(days=add_days)
-    except ValueError:
+        ports = sorted({int(p) for p in v})
+    except (TypeError, ValueError):
         return None
-    return d.isoformat(timespec="seconds")
+    if len(ports) > 8 or any(not 0 < p < 65536 for p in ports):
+        return None
+    return ports
 
 
-def make_app(rx: Receiver, cfg: Config) -> web.Application:
+def make_app(rx: Centrale, cfg: Config) -> web.Application:
     store = rx.store
     throttle = auth.Throttle()
+    throttle_user = auth.Throttle(max_fail=8, window=900, block=900)
+    tickets: dict[str, dict] = {}           # accesso in due passi (password, poi codice)
+    pending_totp: dict[int, tuple[str, float]] = {}
 
     def from_proxy(request: web.Request) -> bool:
         try:
@@ -640,6 +880,10 @@ def make_app(rx: Receiver, cfg: Config) -> web.Application:
         resp.set_cookie(COOKIE, tok, max_age=cfg.session_days * 86400, httponly=True, samesite="Strict",
                         secure=cfg.secure_cookie or is_https(request), path="/")
 
+    def set_monitor_cookie(request, resp, tok):
+        resp.set_cookie(MONITOR_COOKIE, tok, max_age=400 * 86400, httponly=True, samesite="Lax",
+                        secure=cfg.secure_cookie or is_https(request), path="/")
+
     def is_trusted(ip: str) -> bool:
         try:
             a = ipaddress.ip_address(ip)
@@ -647,12 +891,12 @@ def make_app(rx: Receiver, cfg: Config) -> web.Application:
             return False
         return any(a in n for n in cfg.trusted)
 
-    # il cookie del monitor non contiene la chiave: ne contiene una firma, che cambia se cambia la chiave
-    monitor_mark = (hmac.new(cfg.monitor_key.encode(), b"siaip-monitor", hashlib.sha256).hexdigest()
-                    if cfg.monitor_key else "")
-
     def same_secret(given: str, expected: str) -> bool:
         return bool(expected) and hmac.compare_digest(given.encode(), expected.encode())
+
+    def monitor_user(name: str, mid: int | None) -> dict:
+        return {"id": 0, "username": "monitor", "full_name": name, "role": "monitor", "perms": MONITOR_PERMS,
+                "accounts": [], "group": {"name": "Monitor"}, "monitor_id": mid}
 
     def who(request) -> str:
         return request[USER_KEY]["username"]
@@ -660,24 +904,88 @@ def make_app(rx: Receiver, cfg: Config) -> web.Application:
     def audit(request, action: str, detail: str = ""):
         store.audit(who(request) if request.get(USER_KEY) else "-", client_ip(request), action, detail)
 
+    def scope(request) -> set | None:
+        u = request[USER_KEY]
+        return set(u["accounts"]) if u and u.get("accounts") else None
+
+    def sees(request, account: str) -> bool:
+        sc = scope(request)
+        return sc is None or account in sc
+
+    def has(request, perm: str) -> bool:
+        u = request.get(USER_KEY)
+        return bool(u) and perm in (u.get("perms") or [])
+
+    def bearer(request) -> str:
+        h = request.headers.get("Authorization", "")
+        return h[7:].strip() if h.lower().startswith("bearer ") else ""
+
+    def headers_for(resp, request, path):
+        resp.headers.setdefault("X-Content-Type-Options", "nosniff")
+        resp.headers.setdefault("X-Frame-Options", "DENY")
+        resp.headers.setdefault("Referrer-Policy", "same-origin")
+        resp.headers.setdefault("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
+        resp.headers.setdefault(
+            "Content-Security-Policy",
+            "default-src 'self'; img-src 'self' data:; connect-src 'self' ws: wss:; frame-ancestors 'none'")
+        if path.startswith("/api/") or path in ("/", "/login", "/sinottico"):
+            resp.headers.setdefault("Cache-Control", "no-store")
+        if is_https(request):
+            resp.headers.setdefault("Strict-Transport-Security", "max-age=31536000")
+        return resp
+
     @web.middleware
     async def security(request: web.Request, handler):
         path = request.path
+        # ricevitori e nodo di riserva: si autenticano con la loro chiave, niente cookie
+        if path.startswith("/api/rx/") or path.startswith("/api/replica/"):
+            tok = bearer(request)
+            r = store.receiver_by_token(auth.token_hash(tok)) if tok else None
+            if r is None or (path.startswith("/api/replica/") and r["kind"] != "replica"):
+                await asyncio.sleep(0.5)
+                return bad("Chiave del ricevitore non valida", 401)
+            request[RX_KEY] = r
+            request[USER_KEY] = None
+            return await handler(request)
+
         user = None
         tok = request.cookies.get(COOKIE)
         if tok:
-            user = store.session_user(auth.token_hash(tok))
-        if user is None and is_trusted(client_ip(request)):
-            user = MONITOR_USER
-        if user is None and monitor_mark:
-            if same_secret(request.query.get("k", ""), cfg.monitor_key):
-                # chiave giusta nell'indirizzo: cookie del monitor e redirect, così la chiave non resta nell'URL
-                resp = web.Response(status=302, headers={"Location": path, "Cache-Control": "no-store"})
-                resp.set_cookie(MONITOR_COOKIE, monitor_mark, max_age=400 * 86400, httponly=True,
-                                samesite="Lax", secure=cfg.secure_cookie or is_https(request), path="/")
+            user = store.session_user(auth.token_hash(tok), int(rx.settings.get("session_idle_minutes") or 0))
+        if user is None:
+            mtok = request.cookies.get(MONITOR_COOKIE, "")
+            if mtok:
+                m = store.monitor_by_token(auth.token_hash(mtok), client_ip(request))
+                if m:
+                    user = monitor_user(m["name"], m["id"])
+                    if request.query.get("k") or request.query.get("pair"):   # niente chiavi nell'indirizzo
+                        raise web.HTTPFound(path)
+        if user is None:
+            # abbinamento di un monitor con il link monouso creato in Gestione → Monitor
+            if path == "/sinottico" and request.query.get("pair"):
+                newtok, th = auth.new_token()
+                m = store.pair_monitor(auth.token_hash(request.query["pair"]), th, client_ip(request),
+                                       request.headers.get("User-Agent", ""))
+                if not m:
+                    store.audit("monitor", client_ip(request), "monitor_abbinamento_fallito")
+                    raise web.HTTPFound("/login?monitor=scaduto")
+                store.audit("monitor", client_ip(request), "monitor_abbinato", m["name"])
+                resp = web.Response(status=302, headers={"Location": "/sinottico", "Cache-Control": "no-store"})
+                set_monitor_cookie(request, resp, newtok)
                 return resp
-            if same_secret(request.cookies.get(MONITOR_COOKIE, ""), monitor_mark):
-                user = MONITOR_USER
+            # vecchia chiave del monitor nel config: il browser diventa un monitor registrato e revocabile
+            if cfg.monitor_key and same_secret(request.query.get("k", ""), cfg.monitor_key):
+                newtok, th = auth.new_token()
+                code = secrets.token_urlsafe(18)
+                store.add_monitor(f"Monitor con chiave del config ({client_ip(request)})", auth.token_hash(code), 1,
+                                  "config")
+                store.pair_monitor(auth.token_hash(code), th, client_ip(request), request.headers.get("User-Agent", ""))
+                store.audit("monitor", client_ip(request), "monitor_abbinato", "chiave del config")
+                resp = web.Response(status=302, headers={"Location": path, "Cache-Control": "no-store"})
+                set_monitor_cookie(request, resp, newtok)
+                return resp
+            if is_trusted(client_ip(request)):
+                user = monitor_user("Monitor (indirizzo fidato)", None)
         request[USER_KEY] = user
 
         if user is None and not (path in PUBLIC or path.startswith("/static/")):
@@ -693,27 +1001,37 @@ def make_app(rx: Receiver, cfg: Config) -> web.Application:
                 return bad("Il monitor può solo visualizzare il sinottico", 403)
             if path in ("/", "/index.html"):
                 raise web.HTTPFound("/sinottico")
+        # chi amministra deve usare la doppia verifica (NIS2 art. 21 c.2 j): finché non la attiva può solo farlo
+        if (user is not None and user["role"] != "monitor" and needs_mfa(user) and (path.startswith("/api/") or path == "/ws")
+                and path not in MFA_SETUP_OK):
+            return web.json_response({"error": "Per i permessi del tuo gruppo serve la doppia verifica: attivala dal "
+                                               "profilo per continuare", "code": "2fa_required"}, status=403)
+        # nodo di riserva in attesa: si guarda ma non si modifica (le modifiche andrebbero perse alla copia)
+        if request.method in ("POST", "PUT", "DELETE") and not rx.writable and path not in WRITE_OK_ON_STANDBY:
+            return bad(f"Questo è il nodo di riserva, in sola lettura finché il principale funziona: "
+                       f"lavora su {rx.replica.url}", 409)
 
         resp = await handler(request)
         if resp.prepared:          # websocket / file già inviati
             return resp
-        resp.headers.setdefault("X-Content-Type-Options", "nosniff")
-        resp.headers.setdefault("X-Frame-Options", "DENY")
-        resp.headers.setdefault("Referrer-Policy", "same-origin")
-        resp.headers.setdefault(
-            "Content-Security-Policy",
-            "default-src 'self'; img-src 'self' data:; connect-src 'self' ws: wss:; frame-ancestors 'none'")
-        if path.startswith("/api/"):
-            resp.headers.setdefault("Cache-Control", "no-store")
-        if is_https(request):
-            resp.headers.setdefault("Strict-Transport-Security", "max-age=31536000")
-        return resp
+        return headers_for(resp, request, path)
 
-    def need(*roles):
+    def needs_mfa(u: dict) -> bool:
+        """Doppia verifica obbligatoria: per il gruppo o per i permessi di amministrazione."""
+        if u.get("totp_enabled"):
+            return False
+        return bool((u.get("group") or {}).get("require_2fa")) or (
+            bool(rx.settings.get("mfa_privileged", True)) and auth.is_privileged(u.get("perms")))
+
+    def pw_err(pw: str, username: str = "") -> str | None:
+        return auth.check_password_strength(pw, int(rx.settings.get("password_min_length") or 12), username)
+
+    def need(*perms):
         def deco(fn):
             async def wrapper(request):
-                if request[USER_KEY]["role"] not in roles:
-                    return bad("Operazione non permessa al tuo ruolo", 403)
+                u = request[USER_KEY]
+                if not u or not all(p in (u.get("perms") or []) for p in perms):
+                    return bad("Operazione non permessa al tuo gruppo", 403)
                 return await fn(request)
             return wrapper
         return deco
@@ -722,27 +1040,43 @@ def make_app(rx: Receiver, cfg: Config) -> web.Application:
         try:
             d = await request.json()
             return d if isinstance(d, dict) else {}
-        except (json.JSONDecodeError, UnicodeDecodeError):
+        except (json.JSONDecodeError, UnicodeDecodeError, ValueError):
             return {}
 
     def event_id(request) -> int:
         return int(request.match_info["id"])
 
+    def visible_event(request, eid: int) -> dict | None:
+        e = store.get_event(eid)
+        return e if e and sees(request, e["account"]) else None
+
+    def qint(request, name: str, default: int, lo: int, hi: int) -> int:
+        try:
+            return max(lo, min(int(request.query.get(name, default)), hi))
+        except (TypeError, ValueError):
+            return default
+
     # ---- pagine
     async def index(_):
         return web.FileResponse(STATIC / "index.html", headers={"Cache-Control": "no-cache"})
 
-    async def synoptic_page(_):
+    async def synoptic_page(request):
+        if not has(request, "synoptic"):
+            raise web.HTTPFound("/")
         return web.FileResponse(STATIC / "sinottico.html", headers={"Cache-Control": "no-cache"})
 
-    async def synoptic(_):
-        """Stato di tutti gli impianti per il sinottico: solo quello che serve a vederli, niente dati riservati."""
+    @need("synoptic")
+    async def synoptic(request):
+        """Stato degli impianti per il sinottico: solo quello che serve a vederli, niente dati riservati."""
+        sc = scope(request)
         pending: dict[str, list[dict]] = {}
-        for e in store.list_events(limit=500, unacked_only=True):
+        for e in store.list_events(limit=500, unacked_only=True, accounts=sc):
             pending.setdefault(e["account"], []).append(e)
         items = []
         for a in rx.account_status():
             acc = a["account"]
+            if sc is not None and acc not in sc:
+                continue
             c = rx.customers.get(acc)
             alarms = pending.get(acc, [])
             if not a["registered"] and not alarms and a["state"] != "online":
@@ -757,29 +1091,47 @@ def make_app(rx: Receiver, cfg: Config) -> web.Application:
                               "state": r["state"] if r else "", "changed_at": r["changed_at"] if r else None})
             items.append({
                 "account": acc, "name": a["name"] or f"Account {acc}", "registered": a["registered"],
-                "city": "", "state": a["state"], "last_seen": a["last_seen"],
+                "city": (c.get("city") or "") if c else "", "state": a["state"], "last_seen": a["last_seen"],
                 "arm_state": a["arm_state"], "arm_changed_at": a["arm_changed_at"], "partitions": parts,
                 "in_test": a["in_test"], "test_until": a["test_until"], "unacked": len(alarms),
                 "alarms": [{k: e[k] for k in ("id", "category", "description", "zone", "zone_name", "area",
                                                "area_name", "received_at", "taken_by", "priority")}
                            for e in alarms[:3]],
             })
-            if c:
-                items[-1]["city"] = c.get("city") or ""
         recent = [{k: e[k] for k in ("id", "site", "category", "description", "zone", "zone_name", "area",
                                      "area_name", "received_at", "in_test")}
-                  for e in store.list_events(limit=12)]
-        return web.json_response({"generated": now_iso(), "items": items, "recent": recent})
+                  for e in store.list_events(limit=12, accounts=sc)]
+        u = request[USER_KEY]
+        viewer = {"monitor": u["role"] == "monitor", "name": u.get("full_name") or u["username"]}
+        return web.json_response({"generated": now_iso(), "items": items, "recent": recent, "viewer": viewer})
 
     async def login_page(request):
         if request[USER_KEY] and request[USER_KEY]["role"] != "monitor":
             raise web.HTTPFound("/")
-        return web.FileResponse(STATIC / "login.html")
+        return web.FileResponse(STATIC / "login.html", headers={"Cache-Control": "no-cache"})
 
     async def healthz(_):
         return web.Response(text="ok")
 
-    # ---- login
+    # ---- accesso (password, poi eventuale codice a due fattori)
+    def new_ticket(u: dict, ip: str, mode: str) -> str:
+        now = time.monotonic()
+        for k in [k for k, t in tickets.items() if t["exp"] < now]:
+            tickets.pop(k, None)
+        t = secrets.token_urlsafe(24)
+        tickets[t] = {"uid": u["id"], "ip": ip, "exp": now + 300, "mode": mode, "secret": None, "tries": 0}
+        return t
+
+    def start_session(request, u: dict, extra: dict | None = None):
+        ip = client_ip(request)
+        tok, th = auth.new_token()
+        store.add_session(th, u["id"], cfg.session_days, ip, request.headers.get("User-Agent", ""))
+        store.update_user(u["id"], last_login=now_iso())
+        store.audit(u["username"], ip, "login")
+        resp = web.json_response({**public_user(store.get_user(u["id"])), **(extra or {})})
+        set_session_cookie(request, resp, tok)
+        return resp
+
     async def login(request):
         ip = client_ip(request)
         left = throttle.is_blocked(ip)
@@ -787,35 +1139,118 @@ def make_app(rx: Receiver, cfg: Config) -> web.Application:
             return bad(f"Troppi tentativi. Riprova tra {left // 60 + 1} minuti.", 429)
         d = await body(request)
         name = str(d.get("username", "")).strip()[:64]
+        if throttle_user.is_blocked(name.lower()):
+            return bad("Troppi tentativi su questo utente. Riprova più tardi.", 429)
         u = store.get_user(username=name)
         ok = auth.verify_password(str(d.get("password", "")), u["pw_hash"] if u else auth.DUMMY_HASH)
         if not (u and ok and u["enabled"]):
             throttle.fail(ip)
+            throttle_user.fail(name.lower())
+            if throttle.is_blocked(ip) or throttle_user.is_blocked(name.lower()):
+                store.audit(name or "-", ip, "accesso_bloccato", "troppi tentativi falliti")
+                rx.security_event(f"forza-bruta-{ip}", f"Tentativi ripetuti di accesso da {ip}", "accesso_non_autorizzato",
+                                  "media", f"utente provato: {name or '-'}")
             log.warning("accesso fallito per %r da %s", name, ip)
             store.audit(name or "-", ip, "login_fallito")
             await asyncio.sleep(1)
             return bad("Nome utente o password errati", 401)
         throttle.ok(ip)
-        tok, th = auth.new_token()
-        store.add_session(th, u["id"], cfg.session_days, ip)
-        store.update_user(u["id"], last_login=now_iso())
-        store.audit(u["username"], ip, "login")
-        resp = web.json_response(public_user(u))
-        set_session_cookie(request, resp, tok)
+        if u["totp_enabled"]:
+            return web.json_response({"need_2fa": True, "ticket": new_ticket(u, ip, "verify")})
+        if needs_mfa(u):
+            return web.json_response({"setup_2fa": True, "ticket": new_ticket(u, ip, "setup")})
+        throttle_user.ok(name.lower())
+        return start_session(request, u)
 
-        return resp
+    def ticket_of(request, d) -> tuple[dict | None, web.Response | None]:
+        t = tickets.get(str(d.get("ticket", "")))
+        if not t or t["exp"] < time.monotonic() or t["ip"] != client_ip(request):
+            return None, bad("Sessione di accesso scaduta: rifai l'accesso con la password", 401)
+        return t, None
+
+    async def login_2fa_setup(request):
+        """Primo accesso di un utente a cui il gruppo chiede la doppia verifica: QR da inquadrare."""
+        d = await body(request)
+        t, err = ticket_of(request, d)
+        if err:
+            return err
+        if t["mode"] != "setup":
+            return bad("Richiesta non valida")
+        u = store.get_user(t["uid"])
+        t["secret"] = t["secret"] or auth.totp_secret()
+        uri = auth.totp_uri(t["secret"], u["username"], notify.brand(rx.settings))
+        return web.json_response({"secret": t["secret"], "uri": uri, "qr": auth.qr_svg(uri)})
+
+    async def login_2fa(request):
+        ip = client_ip(request)
+        d = await body(request)
+        t, err = ticket_of(request, d)
+        if err:
+            return err
+        u = store.get_user(t["uid"])
+        if not u or not u["enabled"]:
+            return bad("Utente non attivo", 401)
+        code = str(d.get("code", "")).strip()
+        t["tries"] += 1
+        if t["tries"] > 6:
+            tickets.pop(str(d.get("ticket")), None)
+            throttle_user.fail(u["username"].lower())
+            return bad("Troppi codici sbagliati: rifai l'accesso", 429)
+        if t["mode"] == "setup":
+            if not t["secret"]:
+                return bad("Prima inquadra il codice QR")
+            step = auth.totp_verify(t["secret"], code)
+            if not step:
+                store.audit(u["username"], ip, "2fa_errato")
+                return bad("Codice non valido: controlla l'ora del telefono e riprova", 401)
+            codes_ = auth.recovery_codes()
+            store.update_user(u["id"], totp_secret=t["secret"], totp_enabled=1, totp_last=step,
+                              recovery=[auth.recovery_hash(c) for c in codes_])
+            store.audit(u["username"], ip, "2fa_attivata")
+            tickets.pop(str(d.get("ticket")), None)
+            return start_session(request, store.get_user(u["id"]), {"recovery_codes": codes_})
+        # verifica: codice dell'app oppure codice di recupero
+        if re.fullmatch(r"\d{6}", code.replace(" ", "")):
+            step = auth.totp_verify(u.get("totp_secret") or "", code, int(u.get("totp_last") or 0))
+            if not step:
+                store.audit(u["username"], ip, "2fa_errato")
+                await asyncio.sleep(0.5)
+                return bad("Codice non valido o già usato", 401)
+            store.update_user(u["id"], totp_last=step)
+        elif store.use_recovery_code(u["id"], code):
+            store.audit(u["username"], ip, "2fa_codice_recupero", f"ne restano {store.recovery_left(u['id'])}")
+        else:
+            store.audit(u["username"], ip, "2fa_errato")
+            await asyncio.sleep(0.5)
+            return bad("Codice non valido", 401)
+        tickets.pop(str(d.get("ticket")), None)
+        throttle_user.ok(u["username"].lower())
+        return start_session(request, u)
 
     async def logout(request):
         tok = request.cookies.get(COOKIE)
         if tok:
             store.delete_session(auth.token_hash(tok))
-        audit(request, "logout")
+        if request[USER_KEY] and request[USER_KEY]["role"] != "monitor":
+            audit(request, "logout")
         resp = web.json_response({"ok": True})
         resp.del_cookie(COOKIE, path="/")
         return resp
 
     async def me(request):
-        return web.json_response(public_user(request[USER_KEY]))
+        u = request[USER_KEY]
+        out = public_user(u)
+        if u["role"] != "monitor":
+            out["mfa_required"] = needs_mfa(u)
+            out["recovery_left"] = store.recovery_left(u["id"])
+            out["sessions"] = len(store.user_sessions(u["id"]))
+        return web.json_response(out)
+
+    def refresh_session(request, u):
+        """Dopo un cambio di credenziali le altre sessioni si chiudono: questa resta aperta."""
+        tok, th = auth.new_token()
+        store.add_session(th, u["id"], cfg.session_days, client_ip(request), request.headers.get("User-Agent", ""))
+        return tok
 
     async def change_my_password(request):
         u = request[USER_KEY]
@@ -825,36 +1260,105 @@ def make_app(rx: Receiver, cfg: Config) -> web.Application:
         if not auth.verify_password(str(d.get("old", "")), u["pw_hash"]):
             return bad("Password attuale errata")
         new = str(d.get("new", ""))
-        err = auth.check_password_strength(new)
+        err = pw_err(new, u["username"])
         if err:
             return bad(err)
         store.update_user(u["id"], pw_hash=auth.hash_password(new))   # chiude le altre sessioni
-        tok, th = auth.new_token()
-        store.add_session(th, u["id"], cfg.session_days, client_ip(request))
+        tok = refresh_session(request, u)
         audit(request, "cambio_password")
         resp = web.json_response({"ok": True})
         set_session_cookie(request, resp, tok)
-
         return resp
+
+    async def logout_others(request):
+        u = request[USER_KEY]
+        if u["role"] == "monitor":
+            return bad("Operazione non disponibile", 403)
+        store.end_sessions(u["id"], keep=auth.token_hash(request.cookies.get(COOKIE, "")))
+        audit(request, "uscita_altri_dispositivi")
+        return web.json_response({"ok": True})
+
+    # ---- doppia verifica dal profilo
+    def check_pw(u, d) -> bool:
+        return auth.verify_password(str(d.get("password", "")), u.get("pw_hash") or auth.DUMMY_HASH)
+
+    async def my_2fa_setup(request):
+        u = request[USER_KEY]
+        if u["role"] == "monitor":
+            return bad("Operazione non disponibile", 403)
+        secret = auth.totp_secret()
+        pending_totp[u["id"]] = (secret, time.monotonic() + 600)
+        uri = auth.totp_uri(secret, u["username"], notify.brand(rx.settings))
+        return web.json_response({"secret": secret, "uri": uri, "qr": auth.qr_svg(uri)})
+
+    async def my_2fa_enable(request):
+        u = request[USER_KEY]
+        d = await body(request)
+        p = pending_totp.get(u["id"])
+        if not p or p[1] < time.monotonic():
+            return bad("Ricomincia: il codice QR è scaduto")
+        if not check_pw(u, d):
+            return bad("Password errata")
+        step = auth.totp_verify(p[0], str(d.get("code", "")))
+        if not step:
+            return bad("Codice non valido: controlla l'ora del telefono e riprova")
+        codes_ = auth.recovery_codes()
+        store.update_user(u["id"], totp_secret=p[0], totp_enabled=1, totp_last=step,
+                          recovery=[auth.recovery_hash(c) for c in codes_])
+        pending_totp.pop(u["id"], None)
+        audit(request, "2fa_attivata")
+        return web.json_response({"ok": True, "recovery_codes": codes_})
+
+    async def my_2fa_disable(request):
+        u = request[USER_KEY]
+        d = await body(request)
+        if (u["group"].get("require_2fa") or
+                (rx.settings.get("mfa_privileged", True) and auth.is_privileged(u.get("perms")))):
+            return bad("Il tuo gruppo o i tuoi permessi richiedono la doppia verifica: non si può togliere")
+        if not check_pw(u, d):
+            return bad("Password errata")
+        store.update_user(u["id"], totp_enabled=0, totp_secret=None, recovery=[])
+        tok = refresh_session(request, u)
+        audit(request, "2fa_disattivata")
+        resp = web.json_response({"ok": True})
+        set_session_cookie(request, resp, tok)
+        return resp
+
+    async def my_2fa_recovery(request):
+        u = request[USER_KEY]
+        d = await body(request)
+        if not u.get("totp_enabled"):
+            return bad("Prima attiva la doppia verifica")
+        if not check_pw(u, d):
+            return bad("Password errata")
+        codes_ = auth.recovery_codes()
+        store.update_user(u["id"], recovery=[auth.recovery_hash(c) for c in codes_])
+        audit(request, "2fa_nuovi_codici")
+        return web.json_response({"recovery_codes": codes_})
 
     def patrols() -> list[str]:
         return [p.strip() for p in str(rx.settings.get("patrols") or "").splitlines() if p.strip()]
 
     async def meta(_):
         return web.json_response({"outcomes": OUTCOMES, "zone_types": ZONE_TYPES,
-                                  "categories": codes.CATEGORY_LABEL, "roles": auth.ROLES,
+                                  "categories": codes.CATEGORY_LABEL,
+                                  "permissions": [{"key": k, "label": l, "section": s} for k, l, s in auth.PERMISSIONS],
                                   "patrols": patrols(), "days": schedule.DAYS,
                                   "escalation_minutes": rx.settings.get("escalation_minutes", 0),
-                                  "center_name": rx.settings.get("center_name", "")})
+                                  "center_name": rx.settings.get("center_name", ""),
+                                  "node": rx.node_info(), "version": __version__})
 
     async def brand_info(_):
         """Pubblico: solo il nome della centrale, per la pagina di accesso."""
-        return web.json_response({"name": "Veglio", "center_name": rx.settings.get("center_name", "")})
+        return web.json_response({"name": "Veglio", "center_name": rx.settings.get("center_name", ""),
+                                  "banner": rx.settings.get("login_banner", ""),
+                                  "password_min": int(rx.settings.get("password_min_length") or 12)})
 
     async def service_worker(_):
         return web.FileResponse(STATIC / "sw.js", headers={"Cache-Control": "no-cache", "Service-Worker-Allowed": "/"})
 
     # ---- eventi
+    @need("events.view")
     async def events(request: web.Request):
         q = request.query
         try:
@@ -862,7 +1366,7 @@ def make_app(rx: Receiver, cfg: Config) -> web.Application:
                 limit=min(int(q.get("limit", 200)), 1000),
                 before_id=int(q["before"]) if q.get("before") else None,
                 unacked_only=q.get("unacked") == "1",
-                account=q.get("account") or None,
+                account=q.get("account") or None, accounts=scope(request),
             )
         except ValueError:
             return bad("Parametri non validi")
@@ -871,26 +1375,28 @@ def make_app(rx: Receiver, cfg: Config) -> web.Application:
     def push_event_update(eids):
         rows = [store.get_event(i) for i in eids]
         rx.broadcast({"type": "update", "events": [r for r in rows if r]})
-        rx.push_accounts()
+        rx.schedule_accounts()
 
+    @need("events.view")
     async def event_get(request):
-        e = store.get_event(event_id(request))
+        e = visible_event(request, event_id(request))
         if not e:
             return bad("Evento non trovato", 404)
         cust = store.customer_by_account(e["account"])
         if cust:
-            cust = customer_out(cust, request[USER_KEY])
+            cust = customer_out(cust, request)
         recent = store.list_events(limit=15, account=e["account"])
         return web.json_response({"event": e, "notes": store.notes(e["id"]), "customer": cust,
                                   "recent": recent, "dispatches": store.list_dispatches(event_id=e["id"]),
                                   "media": [dict(m, url=f"/api/media/{m['id']}") for m in store.list_media(e["id"])]})
 
+    @need("events.view")
     async def media_get(request):
         """Immagine allegata a un evento (solo per chi ha fatto l'accesso, mai in cache condivisa)."""
         m = store.get_media(int(request.match_info["id"]))
         root = rx.smtp.media_dir.resolve()
         path = (root / m["path"]).resolve() if m else None
-        if not m or root not in path.parents or not path.is_file():
+        if not m or root not in path.parents or not path.is_file() or not visible_event(request, m["event_id"]):
             return bad("Immagine non trovata", 404)
         return web.FileResponse(path, headers={
             "Content-Type": m["mime"], "Cache-Control": "private, max-age=86400",
@@ -898,18 +1404,22 @@ def make_app(rx: Receiver, cfg: Config) -> web.Application:
 
     # ---- accesso SMTP degli impianti (telecamere, NVR, centrali che inviano email)
     def smtp_out(c: dict) -> dict:
-        info = rx.smtp.info()
-        return {"username": c["account"], "login": store.smtp_login(c["id"]), "server": info}
+        return {"username": c["account"], "login": store.smtp_login(c["id"]), "server": rx.smtp.info()}
 
+    def visible_customer(request, cid: int) -> dict | None:
+        c = store.get_customer(cid)
+        return c if c and sees(request, c["account"]) else None
+
+    @need("customers.view")
     async def customer_smtp_get(request):
-        c = store.get_customer(int(request.match_info["id"]))
+        c = visible_customer(request, int(request.match_info["id"]))
         if not c:
             return bad("Cliente non trovato", 404)
         return web.json_response(smtp_out(c))
 
-    @need("admin")
+    @need("customers.secrets")
     async def customer_smtp_new(request):
-        c = store.get_customer(int(request.match_info["id"]))
+        c = visible_customer(request, int(request.match_info["id"]))
         if not c:
             return bad("Cliente non trovato", 404)
         pw = smtp.new_password()
@@ -917,27 +1427,33 @@ def make_app(rx: Receiver, cfg: Config) -> web.Application:
         audit(request, "smtp_password", f"{c['account']} {c['name']}")
         return web.json_response({**smtp_out(c), "password": pw})     # mostrata una volta sola
 
-    @need("admin")
+    @need("customers.secrets")
     async def customer_smtp_delete(request):
-        c = store.get_customer(int(request.match_info["id"]))
+        c = visible_customer(request, int(request.match_info["id"]))
         if not c:
             return bad("Cliente non trovato", 404)
         store.set_smtp_login(c["id"], None)
         audit(request, "smtp_disattivato", f"{c['account']} {c['name']}")
         return web.json_response(smtp_out(c))
 
-    async def smtp_info(_):
+    async def smtp_info(request):
+        if not (has(request, "receivers") or has(request, "customers.view")):
+            return bad("Operazione non permessa al tuo gruppo", 403)
         return web.json_response(rx.smtp.info())
 
+    @need("events.handle")
     async def event_take(request):
-        e = store.take(event_id(request), who(request))
-        if not e:
+        if not visible_event(request, event_id(request)):
             return bad("Evento non trovato", 404)
+        e = store.take(event_id(request), who(request))
         audit(request, "presa_in_carico", f"evento {e['id']} {e['site']} {e['description']}")
         push_event_update([e["id"]])
         return web.json_response(e)
 
+    @need("events.handle")
     async def event_close(request):
+        if not visible_event(request, event_id(request)):
+            return bad("Evento non trovato", 404)
         d = await body(request)
         outcome = d.get("outcome", "")
         if outcome not in OUTCOMES or outcome == "bulk":
@@ -948,44 +1464,72 @@ def make_app(rx: Receiver, cfg: Config) -> web.Application:
         push_event_update(ids)
         return web.json_response({"ok": True, "ids": ids})
 
+    @need("events.handle")
     async def event_note(request):
         d = await body(request)
         text = str(d.get("text", "")).strip()[:2000]
         if not text:
             return bad("Scrivi la nota")
-        if not store.get_event(event_id(request)):
+        e = visible_event(request, event_id(request))
+        if not e:
             return bad("Evento non trovato", 404)
-        n = store.add_note(event_id(request), who(request), text)
-        audit(request, "nota", f"evento {event_id(request)}: {text}")
-        rx.broadcast({"type": "note", "note": n})
+        n = store.add_note(e["id"], who(request), text)
+        audit(request, "nota", f"evento {e['id']}: {text}")
+        rx.broadcast({"type": "note", "note": n, "account": e["account"]})
         return web.json_response(n)
 
+    @need("events.handle")
     async def ack(request: web.Request):         # chiusura rapida (compatibilità)
+        if not visible_event(request, event_id(request)):
+            return bad("Evento non trovato", 404)
         ids = store.close_event(event_id(request), who(request), "verified_ok")
         audit(request, "chiusura", f"evento {event_id(request)} esito verified_ok")
         push_event_update(ids)
         return web.json_response({"ok": True, "ids": ids})
 
+    @need("events.bulk")
     async def ack_all(request):
         d = await body(request)
         note = str(d.get("note", "")).strip()[:2000]
-        ids = store.close_event(None, who(request), "bulk", note)
+        ids = store.close_event(None, who(request), "bulk", note, accounts=scope(request))
         audit(request, "chiusura_in_blocco", f"{len(ids)} eventi {note}")
         push_event_update(ids)
         return web.json_response({"ok": True, "ids": ids})
 
-    async def accounts(_):
-        return web.json_response(rx.account_status())
+    def scoped_status(request) -> list[dict]:
+        sc = scope(request)
+        st = rx.account_status()
+        return st if sc is None else [a for a in st if a["account"] in sc]
+
+    @need("events.view")
+    async def accounts(request):
+        return web.json_response(scoped_status(request))
 
     # ---- report
-    def report_rows(q) -> list[dict]:
+    def local_day_start(d: date) -> datetime:
+        return datetime.combine(d, dtime(0), rx.tz)
+
+    def day_start(s: str | None, add_days: int = 0) -> str | None:
+        """'2026-12-20' -> inizio del giorno nell'ora della centrale, in UTC ISO."""
+        if not s:
+            return None
+        try:
+            d = date.fromisoformat(s) + timedelta(days=add_days)
+        except ValueError:
+            return None
+        return local_day_start(d).astimezone(timezone.utc).isoformat(timespec="seconds")
+
+    def report_rows(request) -> list[dict]:
+        q = request.query
         return store.search_events(
             day_start(q.get("from")), day_start(q.get("to"), 1), q.get("account") or None,
-            q.get("category") or None, q.get("outcome") or None, (q.get("q") or "").strip() or None)
+            q.get("category") or None, q.get("outcome") or None, (q.get("q") or "").strip() or None,
+            accounts=scope(request))
 
+    @need("reports")
     async def report(request):
         q = request.query
-        rows = report_rows(q)
+        rows = report_rows(request)
         by_cat, by_out, handle, by_site, by_op = {}, {}, [], {}, {}
         for r in rows:
             by_cat[r["category"]] = by_cat.get(r["category"], 0) + 1
@@ -1008,7 +1552,9 @@ def make_app(rx: Receiver, cfg: Config) -> web.Application:
                     op["handled"] += 1
                     op["secs"] += (b - a).total_seconds()
         arrivals = []
-        disp = store.list_dispatches(since=day_start(q.get("from")), until=day_start(q.get("to"), 1))
+        sc = scope(request)
+        disp = [d for d in store.list_dispatches(since=day_start(q.get("from")), until=day_start(q.get("to"), 1))
+                if sc is None or d["account"] in sc]
         for d in disp:
             a, b = parse_iso(d["sent_at"]), parse_iso(d["arrived_at"])
             if a and b:
@@ -1024,18 +1570,20 @@ def make_app(rx: Receiver, cfg: Config) -> web.Application:
                  "truncated": len(rows) >= 5000}
         return web.json_response({"stats": stats, "events": rows[:1000]})
 
+    @need("reports")
     async def report_csv(request):
-        rows = report_rows(request.query)
+        rows = report_rows(request)
         buf = io.StringIO()
         w = csv.writer(buf, delimiter=";")
         w.writerow(["ID", "Ricevuto (UTC)", "Account", "Cliente", "Tipo", "Codice", "Evento", "Area", "Zona",
-                    "Nome zona", "Utente", "Test", "Preso da", "Preso alle", "Chiuso da", "Chiuso alle", "Esito"])
+                    "Nome zona", "Utente", "Test", "Preso da", "Preso alle", "Chiuso da", "Chiuso alle", "Esito",
+                    "Ricevitore"])
         for r in rows:
             w.writerow([r["id"], r["received_at"], r["account"], r["site"],
                         codes.CATEGORY_LABEL.get(r["category"], r["category"]), r["code"], r["description"],
                         r["area"], r["zone"], r["zone_name"], r["user"], "sì" if r["in_test"] else "",
                         r["taken_by"], r["taken_at"], r["acked_by"], r["acked_at"],
-                        OUTCOMES.get(r["outcome"], r["outcome"] or "")])
+                        OUTCOMES.get(r["outcome"], r["outcome"] or ""), r.get("rx") or ""])
         audit(request, "export_csv", f"{len(rows)} righe")
         name = f"eventi-{datetime.now().strftime('%Y%m%d-%H%M')}.csv"
         return web.Response(body=("\ufeff" + buf.getvalue()).encode("utf-8"),
@@ -1045,14 +1593,14 @@ def make_app(rx: Receiver, cfg: Config) -> web.Application:
     # ---- clienti
     def validate_customer(d: dict) -> tuple[dict | None, str | None]:
         acc = str(d.get("account", "")).strip().upper()
-        if not ACCOUNT_RE.match(acc):
+        if not ACCOUNT_RE.match(acc) or acc == SYSTEM_ACCOUNT:
             return None, "Account non valido: da 1 a 16 cifre (0-9 e A-F)"
         if not str(d.get("name", "")).strip():
             return None, "Il nome del cliente è obbligatorio"
         key = str(d.get("aes_key") or "").strip()
-        if key:
+        if key and key != MASK:
             try:
-                dc09.parse_key(key)
+                rxmod.dc09.parse_key(key)
             except ValueError as e:
                 return None, str(e)
         try:
@@ -1108,9 +1656,9 @@ def make_app(rx: Receiver, cfg: Config) -> web.Application:
             d["check_open"] = bool(d["check_open"])
         return d, None
 
-    def customer_out(c: dict, user: dict) -> dict:
+    def customer_out(c: dict, request) -> dict:
         c = dict(c)
-        if user["role"] != "admin":
+        if not has(request, "customers.secrets"):
             c["aes_key"] = MASK if c.get("aes_key") else ""
         c["camera_list"] = schedule.parse_cameras(c.get("cameras"))
         sched = schedule.parse(c.get("schedule"))
@@ -1118,64 +1666,73 @@ def make_app(rx: Receiver, cfg: Config) -> web.Application:
                                            rx.now_local().date(), rx.tz)
         return c
 
+    @need("customers.view")
     async def customers_list(request):
-        status = {a["account"]: a for a in rx.account_status()}
+        status = {a["account"]: a for a in scoped_status(request)}
+        sc = scope(request)
         out = []
         for c in store.list_customers():
-            c = customer_out(c, request[USER_KEY])
+            if sc is not None and c["account"] not in sc:
+                continue
+            c = customer_out(c, request)
             c["status"] = status.get(c["account"])
             out.append(c)
         unregistered = [a for a in status.values() if not a["registered"]]
         return web.json_response({"customers": out, "unregistered": unregistered, "zone_types": ZONE_TYPES})
 
+    @need("customers.view")
     async def customer_get(request):
-        c = store.get_customer(int(request.match_info["id"]))
+        c = visible_customer(request, int(request.match_info["id"]))
         if not c:
             return bad("Cliente non trovato", 404)
-        return web.json_response(customer_out(c, request[USER_KEY]))
+        return web.json_response(customer_out(c, request))
 
     async def _save_customer(request, cid):
         d, err = validate_customer(await body(request))
         if err:
             return bad(err)
-        if cid and d.get("aes_key") == MASK:
-            d.pop("aes_key")
+        if not sees(request, d["account"]):
+            return bad("Questo account non è tra gli impianti del tuo gruppo", 403)
+        if d.get("aes_key") == MASK or (not has(request, "customers.secrets") and cid):
+            d.pop("aes_key", None)           # senza il permesso la chiave resta quella che c'è
+        elif not has(request, "customers.secrets"):
+            d["aes_key"] = ""
         try:
             cid = store.save_customer(d, cid)
         except sqlite3.IntegrityError:
             return bad(f"Esiste già un cliente con account {d['account']}", 409)
         audit(request, "cliente_salvato", f"{d['account']} {d['name']}")
         rx.reload_customers()
-        rx.push_accounts()
-        return web.json_response(store.get_customer(cid))
+        rx.schedule_accounts()
+        return web.json_response(customer_out(store.get_customer(cid), request))
 
-    @need("admin")
+    @need("customers.edit")
     async def customer_create(request):
         return await _save_customer(request, None)
 
-    @need("admin")
+    @need("customers.edit")
     async def customer_update(request):
         cid = int(request.match_info["id"])
-        if not store.get_customer(cid):
+        if not visible_customer(request, cid):
             return bad("Cliente non trovato", 404)
         return await _save_customer(request, cid)
 
-    @need("admin")
+    @need("customers.delete")
     async def customer_delete(request):
         cid = int(request.match_info["id"])
-        c = store.get_customer(cid)
+        c = visible_customer(request, cid)
         if not c:
             return bad("Cliente non trovato", 404)
         store.delete_customer(cid)
         audit(request, "cliente_eliminato", f"{c['account']} {c['name']}")
         rx.reload_customers()
-        rx.push_accounts()
+        rx.schedule_accounts()
         return web.json_response({"ok": True})
 
-    @need("admin", "operator")
+    @need("customers.notes")
     async def customer_test(request):
         cid = int(request.match_info["id"])
-        c = store.get_customer(cid)
+        c = visible_customer(request, cid)
         if not c:
             return bad("Cliente non trovato", 404)
         d = await body(request)
@@ -1192,13 +1749,13 @@ def make_app(rx: Receiver, cfg: Config) -> web.Application:
                       f"Modalità test attivata da {who(request)} per {hours:g} ore" if until
                       else f"Modalità test terminata da {who(request)}", "info")
         audit(request, "modalita_test", f"{c['account']} {c['name']} ore={hours:g}")
-        rx.push_accounts()
+        rx.schedule_accounts()
         return web.json_response({"ok": True, "test_until": until})
 
     # ---- avvisi temporanei sull'impianto (es. "cliente in ferie fino al 6/1, chiavi dal vicino")
-    @need("admin", "operator")
+    @need("customers.notes")
     async def notice_add(request):
-        c = store.get_customer(int(request.match_info["id"]))
+        c = visible_customer(request, int(request.match_info["id"]))
         if not c:
             return bad("Cliente non trovato", 404)
         d = await body(request)
@@ -1217,10 +1774,10 @@ def make_app(rx: Receiver, cfg: Config) -> web.Application:
         rx.broadcast({"type": "notices", "account": c["account"]})
         return web.json_response(n)
 
-    @need("admin", "operator")
+    @need("customers.notes")
     async def notice_delete(request):
         n = store.get_notice(int(request.match_info["id"]))
-        if not n:
+        if not n or not sees(request, n["account"]):
             return bad("Avviso non trovato", 404)
         store.delete_notice(n["id"])
         audit(request, "avviso_tolto", f"{n['account']} {n['name']}: {n['text']}")
@@ -1231,9 +1788,9 @@ def make_app(rx: Receiver, cfg: Config) -> web.Application:
     def push_dispatch(disp: dict):
         rx.broadcast({"type": "dispatch", "dispatch": disp})
 
-    @need("admin", "operator")
+    @need("dispatch")
     async def event_dispatch(request):
-        e = store.get_event(event_id(request))
+        e = visible_event(request, event_id(request))
         if not e:
             return bad("Evento non trovato", 404)
         d = await body(request)
@@ -1245,35 +1802,35 @@ def make_app(rx: Receiver, cfg: Config) -> web.Application:
         push_dispatch(disp)
         return web.json_response(disp)
 
-    @need("admin", "operator")
+    def visible_dispatch(request, did: int) -> dict | None:
+        d = store.get_dispatch(did)
+        return d if d and sees(request, d["account"]) else None
+
+    @need("dispatch")
     async def dispatch_arrive(request):
-        d = store.dispatch_arrived(int(request.match_info["id"]), who(request))
-        if not d:
+        if not visible_dispatch(request, int(request.match_info["id"])):
             return bad("Intervento non trovato", 404)
+        d = store.dispatch_arrived(int(request.match_info["id"]), who(request))
         audit(request, "pattuglia_arrivata", f"{d['site']}: {d['patrol']}")
         push_dispatch(d)
         return web.json_response(d)
 
-    @need("admin", "operator")
+    @need("dispatch")
     async def dispatch_end(request):
+        if not visible_dispatch(request, int(request.match_info["id"])):
+            return bad("Intervento non trovato", 404)
         report_text = str((await body(request)).get("report", "")).strip()[:2000]
         d = store.dispatch_end(int(request.match_info["id"]), who(request), report_text)
-        if not d:
-            return bad("Intervento non trovato", 404)
         audit(request, "intervento_concluso", f"{d['site']}: {d['patrol']} {report_text}")
         push_dispatch(d)
         return web.json_response(d)
 
     # ---- diario di centrale (consegne tra turni)
-    @need("admin", "operator")
+    @need("events.view")
     async def journal_list(request):
-        try:
-            limit = min(int(request.query.get("limit", 50)), 500)
-        except ValueError:
-            return bad("Parametri non validi")
-        return web.json_response(store.list_journal(limit))
+        return web.json_response(store.list_journal(qint(request, "limit", 50, 1, 500)))
 
-    @need("admin", "operator")
+    @need("journal")
     async def journal_add(request):
         text = str((await body(request)).get("text", "")).strip()[:2000]
         if not text:
@@ -1283,12 +1840,12 @@ def make_app(rx: Receiver, cfg: Config) -> web.Application:
         rx.broadcast({"type": "journal", "entry": j})
         return web.json_response(j)
 
-    @need("admin", "operator")
+    @need("journal")
     async def journal_delete(request):
         j = store.get_journal(int(request.match_info["id"]))
         if not j:
             return bad("Nota non trovata", 404)
-        if j["user"] != who(request) and request[USER_KEY]["role"] != "admin":
+        if j["user"] != who(request) and not has(request, "audit"):
             return bad("Puoi togliere solo le tue note", 403)
         store.delete_journal(j["id"])
         audit(request, "diario_tolto", j["text"])
@@ -1296,33 +1853,33 @@ def make_app(rx: Receiver, cfg: Config) -> web.Application:
         return web.json_response({"ok": True})
 
     # ---- cruscotto
-    def local_day_start(d: date) -> datetime:
-        return datetime.combine(d, dtime(0), rx.tz)
-
-    @need("admin", "operator")
-    async def dashboard(_):
+    @need("events.view")
+    async def dashboard(request):
         now = rx.now_local()
+        sc = scope(request)
         since = local_day_start(now.date()).astimezone(timezone.utc).isoformat(timespec="seconds")
         today = {"events": 0, "alarms": 0, "closed": 0, "false": 0}
-        for r in store.hourly_counts(since):
+        for r in store.hourly_counts(since, accounts=sc):
             today["events"] += r["n"] or 0
             today["alarms"] += r["a"] or 0
             today["closed"] += r["c"] or 0
             today["false"] += r["f"] or 0
         takes = []
-        for r in store.handled_since(since):
+        for r in store.handled_since(since, accounts=sc):
             a, b = parse_iso(r["received_at"]), parse_iso(r["taken_at"] or r["acked_at"])
             if a and b and r["outcome"] != "bulk":
                 takes.append((b - a).total_seconds())
         today["avg_take_seconds"] = round(sum(takes) / len(takes)) if takes else None
+        disp = [d for d in store.list_dispatches(open_only=True) if sc is None or d["account"] in sc]
+        notices = [n for n in store.list_notices() if sc is None or n["account"] in sc]
         return web.json_response({
             "now": now.isoformat(timespec="seconds"), "today": today,
-            "dispatches": store.list_dispatches(open_only=True), "notices": store.list_notices(),
+            "dispatches": disp, "notices": notices,
             "journal": store.list_journal(30), "operators": rx.presence_info(),
-            "escalation_minutes": rx.settings.get("escalation_minutes", 0),
+            "escalation_minutes": rx.settings.get("escalation_minutes", 0), "node": rx.node_info(),
         })
 
-    @need("admin", "operator")
+    @need("events.view")
     async def stats_days(request):
         """Eventi e allarmi per giorno (ora locale), per il calendario del cruscotto."""
         q = request.query
@@ -1336,7 +1893,8 @@ def make_app(rx: Receiver, cfg: Config) -> web.Application:
         end_dt = start_dt + timedelta(days=days)
         out = {(start + timedelta(days=i)).isoformat(): {"date": (start + timedelta(days=i)).isoformat(),
                                                         "events": 0, "alarms": 0} for i in range(days)}
-        for r in store.hourly_counts(start_dt.astimezone(timezone.utc).isoformat(timespec="seconds")):
+        for r in store.hourly_counts(start_dt.astimezone(timezone.utc).isoformat(timespec="seconds"),
+                                     accounts=scope(request)):
             h = datetime.fromisoformat(r["h"] + ":00:00+00:00").astimezone(rx.tz)
             if h >= end_dt:
                 continue
@@ -1347,11 +1905,11 @@ def make_app(rx: Receiver, cfg: Config) -> web.Application:
         return web.json_response(list(out.values()))
 
     # ---- notifiche push all'app
-    @need("admin", "operator")
+    @need("events.view")
     async def push_key(_):
         return web.json_response({"key": rx.vapid.public, "enabled": bool(rx.settings.get("push_enabled", True))})
 
-    @need("admin", "operator")
+    @need("events.view")
     async def push_subscribe(request):
         sub = (await body(request)).get("subscription") or {}
         ep = str(sub.get("endpoint", "")) if isinstance(sub, dict) else ""
@@ -1367,16 +1925,16 @@ def make_app(rx: Receiver, cfg: Config) -> web.Application:
         audit(request, "push_attivate", request.headers.get("User-Agent", "")[:120])
         return web.json_response({"ok": True})
 
-    @need("admin", "operator")
+    @need("events.view")
     async def push_unsubscribe(request):
         ep = str((await body(request)).get("endpoint", ""))
         mine = {s["endpoint"] for s in store.list_push_subs(who(request))}
-        if ep in mine or request[USER_KEY]["role"] == "admin":
+        if ep in mine or has(request, "users"):
             store.delete_push_sub(ep)
             audit(request, "push_disattivate")
         return web.json_response({"ok": True})
 
-    @need("admin", "operator")
+    @need("events.view")
     async def push_test(request):
         sent, errors = await rx.push({"title": f"{notify.brand(rx.settings)} · prova", "body": f"Notifica di prova per {who(request)}",
                                       "tag": "prova", "url": "/"}, user=who(request))
@@ -1384,32 +1942,47 @@ def make_app(rx: Receiver, cfg: Config) -> web.Application:
             return bad("; ".join(errors) or "Nessun dispositivo iscritto alle notifiche per il tuo utente")
         return web.json_response({"ok": True, "sent": sent})
 
-    # ---- utenti web
-    @need("admin")
+    # ---- utenti web e gruppi
+    @need("users")
     async def users_list(_):
-        return web.json_response({"users": store.list_users(), "roles": auth.ROLES})
+        return web.json_response({"users": store.list_users(), "groups": store.list_groups()})
 
-    @need("admin")
+    def group_from(d) -> tuple[int | None, str | None]:
+        try:
+            gid = int(d.get("group_id"))
+        except (TypeError, ValueError):
+            role = d.get("role")
+            g = store.get_group(key="admin" if role == "admin" else "operator") if role in ("admin", "operator") else None
+            return (g["id"], None) if g else (None, "Scegli il gruppo")
+        return (gid, None) if store.get_group(gid) else (None, "Gruppo non trovato")
+
+    def is_admin_group(gid) -> bool:
+        g = store.get_group(gid) if gid else None
+        return bool(g and g["key"] == "admin")
+
+    @need("users")
     async def user_create(request):
         d = await body(request)
         username = str(d.get("username", "")).strip()
         if not re.match(r"^[A-Za-z0-9._-]{3,32}$", username):
             return bad("Nome utente: da 3 a 32 caratteri tra lettere, numeri, . _ -")
-        if username.lower() == "monitor":
+        if username.lower() in ("monitor", "sistema"):
             return bad("Nome utente riservato")
-        role = d.get("role", "operator")
-        if role not in auth.ROLES:
-            return bad("Ruolo non valido")
-        err = auth.check_password_strength(str(d.get("password", "")))
+        gid, err = group_from(d)
+        if err:
+            return bad(err)
+        if is_admin_group(gid) and "users" not in request[USER_KEY]["perms"]:
+            return bad("Operazione non permessa", 403)
+        err = pw_err(str(d.get("password", "")), username)
         if err:
             return bad(err)
         if store.get_user(username=username):
             return bad("Nome utente già esistente", 409)
-        uid = store.create_user(username, auth.hash_password(d["password"]), role, str(d.get("full_name", "")))
-        audit(request, "utente_creato", f"{username} ({role})")
+        uid = store.create_user(username, auth.hash_password(d["password"]), gid, str(d.get("full_name", "")))
+        audit(request, "utente_creato", f"{username} ({store.get_group(gid)['name']})")
         return web.json_response(public_user(store.get_user(uid)))
 
-    @need("admin")
+    @need("users")
     async def user_update(request):
         uid = int(request.match_info["id"])
         u = store.get_user(uid)
@@ -1418,20 +1991,21 @@ def make_app(rx: Receiver, cfg: Config) -> web.Application:
         d = await body(request)
         f = {}
         if "full_name" in d:
-            f["full_name"] = str(d["full_name"]).strip()
-        if "role" in d:
-            if d["role"] not in auth.ROLES:
-                return bad("Ruolo non valido")
-            f["role"] = d["role"]
+            f["full_name"] = str(d["full_name"]).strip()[:80]
+        if "group_id" in d or "role" in d:
+            gid, err = group_from(d)
+            if err:
+                return bad(err)
+            f["group_id"] = gid
         if "enabled" in d:
             f["enabled"] = 1 if d["enabled"] else 0
         if d.get("password"):
-            err = auth.check_password_strength(str(d["password"]))
+            err = pw_err(str(d["password"]), u["username"])
             if err:
                 return bad(err)
             f["pw_hash"] = auth.hash_password(str(d["password"]))
         losing_admin = u["role"] == "admin" and u["enabled"] and (
-            f.get("role", "admin") != "admin" or f.get("enabled", 1) == 0)
+            ("group_id" in f and not is_admin_group(f["group_id"])) or f.get("enabled", 1) == 0)
         if losing_admin and store.count_admins() <= 1:
             return bad("Deve restare almeno un amministratore attivo")
         store.update_user(uid, **f)
@@ -1439,7 +2013,7 @@ def make_app(rx: Receiver, cfg: Config) -> web.Application:
               + (" password" if "pw_hash" in f else ""))
         return web.json_response(public_user(store.get_user(uid)))
 
-    @need("admin")
+    @need("users")
     async def user_delete(request):
         uid = int(request.match_info["id"])
         u = store.get_user(uid)
@@ -1453,10 +2027,126 @@ def make_app(rx: Receiver, cfg: Config) -> web.Application:
         audit(request, "utente_eliminato", u["username"])
         return web.json_response({"ok": True})
 
+    @need("users")
+    async def user_2fa_reset(request):
+        u = store.get_user(int(request.match_info["id"]))
+        if not u:
+            return bad("Utente non trovato", 404)
+        store.update_user(u["id"], totp_enabled=0, totp_secret=None, recovery=[])
+        audit(request, "2fa_azzerata", u["username"])
+        return web.json_response({"ok": True})
+
+    def validate_group(d: dict, gid: int | None) -> tuple[dict | None, str | None]:
+        name = str(d.get("name", "")).strip()[:60]
+        if not name:
+            return None, "Dai un nome al gruppo"
+        other = [g for g in store.list_groups() if g["name"].lower() == name.lower() and g["id"] != gid]
+        if other:
+            return None, "Esiste già un gruppo con questo nome"
+        perms = d.get("perms")
+        if not isinstance(perms, list) or any(p not in auth.PERM_KEYS for p in perms):
+            return None, "Permessi non validi"
+        accs = d.get("accounts") or []
+        if not isinstance(accs, list) or not all(ACCOUNT_RE.match(str(a).strip().upper()) for a in accs):
+            return None, "Elenco impianti non valido"
+        return {"name": name, "description": str(d.get("description", ""))[:200], "perms": perms,
+                "accounts": accs, "require_2fa": bool(d.get("require_2fa"))}, None
+
+    @need("users")
+    async def group_create(request):
+        g, err = validate_group(await body(request), None)
+        if err:
+            return bad(err)
+        gid = store.save_group(g)
+        audit(request, "gruppo_creato", g["name"])
+        return web.json_response(store.get_group(gid))
+
+    @need("users")
+    async def group_update(request):
+        gid = int(request.match_info["id"])
+        old = store.get_group(gid)
+        if not old:
+            return bad("Gruppo non trovato", 404)
+        d = await body(request)
+        if old["key"] == "admin":            # gli amministratori hanno sempre tutto: si cambiano nome e 2FA
+            d = dict(d, perms=auth.PERM_KEYS, accounts=[])
+        g, err = validate_group(d, gid)
+        if err:
+            return bad(err)
+        store.save_group(g, gid)
+        audit(request, "gruppo_modificato", f"{g['name']}: {len(g['perms'])} permessi"
+              + (f", {len(g['accounts'])} impianti" if g["accounts"] else ", tutti gli impianti")
+              + (", doppia verifica obbligatoria" if g["require_2fa"] else ""))
+        return web.json_response(store.get_group(gid))
+
+    @need("users")
+    async def group_delete(request):
+        gid = int(request.match_info["id"])
+        g = store.get_group(gid)
+        if not g:
+            return bad("Gruppo non trovato", 404)
+        if g["key"] == "admin":
+            return bad("Il gruppo Amministratori non si può eliminare")
+        if store.users_of_group(gid):
+            return bad("Nel gruppo ci sono ancora utenti: spostali prima in un altro gruppo")
+        store.delete_group(gid)
+        audit(request, "gruppo_eliminato", g["name"])
+        return web.json_response({"ok": True})
+
+    # ---- monitor senza login (sinottico)
+    def page_base(request) -> str:
+        url = str(rx.settings.get("page_url") or "").rstrip("/")
+        if url.startswith("http"):
+            return url
+        return f"{'https' if is_https(request) else 'http'}://{request.host}"
+
+    @need("users")
+    async def monitors_list(_):
+        return web.json_response({"monitors": store.list_monitors(), "trusted": [str(n) for n in cfg.trusted],
+                                  "legacy_key": bool(cfg.monitor_key)})
+
+    @need("users")
+    async def monitor_create(request):
+        d = await body(request)
+        name = str(d.get("name", "")).strip()[:60] or "Monitor"
+        code = secrets.token_urlsafe(18)
+        m = store.add_monitor(name, auth.token_hash(code), 15, who(request))
+        audit(request, "monitor_creato", name)
+        return web.json_response({"monitor": m, "link": f"{page_base(request)}/sinottico?pair={code}",
+                                  "minutes": 15})
+
+    @need("users")
+    async def monitor_update(request):
+        mid = int(request.match_info["id"])
+        m = store.get_monitor(mid)
+        if not m:
+            return bad("Monitor non trovato", 404)
+        d = await body(request)
+        f = {}
+        if "name" in d:
+            f["name"] = str(d["name"]).strip()[:60] or m["name"]
+        if "enabled" in d:
+            f["enabled"] = 1 if d["enabled"] else 0
+        store.update_monitor(mid, **f)
+        audit(request, "monitor_modificato", f"{m['name']} " + ",".join(f))
+        if f.get("enabled") == 0:
+            rx.broadcast({"type": "reload"})
+        return web.json_response(store.get_monitor(mid))
+
+    @need("users")
+    async def monitor_delete(request):
+        mid = int(request.match_info["id"])
+        m = store.get_monitor(mid)
+        if not m:
+            return bad("Monitor non trovato", 404)
+        store.delete_monitor(mid)
+        audit(request, "monitor_revocato", m["name"])
+        return web.json_response({"ok": True})
+
     # ---- amministrazione
-    @need("admin")
+    @need("audit")
     async def audit_list(request):
-        return web.json_response(store.list_audit(limit=min(int(request.query.get("limit", 500)), 5000),
+        return web.json_response(store.list_audit(limit=qint(request, "limit", 500, 1, 5000),
                                                   user=request.query.get("user") or None))
 
     def settings_out() -> dict:
@@ -1465,16 +2155,19 @@ def make_app(rx: Receiver, cfg: Config) -> web.Application:
             s[k] = MASK if s.get(k) else ""
         return s
 
-    @need("admin")
+    @need("settings")
     async def settings_get(_):
         return web.json_response(settings_out())
 
-    @need("admin")
     async def settings_put(request):
         d = await body(request)
+        rx_keys = {"accept_unknown", "ban_enabled"}
+        needed = "receivers" if d and set(d) <= rx_keys else "settings"
+        if not has(request, needed):
+            return bad("Operazione non permessa al tuo gruppo", 403)
         vals = {}
         for k, default in notify.DEFAULTS.items():
-            if k not in d:
+            if k not in d or k in ("compliance_attest", "access_review_at"):     # hanno le loro azioni
                 continue
             v = d[k]
             if k in notify.SECRET_KEYS and v == MASK:
@@ -1496,6 +2189,20 @@ def make_app(rx: Receiver, cfg: Config) -> web.Application:
             return bad("Sicurezza SMTP non valida")
         if not 0 <= vals.get("escalation_minutes", 0) <= 120:
             return bad("Avviso per allarmi non presi in carico: da 0 a 120 minuti")
+        if not 1 <= vals.get("backup_keep", 14) <= 365:
+            return bad("Backup da conservare: da 1 a 365")
+        for k, lo, hi, label in (("password_min_length", 8, 64, "Lunghezza minima della password"),
+                                 ("session_idle_minutes", 0, 1440, "Chiusura della sessione inattiva (minuti)"),
+                                 ("inactive_days", 0, 730, "Disattivazione degli utenti inattivi (giorni)"),
+                                 ("audit_keep_days", 365, 3650, "Conservazione del registro attività (giorni)")):
+            if k in vals and not lo <= vals[k] <= hi:
+                return bad(f"{label}: da {lo} a {hi}")
+        if "login_banner" in vals:
+            vals["login_banner"] = vals["login_banner"][:1000]
+        if "security_contact" in vals:
+            vals["security_contact"] = vals["security_contact"][:300]
+        if vals.get("mfa_privileged") is False and rx.settings.get("mfa_privileged", True):
+            log.warning("doppia verifica obbligatoria per gli amministratori disattivata da %s", who(request))
         if "timezone" in vals:
             try:
                 ZoneInfo(vals["timezone"] or "Europe/Rome")
@@ -1508,9 +2215,9 @@ def make_app(rx: Receiver, cfg: Config) -> web.Application:
         store.set_settings(vals)
         rx.reload_settings()
         audit(request, "impostazioni", ", ".join(sorted(vals)))
-        return web.json_response(settings_out())
+        return web.json_response(settings_out() if has(request, "settings") else {"ok": True})
 
-    @need("admin")
+    @need("settings")
     async def settings_test(request):
         errs = await notify.dispatch(rx.settings, "Prova notifiche Veglio",
                                      f"Messaggio di prova inviato da {who(request)}.", force=True)
@@ -1519,15 +2226,31 @@ def make_app(rx: Receiver, cfg: Config) -> web.Application:
             return bad("; ".join(errs))
         return web.json_response({"ok": True})
 
-    @need("admin")
-    async def backups_list(_):
+    # ---- backup, ripristino e manutenzione
+    def backup_files() -> list[Path]:
         d = Path(cfg.backup_dir)
-        files = sorted(d.glob("siaip-*.db"), reverse=True) if d.exists() else []
-        return web.json_response([{"name": f.name, "size": f.stat().st_size,
-                                   "at": datetime.fromtimestamp(f.stat().st_mtime, timezone.utc).isoformat()}
-                                  for f in files])
+        return sorted((f for f in d.glob("siaip-*.db") if BACKUP_RE.match(f.name)),
+                      key=lambda f: (f.stat().st_mtime, f.name), reverse=True) if d.exists() else []
 
-    @need("admin")
+    def backup_file(request) -> Path | None:
+        name = request.match_info["name"]
+        if not BACKUP_RE.match(name):
+            return None
+        f = Path(cfg.backup_dir) / name
+        return f if f.is_file() else None
+
+    @need("backups")
+    async def backups_list(_):
+        loop = asyncio.get_running_loop()
+        out = []
+        for f in backup_files():
+            info = await loop.run_in_executor(None, catalog, f, False)
+            out.append({"name": f.name, "size": f.stat().st_size, "info": info,
+                        "at": datetime.fromtimestamp(f.stat().st_mtime, timezone.utc).isoformat()})
+        return web.json_response({"backups": out, "db": store.stats(), "keep": rx.settings.get("backup_keep", 14),
+                                  "folder": cfg.backup_dir})
+
+    @need("backups")
     async def backup_create(request):
         path = await rx.backup()
         if not path:
@@ -1535,34 +2258,656 @@ def make_app(rx: Receiver, cfg: Config) -> web.Application:
         audit(request, "backup", Path(path).name)
         return web.json_response({"ok": True, "name": Path(path).name})
 
-    @need("admin")
-    async def backup_download(request):
-        name = request.match_info["name"]
-        if not re.match(r"^siaip-\d{8}-\d{6}\.db$", name):
-            return bad("Nome non valido", 404)
-        f = Path(cfg.backup_dir) / name
-        if not f.exists():
-            return bad("Backup non trovato", 404)
-        audit(request, "backup_scaricato", name)
-        return web.FileResponse(f, headers={"Content-Disposition": f'attachment; filename="{name}"'})
+    @need("backups")
+    async def backups_reindex(request):
+        """Ricontrolla tutti i backup e ne ricostruisce l'indice (integrità, eventi, periodo)."""
+        loop = asyncio.get_running_loop()
+        files = backup_files()
+        bad_ = 0
+        for f in files:
+            info = await loop.run_in_executor(None, catalog, f, True)
+            bad_ += not info["ok"]
+        audit(request, "backup_reindicizzati", f"{len(files)} file, {bad_} non validi")
+        return web.json_response({"ok": True, "files": len(files), "invalid": bad_})
 
-    @need("admin")
-    async def receiver_info(_):
+    @need("backups")
+    async def backup_download(request):
+        f = backup_file(request)
+        if not f:
+            return bad("Backup non trovato", 404)
+        audit(request, "backup_scaricato", f.name)
+        return web.FileResponse(f, headers={"Content-Disposition": f'attachment; filename="{f.name}"'})
+
+    @need("backups")
+    async def backup_delete(request):
+        f = backup_file(request)
+        if not f:
+            return bad("Backup non trovato", 404)
+        f.unlink(missing_ok=True)
+        Path(str(f) + ".json").unlink(missing_ok=True)
+        audit(request, "backup_eliminato", f.name)
+        return web.json_response({"ok": True})
+
+    async def do_restore(request, f: Path, what: str):
+        loop = asyncio.get_running_loop()
+        info = await loop.run_in_executor(None, catalog, f, True)
+        if not info["ok"]:
+            return bad(f"Backup non utilizzabile: {info['error']}")
+        safety = await rx.backup()          # prima si salva lo stato attuale, per poter tornare indietro
+        if not safety:
+            return bad("Non riesco a salvare lo stato attuale: ripristino annullato", 500)
+        try:
+            await loop.run_in_executor(None, store.replace_from, str(f))
+        except (ValueError, sqlite3.Error, OSError) as e:
+            return bad(f"Ripristino non riuscito: {e}", 500)
+        rx.after_restore()
+        store.audit(who(request), client_ip(request), "backup_ripristinato",
+                    f"{what} (stato precedente salvato in {Path(safety).name})")
+        log.warning("database ripristinato da %s da %s", what, who(request))
+        return web.json_response({"ok": True, "safety": Path(safety).name, "info": info})
+
+    @need("backups")
+    async def backup_restore(request):
+        f = backup_file(request)
+        if not f:
+            return bad("Backup non trovato", 404)
+        d = await body(request)
+        if d.get("confirm") != f.name:
+            return bad("Conferma scrivendo il nome del backup")
+        return await do_restore(request, f, f.name)
+
+    @need("backups")
+    async def backup_upload(request):
+        """Carica un file di backup (anche da un altro server) e lo aggiunge all'elenco, controllato."""
+        reader = await request.multipart()
+        part = await reader.next()
+        if part is None or part.name != "file":
+            return bad("Scegli il file del backup")
+        d = Path(cfg.backup_dir)
+        d.mkdir(parents=True, exist_ok=True)
+        dest = Store.free_name(d)
+        size, limit = 0, 4 << 30
+        with open(dest, "wb") as out:
+            while True:
+                chunk = await part.read_chunk(1 << 16)
+                if not chunk:
+                    break
+                size += len(chunk)
+                if size > limit:
+                    out.close()
+                    dest.unlink(missing_ok=True)
+                    return bad("File troppo grande")
+                out.write(chunk)
+        info = await asyncio.get_running_loop().run_in_executor(None, catalog, dest, True)
+        if not info["ok"]:
+            dest.unlink(missing_ok=True)
+            Path(str(dest) + ".json").unlink(missing_ok=True)
+            return bad(f"Il file non è un backup valido: {info['error']}")
+        audit(request, "backup_caricato", f"{dest.name} ({size} byte)")
+        return web.json_response({"ok": True, "name": dest.name, "info": info})
+
+    @need("backups")
+    async def maintenance(request):
+        d = await body(request)
+        res = await asyncio.get_running_loop().run_in_executor(None, store.maintenance, bool(d.get("vacuum")))
+        if res["integrity"] != "ok":
+            rx.security_event("database", "Database danneggiato (controllo di integrità)", "integrita", "alta",
+                              str(res["integrity"])[:500])
+        audit(request, "manutenzione_db", f"integrità {res['integrity']}, {res['seconds']} s"
+              + (", compattato" if res["vacuum"] else ""))
+        return web.json_response(res)
+
+    # ---- ricevitori SIA IP e nodo di riserva
+    def rx_out(r: dict) -> dict:
+        now = datetime.now(timezone.utc)
+        age = (now - parse_iso(r["last_seen"])).total_seconds() if parse_iso(r["last_seen"]) else None
+        state = "never" if age is None else ("online" if age <= cfg.rx_offline_after else "offline")
+        if not r["enabled"]:
+            state = "disabled"
+        if r["local"] and cfg.rx_mode == "integrato":
+            r = dict(r, status=rx.local_status())
+            state = "online" if rx.listeners.tcp or rx.listeners.udp else "offline"
+        return dict(r, state=state, age=age)
+
+    def install_info(request, r: dict, token: str | None) -> dict:
+        base = page_base(request)
+        tok = token or "LA-CHIAVE-DEL-RICEVITORE"
+        if r["kind"] == "replica":
+            return {"config": f'[replica]\nprimary = "{base}"\ntoken = "{tok}"\ninterval = 300\ntakeover_after = 90'}
+        repo = "https://raw.githubusercontent.com/ca-rn/vegl-io/main/install.sh"
+        return {"script": f"curl -fsSL {repo} | sudo bash -s -- ricevitore {base} {tok}",
+                "docker": (f"docker run -d --name veglio-rx --restart unless-stopped --network host "
+                           f"-v veglio-rx:/rx -e VEGLIO_URL={base} -e VEGLIO_TOKEN={tok} "
+                           f"-e RX_SPOOL=/rx/spool.db veglio python -m siaip.receiver"),
+                "python": f"VEGLIO_URL={base} VEGLIO_TOKEN={tok} python3 -m siaip.receiver"}
+
+    @need("receivers")
+    async def receivers_list(request):
+        return web.json_response({"receivers": [rx_out(r) for r in store.list_receivers()], "mode": cfg.rx_mode,
+                                  "node": rx.node_info(), "accept_unknown": rx.settings["accept_unknown"],
+                                  "ban_enabled": rx.settings["ban_enabled"], "ban_minutes": Guard.BAN_SECONDS // 60,
+                                  "ban_limit": Guard.BAD_LIMIT, "offline_after": cfg.rx_offline_after,
+                                  "page": page_base(request)})
+
+    def validate_rx(d: dict, old: dict | None) -> tuple[dict | None, str | None]:
+        out = {}
+        if "name" in d or old is None:
+            name = str(d.get("name", "")).strip()[:40]
+            if not name:
+                return None, "Dai un nome al ricevitore"
+            if any(r["name"].lower() == name.lower() and (not old or r["id"] != old["id"])
+                   for r in store.list_receivers()):
+                return None, "Esiste già un ricevitore con questo nome"
+            out["name"] = name
+        if old is None:
+            kind = d.get("kind", "receiver")
+            if kind not in ("receiver", "replica"):
+                return None, "Tipo non valido"
+            out["kind"] = kind
+        kind = out.get("kind") or old["kind"]
+        if "role" in d:
+            if d["role"] not in ("primary", "backup"):
+                return None, "Ruolo non valido"
+            out["role"] = d["role"]
+        if kind == "receiver":
+            for k in ("tcp_ports", "udp_ports"):
+                if k in d or old is None:
+                    p = parse_ports(d.get(k, [10001]))
+                    if p is None:
+                        return None, f"Porte {k[:3].upper()} non valide: numeri da 1 a 65535 separati da virgola (max 8)"
+                    out[k] = p
+            tcp = out.get("tcp_ports", old["tcp_ports"] if old else [])
+            udp = out.get("udp_ports", old["udp_ports"] if old else [])
+            if not tcp and not udp:
+                return None, "Serve almeno una porta TCP o UDP"
+            if "host" in d:
+                host = str(d["host"]).strip() or "0.0.0.0"
+                try:
+                    ipaddress.ip_address(host)
+                except ValueError:
+                    return None, "Indirizzo di ascolto non valido (es. 0.0.0.0)"
+                out["host"] = host
+        else:
+            out.setdefault("tcp_ports", [])
+            out.setdefault("udp_ports", [])
+        if "enabled" in d:
+            out["enabled"] = bool(d["enabled"])
+        if "notes" in d:
+            out["notes"] = str(d["notes"])[:300]
+        return out, None
+
+    def write_local_token(tok: str):
+        p = Path(cfg.rx_token_file)
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(tok)
+        try:
+            os.chmod(p, 0o600)
+        except OSError:
+            pass
+
+    @need("receivers")
+    async def receiver_create(request):
+        d, err = validate_rx(await body(request), None)
+        if err:
+            return bad(err)
+        d.setdefault("role", "backup")
+        tok, th = auth.new_token()
+        rid = store.save_receiver(d, token_hash=th)
+        r = store.get_receiver(rid)
+        audit(request, "ricevitore_creato", f"{r['name']} ({r['kind']}, {r['role']})")
+        return web.json_response({"receiver": rx_out(r), "token": tok, "install": install_info(request, r, tok)})
+
+    @need("receivers")
+    async def receiver_update(request):
+        rid = int(request.match_info["id"])
+        old = store.get_receiver(rid)
+        if not old:
+            return bad("Ricevitore non trovato", 404)
+        d, err = validate_rx(await body(request), old)
+        if err:
+            return bad(err)
+        store.save_receiver(d, rid)
+        r = store.get_receiver(rid)
+        changes = ", ".join(f"{k}={d[k]}" for k in d if k != "notes")
+        audit(request, "ricevitore_modificato", f"{r['name']}: {changes}")
+        if r["local"]:
+            rx._configure_local()
+            await rx.apply_local_ports()
+        if not r["enabled"]:
+            rx.rx_offline.discard(rid)
+        return web.json_response({"receiver": rx_out(r), "install": install_info(request, r, None)})
+
+    @need("receivers")
+    async def receiver_token(request):
+        rid = int(request.match_info["id"])
+        r = store.get_receiver(rid)
+        if not r:
+            return bad("Ricevitore non trovato", 404)
+        tok, th = auth.new_token()
+        store.save_receiver({}, rid, token_hash=th)
+        if r["local"]:
+            write_local_token(tok)
+        audit(request, "ricevitore_chiave", r["name"])
+        return web.json_response({"token": tok, "local": r["local"], "install": install_info(request, r, tok)})
+
+    @need("receivers")
+    async def receiver_delete(request):
+        rid = int(request.match_info["id"])
+        r = store.get_receiver(rid)
+        if not r:
+            return bad("Ricevitore non trovato", 404)
+        store.delete_receiver(rid)
+        rx.rx_offline.discard(rid)
+        audit(request, "ricevitore_eliminato", r["name"])
+        if r["local"]:
+            rx._configure_local()
+        return web.json_response({"ok": True})
+
+    @need("receivers")
+    async def receiver_unban(request):
+        rid = int(request.match_info["id"])
+        r = store.get_receiver(rid)
+        ip = str((await body(request)).get("ip", ""))[:64]
+        if not r or not ip:
+            return bad("Ricevitore non trovato", 404)
+        if r["local"] and cfg.rx_mode == "integrato":
+            rx.local.guard.unban(ip)
+        else:
+            rx.unban_queue.setdefault(rid, []).append(ip)
+        audit(request, "sblocco_ip", f"{r['name']}: {ip}")
+        return web.json_response({"ok": True})
+
+    @need("receivers")
+    async def receiver_info(request):
+        """Vecchio riepilogo del ricevitore integrato (compatibilità con le pagine già aperte)."""
         return web.json_response({
-            "tcp": cfg.rx_tcp, "udp": cfg.rx_udp, "port": cfg.rx_port, "web_port": cfg.web_port,
+            "tcp": bool(rx.local.cfg["tcp_ports"]), "udp": bool(rx.local.cfg["udp_ports"]),
+            "port": (rx.local.cfg["tcp_ports"] or rx.local.cfg["udp_ports"] or [0])[0], "web_port": cfg.web_port,
             "started": rx.started, "accept_unknown": rx.settings["accept_unknown"],
             "ban_enabled": rx.settings["ban_enabled"], "ban_minutes": Guard.BAN_SECONDS // 60,
             "ban_limit": Guard.BAD_LIMIT, "max_time_skew": cfg.max_skew,
-            "connections": sum(rx.guard.connections.values()),
-            "sources": rx.guard.snapshot()[:300],
-        })
+            "connections": sum(rx.guard.connections.values()), "sources": rx.guard.snapshot()[:300]})
 
-    @need("admin")
-    async def receiver_unban(request):
-        d = await body(request)
-        ip = str(d.get("ip", ""))[:64]
-        rx.guard.unban(ip)
+    @need("receivers")
+    async def receiver_unban_local(request):
+        ip = str((await body(request)).get("ip", ""))[:64]
+        rx.local.guard.unban(ip)
+        for r in store.list_receivers():
+            if r["kind"] == "receiver":
+                rx.unban_queue.setdefault(r["id"], []).append(ip)
         audit(request, "sblocco_ip", ip)
+        return web.json_response({"ok": True})
+
+    # ---- API dei ricevitori (chiave nell'intestazione Authorization)
+    async def rx_sync(request):
+        r = request[RX_KEY]
+        d = await body(request)
+        st = d.get("status") if isinstance(d.get("status"), dict) else {}
+        if isinstance(st.get("sources"), list):
+            st["sources"] = st["sources"][:200]
+        store.receiver_seen(r["id"], client_ip(request), st)
+        rx.receiver_back(r)
+        rx.ingest_seen(d.get("seen") or {})
+        if r["kind"] == "replica":
+            return web.json_response({"receiver": {"id": r["id"], "name": r["name"], "role": r["role"],
+                                                   "kind": r["kind"]}, "config": None, "hash": ""})
+        conf, h = rx.rx_config(r)
+        return web.json_response({"receiver": {"id": r["id"], "name": r["name"], "role": r["role"], "kind": r["kind"]},
+                                  "config": conf if d.get("have") != h else None, "hash": h,
+                                  "unban": rx.unban_queue.pop(r["id"], [])})
+
+    async def rx_events(request):
+        r = request[RX_KEY]
+        d = await body(request)
+        items = d.get("items") if isinstance(d.get("items"), list) else []
+        accepted = rx.ingest(items[:500], r)
+        rx.ingest_seen(d.get("seen") or {})
+        store.receiver_seen(r["id"], client_ip(request))
+        rx.receiver_back(r)
+        return web.json_response({"accepted": accepted})
+
+    async def replica_status(request):
+        r = request[RX_KEY]
+        store.receiver_seen(r["id"], client_ip(request))
+        rx.receiver_back(r)
+        st = store.stats()
+        last_audit = store.db.execute("SELECT COALESCE(MAX(id),0) FROM audit").fetchone()[0]
+        return web.json_response({"node": "replica" if rx.replica else "primary", "version": __version__,
+                                  "data_version": f"{st['last_event_id']}-{last_audit}", "time": now_iso()})
+
+    async def replica_snapshot(request):
+        """Copia completa e compressa del database per il nodo di riserva."""
+        if rx.replica is not None:
+            return bad("Questo server è a sua volta una riserva", 409)
+        loop = asyncio.get_running_loop()
+        fd, tmp = tempfile.mkstemp(prefix="snap-", suffix=".db", dir=Path(cfg.db).parent)
+        os.close(fd)
+        gz = tmp + ".gz"
+
+        def build():
+            Path(tmp).unlink(missing_ok=True)
+            store.snapshot(tmp)
+            with open(tmp, "rb") as src, gzip.open(gz, "wb", compresslevel=5) as dst:
+                shutil.copyfileobj(src, dst)
+
+        try:
+            await loop.run_in_executor(None, build)
+            resp = web.StreamResponse(headers={"Content-Type": "application/gzip", "Cache-Control": "no-store"})
+            resp.content_length = Path(gz).stat().st_size
+            await resp.prepare(request)
+            with open(gz, "rb") as f:
+                while True:
+                    chunk = f.read(1 << 16)
+                    if not chunk:
+                        break
+                    await resp.write(chunk)
+            await resp.write_eof()
+            return resp
+        finally:
+            for p in (tmp, gz, tmp + "-wal", tmp + "-shm"):
+                Path(p).unlink(missing_ok=True)
+
+    # ---- sicurezza: incidenti (NIS2 art. 23), registro attività, revisione accessi, conformità
+    def incident_out(i: dict) -> dict:
+        """Scadenze della NIS2 per un incidente significativo: preallarme entro 24 ore da quando se ne è venuti
+        a conoscenza, notifica entro 72 ore, relazione finale entro un mese dalla notifica."""
+        i = dict(i)
+        det = parse_iso(i["detected_at"])
+        dl = []
+        if i["significant"] and det:
+            noti = parse_iso(i["notification_at"])
+            for key, label, due, done in (
+                    ("early_warning", "Preallarme al CSIRT Italia", det + timedelta(hours=24), i["early_warning_at"]),
+                    ("notification", "Notifica dell'incidente", det + timedelta(hours=72), i["notification_at"]),
+                    ("final_report", "Relazione finale", (noti or det + timedelta(hours=72)) + timedelta(days=30),
+                     i["final_report_at"])):
+                dl.append({"key": key, "label": label, "due": due.isoformat(timespec="seconds"), "done": done,
+                           "overdue": not done and datetime.now(timezone.utc) > due})
+        i["deadlines"] = dl
+        i["overdue"] = any(x["overdue"] for x in dl)
+        return i
+
+    INC_STATUS = ("da_valutare", "aperto", "contenuto", "chiuso")
+    INC_SEVERITY = ("bassa", "media", "alta", "critica")
+    INC_CATEGORY = ("accesso_non_autorizzato", "malware", "disponibilita", "continuita", "integrita",
+                    "riservatezza", "fornitore", "errore_umano", "fisico", "altro")
+
+    def validate_incident(d: dict, new: bool) -> tuple[dict | None, str | None]:
+        out = {}
+        if new or "title" in d:
+            title = str(d.get("title", "")).strip()[:200]
+            if not title:
+                return None, "Scrivi un titolo per l'incidente"
+            out["title"] = title
+        for k, allowed in (("status", INC_STATUS), ("severity", INC_SEVERITY), ("category", INC_CATEGORY)):
+            if k in d:
+                if d[k] not in allowed:
+                    return None, f"Valore non valido per {k}"
+                out[k] = d[k]
+        for k in ("description", "impact", "actions", "root_cause", "authority_ref"):
+            if k in d:
+                out[k] = str(d[k] or "")[:4000]
+        for k in ("detected_at", "early_warning_at", "notification_at", "final_report_at"):
+            if k in d:
+                if d[k] in ("", None):
+                    if k == "detected_at":
+                        return None, "Indica quando ve ne siete accorti"
+                    out[k] = None
+                    continue
+                v = parse_iso(str(d[k]))
+                if not v:
+                    return None, f"Data non valida: {k}"
+                out[k] = v.astimezone(timezone.utc).isoformat(timespec="seconds")
+        if "significant" in d:
+            out["significant"] = bool(d["significant"])
+        if out.get("status") == "chiuso":
+            out["closed_at"] = now_iso()
+        elif "status" in out:
+            out["closed_at"] = None
+        return out, None
+
+    @need("security")
+    async def incidents_list(_):
+        return web.json_response({"incidents": [incident_out(i) for i in store.list_incidents()],
+                                  "status": INC_STATUS, "severity": INC_SEVERITY, "category": INC_CATEGORY,
+                                  "contact": rx.settings.get("security_contact", "")})
+
+    @need("security")
+    async def incident_create(request):
+        d, err = validate_incident(await body(request), True)
+        if err:
+            return bad(err)
+        d.setdefault("status", "aperto")
+        iid = store.save_incident(d, by=who(request))
+        audit(request, "incidente_creato", f"n. {iid}: {d['title']}")
+        i = incident_out(store.get_incident(iid))
+        rx.broadcast({"type": "incident", "incident": i})
+        return web.json_response(i)
+
+    @need("security")
+    async def incident_update(request):
+        iid = int(request.match_info["id"])
+        old = store.get_incident(iid)
+        if not old:
+            return bad("Incidente non trovato", 404)
+        d, err = validate_incident(await body(request), False)
+        if err:
+            return bad(err)
+        store.save_incident(d, iid)
+        changes = ", ".join(f"{k}={d[k]}" for k in d if k in ("status", "severity", "significant", "early_warning_at",
+                                                                "notification_at", "final_report_at"))
+        audit(request, "incidente_aggiornato", f"n. {iid}: {changes or 'testo'}")
+        i = incident_out(store.get_incident(iid))
+        rx.broadcast({"type": "incident", "incident": i})
+        return web.json_response(i)
+
+    @need("audit")
+    async def audit_verify(request):
+        res = await asyncio.get_running_loop().run_in_executor(None, store.verify_audit)
+        audit(request, "registro_verificato", "integro" if res["ok"] else f"{len(res['errors'])} errori")
+        if not res["ok"]:
+            rx.security_event("registro-attivita", "Registro attività alterato", "integrita", "critica",
+                              "; ".join(f"riga {e['id']}: {e['why']}" for e in res["errors"][:10]))
+        return web.json_response(res)
+
+    @need("audit")
+    async def audit_csv(request):
+        """Esportazione del registro con le impronte, per conservarlo fuori dal server o darlo a un revisore."""
+        rows = store.list_audit(limit=200000, user=request.query.get("user") or None,
+                                since=day_start(request.query.get("from")), until=day_start(request.query.get("to"), 1))
+        buf = io.StringIO()
+        w = csv.writer(buf, delimiter=";")
+        w.writerow(["N.", "Quando (UTC)", "Utente", "Indirizzo", "Azione", "Dettaglio", "Impronta precedente", "Impronta"])
+        for r in reversed(rows):
+            w.writerow([r["id"], r["at"], r["user"], r["ip"], r["action"], r["detail"], r.get("prev_hash") or "",
+                        r.get("hash") or ""])
+        audit(request, "registro_esportato", f"{len(rows)} righe")
+        return web.Response(body=("\ufeff" + buf.getvalue()).encode("utf-8"), content_type="text/csv", charset="utf-8",
+                            headers={"Content-Disposition":
+                                     f'attachment; filename="registro-attivita-{datetime.now():%Y%m%d-%H%M}.csv"'})
+
+    @need("users")
+    async def access_review(request):
+        rows = store.access_review()
+        inactive = int(rx.settings.get("inactive_days") or 0)
+        now = datetime.now(timezone.utc)
+        for r in rows:
+            last = parse_iso(r["last_login"] or r["created_at"])
+            r["days_since_login"] = (now - last).days if last else None
+            r["mfa_missing"] = not r["totp_enabled"] and (r["require_2fa"] or (
+                rx.settings.get("mfa_privileged", True) and r["privileged"]))
+        if request.query.get("format") == "csv":
+            buf = io.StringIO()
+            w = csv.writer(buf, delimiter=";")
+            w.writerow(["Utente", "Nome", "Gruppo", "Attivo", "Amministrazione", "Doppia verifica", "Impianti visibili",
+                        "Ultimo accesso", "Giorni dall'ultimo accesso", "Password cambiata", "Sessioni aperte",
+                        "Permessi"])
+            for r in rows:
+                w.writerow([r["username"], r["full_name"], r["group"], "sì" if r["enabled"] else "no",
+                            "sì" if r["privileged"] else "no", "sì" if r["totp_enabled"] else "NO",
+                            ", ".join(r["accounts"]) or "tutti", r["last_login"] or "mai", r["days_since_login"],
+                            r["pw_changed_at"] or "", r["sessions"], ", ".join(r["perms"])])
+            audit(request, "revisione_accessi_esportata", f"{len(rows)} utenti")
+            return web.Response(body=("\ufeff" + buf.getvalue()).encode("utf-8"), content_type="text/csv",
+                                charset="utf-8", headers={"Content-Disposition":
+                                                          f'attachment; filename="revisione-accessi-{datetime.now():%Y%m%d}.csv"'})
+        return web.json_response({"users": rows, "inactive_days": inactive,
+                                  "reviewed_at": rx.settings.get("access_review_at") or None,
+                                  "monitors": store.list_monitors()})
+
+    @need("users")
+    async def access_review_done(request):
+        note = str((await body(request)).get("note", "")).strip()[:500]
+        store.set_settings({"access_review_at": now_iso()})
+        rx.reload_settings()
+        audit(request, "revisione_accessi_eseguita", note)
+        return web.json_response({"ok": True, "reviewed_at": rx.settings["access_review_at"]})
+
+    # misure che dipendono dall'organizzazione: il programma le ricorda, chi è responsabile le dichiara
+    ORG_MEASURES = [
+        ("risk", "Analisi dei rischi e politiche di sicurezza approvate dalla direzione", "art. 21 c.2 a; art. 20",
+         "6.1, A.5.1"),
+        ("bcp", "Piano di continuità e prova di ripristino da backup (almeno annuale)", "art. 21 c.2 c", "A.5.29, A.5.30"),
+        ("supply", "Sicurezza dei fornitori (hosting, connettività, manutenzione) e contratti", "art. 21 c.2 d",
+         "A.5.19–A.5.22"),
+        ("vuln", "Aggiornamenti e gestione delle vulnerabilità di server e programma", "art. 21 c.2 e", "A.8.8, A.8.9"),
+        ("audit", "Verifica periodica dell'efficacia delle misure (audit interno, riesame)", "art. 21 c.2 f",
+         "9.2, 9.3, A.5.35"),
+        ("training", "Formazione del personale e della direzione sulla sicurezza informatica", "art. 21 c.2 g; art. 20",
+         "A.6.3"),
+        ("hr", "Gestione del personale: ingresso, cambio mansione, uscita (revoca accessi)", "art. 21 c.2 i",
+         "A.6.1, A.6.5, A.5.18"),
+        ("assets", "Inventario di server, ricevitori, monitor, account e dati trattati", "art. 21 c.2 i", "A.5.9"),
+        ("physical", "Sicurezza fisica della sala operativa e dei server", "art. 21 c.2 i", "A.7.1–A.7.4"),
+        ("registration", "Registrazione sulla piattaforma ACN e punto di contatto (se soggetti NIS2)",
+         "art. 3, art. 27 (D.Lgs. 138/2024 art. 7)", "A.5.5"),
+    ]
+
+    async def compliance_data() -> dict:
+        s = rx.settings
+        items = []
+
+        def add(key, title, status, detail, nis2, iso, fix=""):
+            items.append({"key": key, "title": title, "status": status, "detail": detail, "nis2": nis2, "iso": iso,
+                          "fix": fix, "kind": "tecnica"})
+
+        review = store.access_review()
+        active = [u for u in review if u["enabled"]]
+        priv = [u for u in active if u["privileged"]]
+        no_mfa_priv = [u["username"] for u in priv if not u["totp_enabled"]]
+        mfa_users = sum(1 for u in active if u["totp_enabled"])
+        add("mfa_admin", "Doppia verifica per chi amministra",
+            "ok" if s.get("mfa_privileged", True) and not no_mfa_priv else ("warn" if s.get("mfa_privileged", True) else "bad"),
+            ("obbligatoria; " if s.get("mfa_privileged", True) else "NON obbligatoria; ")
+            + (f"senza doppia verifica: {', '.join(no_mfa_priv)}" if no_mfa_priv else "tutti gli amministratori la usano"),
+            "art. 21 c.2 j", "A.8.2, A.8.5", "Gestione → Sicurezza: doppia verifica obbligatoria")
+        add("mfa_all", "Doppia verifica per tutti gli utenti",
+            "ok" if active and mfa_users == len(active) else "warn",
+            f"{mfa_users} utenti attivi su {len(active)} la usano", "art. 21 c.2 j", "A.8.5",
+            "Gruppi: «doppia verifica obbligatoria» anche per gli operatori")
+        minlen = int(s.get("password_min_length") or 12)
+        add("password", "Politica delle password", "ok" if minlen >= 12 else "warn",
+            f"almeno {minlen} caratteri, password comuni rifiutate, cifratura PBKDF2-SHA256", "art. 21 c.2 g, j",
+            "A.5.17", "Lunghezza minima di almeno 12")
+        idle = int(s.get("session_idle_minutes") or 0)
+        add("session", "Chiusura delle sessioni inattive", "ok" if 0 < idle <= 480 else "warn",
+            f"dopo {idle} minuti" if idle else "disattivata", "art. 21 c.2 i", "A.8.5")
+        days = int(s.get("inactive_days") or 0)
+        stale = [u["username"] for u in active if (parse_iso(u["last_login"] or u["created_at"]) or datetime.now(timezone.utc))
+                 < datetime.now(timezone.utc) - timedelta(days=days or 90)]
+        add("inactive", "Utenti inattivi disattivati", "ok" if days and not stale else "warn",
+            (f"dopo {days} giorni senza accesso" if days else "disattivazione automatica spenta")
+            + (f"; inattivi: {', '.join(stale)}" if stale else ""), "art. 21 c.2 i", "A.5.18")
+        rev = parse_iso(s.get("access_review_at") or "")
+        add("review", "Revisione periodica degli accessi",
+            "ok" if rev and rev > datetime.now(timezone.utc) - timedelta(days=180) else "warn",
+            f"ultima il {rev.astimezone(rx.tz):%d/%m/%Y}" if rev else "mai eseguita", "art. 21 c.2 i", "A.5.15, A.5.18",
+            "Sicurezza → Revisione accessi: controlla e conferma ogni 6 mesi")
+        https = str(s.get("page_url") or "").startswith("https://") or cfg.secure_cookie
+        add("https", "Pagina solo in HTTPS", "ok" if https else "bad",
+            "indirizzo della pagina in HTTPS" if https else "indirizzo della pagina non impostato o senza HTTPS",
+            "art. 21 c.2 h", "A.8.24, A.8.20", "Impostazioni: indirizzo della pagina https://…")
+        custs = list(rx.customers.values())
+        enc = sum(1 for c in custs if c["key"])
+        add("sia_aes", "Cifratura AES delle centrali (SIA DC-09)", "ok" if custs and enc == len(custs) else "warn",
+            f"{enc} impianti su {len(custs)} con chiave AES", "art. 21 c.2 h", "A.8.24")
+        add("unknown", "Solo centrali registrate", "ok" if not s.get("accept_unknown", True) else "warn",
+            "le centrali sconosciute vengono rifiutate" if not s.get("accept_unknown", True)
+            else "accetta anche centrali non registrate", "art. 21 c.2 e", "A.8.20, A.8.22")
+        add("ban", "Blocco automatico degli indirizzi ostili", "ok" if s.get("ban_enabled", True) else "warn",
+            "attivo" if s.get("ban_enabled", True) else "spento", "art. 21 c.2 e", "A.8.20")
+        v = await asyncio.get_running_loop().run_in_executor(None, store.verify_audit)
+        add("audit_chain", "Registro attività integro (catena di impronte)", "ok" if v["ok"] else "bad",
+            f"{v['rows']} righe verificate" + ("" if v["ok"] else f", {len(v['errors'])} alterazioni"),
+            "art. 21 c.2 b, f", "A.8.15, A.5.28")
+        keep = int(s.get("audit_keep_days") or 730)
+        add("audit_keep", "Conservazione del registro attività", "ok" if keep >= 365 else "warn",
+            f"{keep} giorni", "art. 21 c.2 b", "A.8.15")
+        files = backup_files()
+        last = datetime.fromtimestamp(files[0].stat().st_mtime, timezone.utc) if files else None
+        add("backup", "Backup giornaliero", "ok" if last and last > datetime.now(timezone.utc) - timedelta(hours=26) else "bad",
+            f"ultimo {last.astimezone(rx.tz):%d/%m %H:%M}, {len(files)} copie" if last else "nessun backup",
+            "art. 21 c.2 c", "A.8.13")
+        infos = await asyncio.get_running_loop().run_in_executor(None, lambda: [catalog(f) for f in files[:60]])
+        badb = [f.name for f, i in zip(files, infos) if not i.get("ok")]
+        add("backup_check", "Backup controllati e non alterati", "ok" if files and not badb else ("bad" if badb else "warn"),
+            f"non validi: {', '.join(badb[:5])}" if badb else f"{len(infos)} controllati (integrità e impronta SHA-256)",
+            "art. 21 c.2 c", "A.8.13", "Backup → Ricontrolla tutti")
+        reps = [r for r in store.list_receivers() if r["enabled"]]
+        rxs = [r for r in reps if r["kind"] == "receiver"]
+        replica = [r for r in reps if r["kind"] == "replica"] or (rx.replica and [1])
+        add("replica", "Nodo di riserva (copia della centrale su un altro server)", "ok" if replica else "warn",
+            "configurato" if replica else "nessuna riserva: se il server si ferma non si ricevono allarmi",
+            "art. 21 c.2 c", "A.8.14, A.5.30", "Ricevitori → aggiungi nodo di riserva")
+        add("rx_redundancy", "Ricevitori ridondati", "ok" if len(rxs) >= 2 else "warn",
+            f"{len(rxs)} ricevitori attivi", "art. 21 c.2 c", "A.8.14", "Ricevitori → aggiungi ricevitore di backup")
+        down = [r["name"] for r in reps if r["id"] in rx.rx_offline]
+        add("rx_online", "Ricevitori e riserva in linea", "ok" if not down else "bad",
+            f"non in linea: {', '.join(down)}" if down else "tutti in linea", "art. 21 c.2 b, c", "A.8.16")
+        incs = [incident_out(i) for i in store.list_incidents(open_only=True)]
+        over = [i for i in incs if i["overdue"]]
+        todo = [i for i in incs if i["status"] == "da_valutare"]
+        add("incidents", "Incidenti di sicurezza gestiti nei tempi", "bad" if over else ("warn" if todo else "ok"),
+            (f"{len(over)} con scadenze NIS2 superate; " if over else "") + f"{len(todo)} da valutare, {len(incs)} aperti",
+            "art. 21 c.2 b; art. 23", "A.5.24–A.5.27")
+        contact = str(s.get("security_contact") or "").strip()
+        add("contact", "Referente per la sicurezza e contatto CSIRT", "ok" if contact else "warn",
+            contact or "non indicato", "art. 23", "A.5.5, A.5.2", "Gestione → Sicurezza: referente")
+        att = s.get("compliance_attest") or {}
+        for key, title, nis2, iso in ORG_MEASURES:
+            a = att.get(key) or {}
+            at = parse_iso(a.get("at") or "")
+            fresh = bool(at and at > datetime.now(timezone.utc) - timedelta(days=365))
+            items.append({"key": key, "title": title, "kind": "organizzativa", "nis2": nis2, "iso": iso,
+                          "status": "ok" if fresh else "todo",
+                          "detail": (f"dichiarata da {a.get('by')} il {at.astimezone(rx.tz):%d/%m/%Y}"
+                                     + (f": {a.get('note')}" if a.get("note") else "")) if at else "da fare o da dichiarare",
+                          "fix": "" if fresh else "Rinnova ogni anno"})
+        counts = {k: sum(1 for i in items if i["status"] == k) for k in ("ok", "warn", "bad", "todo")}
+        return {"generated": now_iso(), "items": items, "counts": counts, "version": __version__,
+                "center": rx.settings.get("center_name", ""), "node": rx.node_info(),
+                "note": "Veglio fornisce le misure tecniche e le registrazioni; la conformità a NIS2 e la "
+                        "certificazione ISO/IEC 27001 riguardano l'intera organizzazione (sistema di gestione, "
+                        "analisi dei rischi, responsabilità della direzione)."}
+
+    @need("security")
+    async def compliance(request):
+        return web.json_response(await compliance_data())
+
+    @need("security")
+    async def compliance_attest(request):
+        d = await body(request)
+        key = str(d.get("key", ""))
+        if key not in {m[0] for m in ORG_MEASURES}:
+            return bad("Misura non trovata")
+        att = dict(rx.settings.get("compliance_attest") or {})
+        if d.get("clear"):
+            att.pop(key, None)
+        else:
+            att[key] = {"at": now_iso(), "by": who(request), "note": str(d.get("note", "")).strip()[:300]}
+        store.set_settings({"compliance_attest": att})
+        rx.reload_settings()
+        audit(request, "misura_dichiarata" if not d.get("clear") else "misura_ritirata", f"{key} {d.get('note', '')}")
         return web.json_response({"ok": True})
 
     # ---- websocket
@@ -1573,8 +2918,9 @@ def make_app(rx: Receiver, cfg: Config) -> web.Application:
         if u["role"] == "monitor":
             rx.watchers.add(ws)
         else:
-            rx.clients[ws] = {"username": u["username"], "full_name": u.get("full_name") or ""}
-            await ws.send_json({"type": "accounts", "accounts": rx.account_status()})
+            rx.clients[ws] = {"username": u["username"], "full_name": u.get("full_name") or "", "scope": scope(request),
+                              "perms": set(u.get("perms") or [])}
+            await ws.send_json({"type": "accounts", "accounts": scoped_status(request)})
             rx.push_presence()
         try:
             async for msg in ws:
@@ -1586,7 +2932,7 @@ def make_app(rx: Receiver, cfg: Config) -> web.Application:
                 rx.push_presence()
         return ws
 
-    app = web.Application(middlewares=[security], client_max_size=1024 * 1024)
+    app = web.Application(middlewares=[security], client_max_size=4 * 1024 * 1024)
     app.add_routes([
         web.get("/", index),
         web.get("/sinottico", synoptic_page),
@@ -1594,9 +2940,16 @@ def make_app(rx: Receiver, cfg: Config) -> web.Application:
         web.get("/login", login_page),
         web.get("/healthz", healthz),
         web.post("/api/login", login),
+        web.post("/api/login/2fa", login_2fa),
+        web.post("/api/login/2fa/setup", login_2fa_setup),
         web.post("/api/logout", logout),
         web.get("/api/me", me),
         web.post("/api/me/password", change_my_password),
+        web.post("/api/me/logout_others", logout_others),
+        web.post("/api/me/2fa/setup", my_2fa_setup),
+        web.post("/api/me/2fa/enable", my_2fa_enable),
+        web.post("/api/me/2fa/disable", my_2fa_disable),
+        web.post("/api/me/2fa/recovery", my_2fa_recovery),
         web.get("/api/meta", meta),
         web.get("/api/brand", brand_info),
         web.get("/api/events", events),
@@ -1639,18 +2992,51 @@ def make_app(rx: Receiver, cfg: Config) -> web.Application:
         web.post("/api/users", user_create),
         web.put("/api/users/{id:\\d+}", user_update),
         web.delete("/api/users/{id:\\d+}", user_delete),
+        web.post("/api/users/{id:\\d+}/2fa/reset", user_2fa_reset),
+        web.post("/api/groups", group_create),
+        web.put("/api/groups/{id:\\d+}", group_update),
+        web.delete("/api/groups/{id:\\d+}", group_delete),
+        web.get("/api/monitors", monitors_list),
+        web.post("/api/monitors", monitor_create),
+        web.put("/api/monitors/{id:\\d+}", monitor_update),
+        web.delete("/api/monitors/{id:\\d+}", monitor_delete),
         web.get("/api/audit", audit_list),
         web.get("/api/settings", settings_get),
         web.put("/api/settings", settings_put),
         web.post("/api/settings/test", settings_test),
         web.get("/api/backups", backups_list),
         web.post("/api/backups", backup_create),
+        web.post("/api/backups/reindex", backups_reindex),
+        web.post("/api/backups/upload", backup_upload),
         web.get("/api/backups/{name}", backup_download),
+        web.delete("/api/backups/{name}", backup_delete),
+        web.post("/api/backups/{name}/restore", backup_restore),
+        web.post("/api/maintenance", maintenance),
+        web.get("/api/receivers", receivers_list),
+        web.post("/api/receivers", receiver_create),
+        web.put("/api/receivers/{id:\\d+}", receiver_update),
+        web.post("/api/receivers/{id:\\d+}/token", receiver_token),
+        web.delete("/api/receivers/{id:\\d+}", receiver_delete),
+        web.post("/api/receivers/{id:\\d+}/unban", receiver_unban),
         web.get("/api/receiver", receiver_info),
-        web.post("/api/receiver/unban", receiver_unban),
+        web.post("/api/receiver/unban", receiver_unban_local),
+        web.post("/api/rx/sync", rx_sync),
+        web.post("/api/rx/events", rx_events),
+        web.get("/api/replica/status", replica_status),
+        web.get("/api/replica/snapshot", replica_snapshot),
+        web.get("/api/security/incidents", incidents_list),
+        web.post("/api/security/incidents", incident_create),
+        web.put("/api/security/incidents/{id:\\d+}", incident_update),
+        web.post("/api/security/audit/verify", audit_verify),
+        web.get("/api/security/audit.csv", audit_csv),
+        web.get("/api/security/access", access_review),
+        web.post("/api/security/access/reviewed", access_review_done),
+        web.get("/api/security/compliance", compliance),
+        web.post("/api/security/compliance/attest", compliance_attest),
         web.get("/ws", ws_handler),
         web.static("/static", STATIC),
     ])
+    app["write_local_token"] = write_local_token
     return app
 
 
@@ -1671,10 +3057,39 @@ def import_config_accounts(cfg: Config, store: Store):
         log.info("importato dal config il cliente %s", acc)
 
 
+def ensure_local_receiver(rx: Centrale, cfg: Config):
+    """Il primo ricevitore («Principale») si crea da solo con le porte del config.toml; la sua chiave va nel
+    file letto dal container veglio-rx installato insieme alla centrale."""
+    store = rx.store
+    rows = [r for r in store.list_receivers() if r["kind"] == "receiver"]
+    local = next((r for r in rows if r["local"]), None)
+    if rows and not local:
+        return
+    token_file = Path(cfg.rx_token_file)
+    if local and (cfg.rx_mode == "integrato" or token_file.exists()):
+        return
+    tok, th = auth.new_token()
+    if local:
+        store.save_receiver({}, local["id"], token_hash=th)
+        log.info("chiave del ricevitore locale rigenerata in %s", token_file)
+    else:
+        store.save_receiver({"name": "Principale", "kind": "receiver", "role": "primary", "host": cfg.rx_host,
+                             "tcp_ports": [cfg.rx_port] if cfg.rx_tcp else [],
+                             "udp_ports": [cfg.rx_port] if cfg.rx_udp else [], "local": True, "enabled": True},
+                            token_hash=th)
+        log.info("creato il ricevitore «Principale» (porta %d)", cfg.rx_port)
+    token_file.parent.mkdir(parents=True, exist_ok=True)
+    token_file.write_text(tok)
+    try:
+        os.chmod(token_file, 0o600)
+    except OSError:
+        pass
+
+
 async def main_async(cfg: Config):
     store = Store(cfg.db)
     import_config_accounts(cfg, store)
-    rx = Receiver(cfg, store)
+    rx = Centrale(cfg, store)
     loop = asyncio.get_running_loop()
     stop = asyncio.Event()
     for sig in (signal.SIGTERM, signal.SIGINT):
@@ -1683,13 +3098,21 @@ async def main_async(cfg: Config):
         except NotImplementedError:   # Windows
             pass
 
-    servers = []
-    if cfg.rx_tcp:
-        servers.append(await asyncio.start_server(TcpHandler(rx), cfg.rx_host, cfg.rx_port))
-        log.info("ricevitore SIA DC-09 TCP in ascolto su %s:%d", cfg.rx_host, cfg.rx_port)
-    if cfg.rx_udp:
-        await loop.create_datagram_endpoint(lambda: UdpHandler(rx), local_addr=(cfg.rx_host, cfg.rx_port))
-        log.info("ricevitore SIA DC-09 UDP in ascolto su %s:%d", cfg.rx_host, cfg.rx_port)
+    if cfg.replica_url:
+        if not cfg.replica_token:
+            log.error("[replica] senza token: crea la riserva nel principale (Gestione → Ricevitori) e copia la chiave")
+        rx.replica = Replica(rx, cfg.replica_url, cfg.replica_token, cfg.replica_interval, cfg.replica_takeover,
+                             cfg.replica_verify_tls)
+        log.info("NODO DI RISERVA del principale %s (copia ogni %d s, subentra dopo %d s di silenzio)",
+                 cfg.replica_url, rx.replica.interval, rx.replica.takeover_after)
+    else:
+        ensure_local_receiver(rx, cfg)
+    rx._configure_local()
+    if cfg.rx_mode == "integrato":
+        await rx.apply_local_ports()
+        log.info("ricevitore SIA integrato nella centrale")
+    else:
+        log.info("ricevitori SIA separati: aspetto i messaggi su /api/rx (container veglio-rx)")
 
     if cfg.smtp_enabled:
         await rx.smtp.start()
@@ -1697,17 +3120,19 @@ async def main_async(cfg: Config):
     runner = web.AppRunner(make_app(rx, cfg), access_log=None)
     await runner.setup()
     await web.TCPSite(runner, cfg.web_host, cfg.web_port).start()
-    log.info("interfaccia web su http://%s:%d", cfg.web_host, cfg.web_port)
+    log.info("Veglio %s: interfaccia web su http://%s:%d", __version__, cfg.web_host, cfg.web_port)
     log.info("clienti registrati: %d", len(rx.customers))
     if store.count_users() == 0:
-        log.warning("NESSUN UTENTE: crealo con  python -m siaip.admin add admin --role admin")
+        log.warning("NESSUN UTENTE: crealo con  python -m siaip.admin add admin --group admin")
 
-    sup = asyncio.create_task(rx.supervision_loop())
+    tasks = [asyncio.create_task(rx.supervision_loop())]
+    if rx.replica:
+        tasks.append(asyncio.create_task(rx.replica.loop()))
     await stop.wait()
     log.info("arresto in corso")
-    sup.cancel()
-    for s in servers:
-        s.close()
+    for t in tasks:
+        t.cancel()
+    await rx.listeners.close()
     await rx.smtp.stop()
     await runner.cleanup()
     store.close()

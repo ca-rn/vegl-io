@@ -2,6 +2,12 @@
 # Clienti, zone e utenti si gestiscono dalla pagina web (scheda Clienti e Utenti).
 
 [receiver]
+# "separato" (predefinito): il ricevitore SIA è un programma a parte (container veglio-rx) che consegna
+#   gli eventi alla centrale e li tiene in coda se la centrale è ferma; se ne possono aggiungere altri di backup.
+# "integrato": la centrale ascolta da sola le porte SIA (installazioni piccole, un solo processo).
+mode = "separato"
+# Porte, indirizzo e regole del ricevitore si cambiano dalla pagina (Gestione → Ricevitori):
+# i valori qui sotto servono solo a creare il ricevitore «Principale» la prima volta.
 host = "0.0.0.0"          # ascolta su tutte le interfacce
 port = 10001              # porta da impostare nella centrale (TCP e/o UDP)
 tcp = true
@@ -13,8 +19,8 @@ max_connections_per_ip = 10   # connessioni TCP contemporanee per indirizzo
 [web]
 host = "0.0.0.0"
 port = 8080
-trusted = []              # IP che vedono la pagina senza login (es. il Raspberry col monitor): ["192.168.1.50"]
-# monitor_key = ""        # chiave lunga (almeno 24 caratteri): /sinottico?k=CHIAVE apre il sinottico in sola lettura
+trusted = []              # IP che vedono il sinottico senza login: meglio abbinare i monitor da Gestione → Monitor
+# monitor_key = ""        # vecchio metodo (/sinottico?k=CHIAVE): ogni schermo che la usa diventa un monitor revocabile
 session_days = 7          # dopo quanti giorni bisogna rifare il login
 secure_cookie = false     # con HTTPS (Caddy) il cookie diventa sicuro da solo
 trusted_proxies = ["127.0.0.1", "::1"]   # proxy HTTPS da cui accettare l'IP vero del browser
@@ -34,3 +40,12 @@ tls_ports = [465]         # SSL/TLS diretto (solo se c'è il certificato di Cadd
 # hostname = ""           # vuoto = il dominio della pagina web
 max_mb = 25               # dimensione massima di un'email
 allow_plain_auth = true   # accesso anche senza cifratura (molte telecamere vecchie non hanno TLS)
+
+[replica]
+# Nodo di riserva: copia della centrale su un altro server che subentra se questa si ferma.
+# Sul server di RISERVA: crea il nodo in Gestione → Ricevitori → «+ Nodo di riserva» della centrale principale,
+# poi incolla qui l'indirizzo e la chiave mostrati e riavvia. Sulla centrale principale lascia la sezione commentata.
+# primary = "https://centrale.example.com"
+# token = "CHIAVE-DEL-NODO"
+# interval = 300          # ogni quanti secondi copia l'archivio
+# takeover_after = 90     # dopo quanti secondi senza risposta diventa attivo

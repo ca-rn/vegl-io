@@ -102,6 +102,7 @@ class SMTPTest(AioHTTPTestCase):
                            .replace("\\", "/"))
         self.cfg = Config(str(cfgfile))
         self.store = Store(self.cfg.db)
+        self.store.set_settings({"mfa_privileged": False})
         self.store.create_user("capo", auth.hash_password("password-capo"), "admin", "Capo")
         self.store.create_user("oper", auth.hash_password("password-oper"), "operator")
         self.store.save_customer({"account": "4321", "name": "Villa Rossi",

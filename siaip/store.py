@@ -1,12 +1,15 @@
 """Archivio su SQLite: eventi e loro gestione, clienti, zone, rubrica, utenti, audit, impostazioni."""
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 import sqlite3
 import threading
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+
+from . import auth
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS events (
@@ -188,6 +191,98 @@ CREATE TABLE IF NOT EXISTS push_subs (
     ua          TEXT,
     created_at  TEXT
 );
+CREATE TABLE IF NOT EXISTS groups (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    key         TEXT UNIQUE,                     -- gruppi predefiniti: admin, supervisor, operator, ...
+    name        TEXT NOT NULL UNIQUE COLLATE NOCASE,
+    description TEXT DEFAULT '',
+    perms       TEXT NOT NULL DEFAULT '[]',      -- elenco JSON dei permessi
+    accounts    TEXT NOT NULL DEFAULT '[]',      -- impianti visibili (vuoto = tutti)
+    require_2fa INTEGER NOT NULL DEFAULT 0,
+    created_at  TEXT
+);
+CREATE TABLE IF NOT EXISTS receivers (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    name        TEXT NOT NULL UNIQUE COLLATE NOCASE,
+    kind        TEXT NOT NULL DEFAULT 'receiver',   -- receiver = ricevitore SIA IP, replica = nodo di riserva
+    role        TEXT NOT NULL DEFAULT 'backup',     -- primary | backup
+    token_hash  TEXT NOT NULL UNIQUE,
+    enabled     INTEGER NOT NULL DEFAULT 1,
+    local       INTEGER NOT NULL DEFAULT 0,         -- quello installato insieme alla centrale (token nel file)
+    host        TEXT DEFAULT '0.0.0.0',
+    tcp_ports   TEXT DEFAULT '[10001]',
+    udp_ports   TEXT DEFAULT '[10001]',
+    notes       TEXT DEFAULT '',
+    created_at  TEXT,
+    updated_at  TEXT,
+    last_seen   TEXT,
+    last_ip     TEXT,
+    status      TEXT DEFAULT '{}'
+);
+CREATE TABLE IF NOT EXISTS ingested (
+    uid         TEXT PRIMARY KEY,                   -- identificativo unico del messaggio nel ricevitore
+    at          TEXT NOT NULL,
+    event_ids   TEXT DEFAULT ''
+);
+CREATE TABLE IF NOT EXISTS ingest_keys (
+    key         TEXT PRIMARY KEY,                   -- stesso messaggio arrivato da due ricevitori
+    at          TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS handover (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,  -- riserva: messaggi da restituire al principale
+    uid         TEXT NOT NULL UNIQUE,
+    item        TEXT NOT NULL,
+    event_ids   TEXT DEFAULT '',
+    created_at  TEXT
+);
+CREATE TABLE IF NOT EXISTS monitors (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    name        TEXT NOT NULL,
+    token_hash  TEXT UNIQUE,
+    pair_hash   TEXT UNIQUE,
+    pair_expires TEXT,
+    enabled     INTEGER NOT NULL DEFAULT 1,
+    created_by  TEXT,
+    created_at  TEXT,
+    last_seen   TEXT,
+    last_ip     TEXT,
+    user_agent  TEXT DEFAULT ''
+);
+-- registro degli incidenti di sicurezza (NIS2 art. 23, ISO/IEC 27001 A.5.24-A.5.28)
+CREATE TABLE IF NOT EXISTS security_incidents (
+    id              INTEGER PRIMARY KEY AUTOINCREMENT,
+    title           TEXT NOT NULL,
+    category        TEXT DEFAULT 'altro',
+    severity        TEXT DEFAULT 'media',
+    status          TEXT DEFAULT 'da_valutare',
+    significant     INTEGER NOT NULL DEFAULT 0,
+    detected_at     TEXT NOT NULL,
+    description     TEXT DEFAULT '',
+    impact          TEXT DEFAULT '',
+    actions         TEXT DEFAULT '',
+    root_cause      TEXT DEFAULT '',
+    early_warning_at TEXT,
+    notification_at TEXT,
+    final_report_at TEXT,
+    authority_ref   TEXT DEFAULT '',
+    source          TEXT DEFAULT 'manuale',
+    created_by      TEXT,
+    created_at      TEXT,
+    updated_at      TEXT,
+    closed_at       TEXT
+);
+"""
+
+# indici creati dopo le migrazioni (usano colonne aggiunte nel tempo)
+INDEXES = """
+DROP INDEX IF EXISTS ix_events_account;
+CREATE INDEX IF NOT EXISTS ix_events_account_id ON events(account, id);
+CREATE INDEX IF NOT EXISTS ix_events_pending ON events(priority, id) WHERE acked_at IS NULL;
+CREATE INDEX IF NOT EXISTS ix_events_acc_code ON events(account, code, received_at);
+CREATE INDEX IF NOT EXISTS ix_audit_at ON audit(at);
+CREATE INDEX IF NOT EXISTS ix_ingested_at ON ingested(at);
+CREATE INDEX IF NOT EXISTS ix_sessions_user ON sessions(user_id);
+CREATE INDEX IF NOT EXISTS ix_incidents_status ON security_incidents(status, detected_at);
 """
 
 # colonne aggiunte dopo la prima versione: (tabella, colonna, definizione)
@@ -213,7 +308,19 @@ MIGRATIONS = [
     ("customers", "closed_days", "TEXT DEFAULT ''"),
     ("customers", "cameras", "TEXT DEFAULT ''"),
     ("events", "media", "INTEGER NOT NULL DEFAULT 0"),
+    ("events", "rx", "TEXT"),                         # ricevitore da cui è arrivato
+    ("web_users", "group_id", "INTEGER"),
+    ("web_users", "totp_secret", "TEXT"),
+    ("web_users", "totp_enabled", "INTEGER NOT NULL DEFAULT 0"),
+    ("web_users", "totp_last", "INTEGER NOT NULL DEFAULT 0"),
+    ("web_users", "recovery", "TEXT DEFAULT '[]'"),
+    ("sessions", "user_agent", "TEXT DEFAULT ''"),
+    ("sessions", "last_seen", "TEXT"),                # scadenza per inattività
+    ("web_users", "pw_changed_at", "TEXT"),
+    ("audit", "prev_hash", "TEXT"),                   # registro a catena: modifiche e cancellazioni si vedono
+    ("audit", "hash", "TEXT"),
 ]
+USER_PUBLIC = "u.id,u.username,u.full_name,u.role,u.enabled,u.created_at,u.last_login,u.group_id,u.totp_enabled"
 
 CUSTOMER_FIELDS = ("account", "name", "address", "city", "phone", "email", "contacts",
                    "notes", "aes_key", "supervision_timeout", "procedure", "keyword",
@@ -247,16 +354,28 @@ def norm_num(n) -> str:
 class Store:
     def __init__(self, path: str):
         self.path = path
-        self.db = sqlite3.connect(path, check_same_thread=False)
+        self.lock = threading.RLock()
+        self.db = sqlite3.connect(path, check_same_thread=False, timeout=10)
         self.db.row_factory = sqlite3.Row
         self.db.execute("PRAGMA journal_mode=WAL")
+        self.db.execute("PRAGMA synchronous=NORMAL")      # con WAL è sicuro e molto più veloce
+        self.db.execute("PRAGMA temp_store=MEMORY")
         self.db.execute("PRAGMA foreign_keys=ON")
+        self._prepare()
+
+    def _prepare(self):
         self.db.executescript(SCHEMA)
         self._migrate()
+        self.db.executescript(INDEXES)
         self.db.commit()
-        self.lock = threading.RLock()
 
     def _migrate(self):
+        # gruppi predefiniti e utenti dei vecchi ruoli
+        for key, name, desc, perms in auth.BUILTIN_GROUPS:
+            if not self.db.execute("SELECT 1 FROM groups WHERE key=?", (key,)).fetchone():
+                taken = self.db.execute("SELECT 1 FROM groups WHERE name=?", (name,)).fetchone()
+                self.db.execute("INSERT INTO groups(key,name,description,perms,created_at) VALUES(?,?,?,?,?)",
+                                (key, name + (" (predefinito)" if taken else ""), desc, json.dumps(perms), now_iso()))
         for table, col, decl in MIGRATIONS:
             cols = {r[1] for r in self.db.execute(f"PRAGMA table_info({table})")}
             if col not in cols:
@@ -264,6 +383,10 @@ class Store:
                 if (table, col) == ("events", "priority"):
                     for cat, p in PRIORITY.items():
                         self.db.execute("UPDATE events SET priority=? WHERE category=?", (p, cat))
+        # utenti senza gruppo (versione con i ruoli): amministratore -> Amministratori, operatore -> Operatori
+        self.db.execute("UPDATE web_users SET group_id=(SELECT id FROM groups WHERE key="
+                        "CASE web_users.role WHEN 'admin' THEN 'admin' ELSE 'operator' END) "
+                        "WHERE group_id IS NULL OR group_id NOT IN (SELECT id FROM groups)")
         # rubrica: le vecchie righe di testo "contacts" diventano contatti
         for c in self.db.execute("SELECT id, contacts FROM customers WHERE contacts != ''").fetchall():
             if self.db.execute("SELECT 1 FROM customer_contacts WHERE customer_id=?", (c[0],)).fetchone():
@@ -301,8 +424,18 @@ class Store:
         r = self.db.execute("SELECT * FROM events WHERE id=?", (eid,)).fetchone()
         return dict(r) if r else None
 
+    @staticmethod
+    def _scope(accounts, col: str = "account") -> tuple[str, list]:
+        """Filtro sugli impianti visibili a un gruppo (None = tutti)."""
+        if accounts is None:
+            return "", []
+        accounts = list(accounts)
+        if not accounts:
+            return " AND 0", []
+        return f" AND {col} IN ({','.join('?' * len(accounts))})", accounts
+
     def list_events(self, limit: int = 200, before_id: int | None = None,
-                    unacked_only: bool = False, account: str | None = None) -> list[dict]:
+                    unacked_only: bool = False, account: str | None = None, accounts=None) -> list[dict]:
         q, a = "SELECT * FROM events WHERE 1=1", []
         if before_id:
             q += " AND id < ?"; a.append(before_id)
@@ -310,14 +443,18 @@ class Store:
             q += f" AND {PENDING_SQL}"
         if account:
             q += " AND account = ?"; a.append(account)
+        s, sa = self._scope(accounts)
+        q += s; a += sa
         q += " ORDER BY priority, id DESC" if unacked_only else " ORDER BY id DESC"
         q += " LIMIT ?"; a.append(limit)
         return self._rows(q, a)
 
     def search_events(self, date_from: str | None, date_to: str | None, account: str | None,
                       category: str | None, outcome: str | None, text: str | None,
-                      limit: int = 5000) -> list[dict]:
+                      limit: int = 5000, accounts=None) -> list[dict]:
         q, a = "SELECT * FROM events WHERE 1=1", []
+        s, sa = self._scope(accounts)
+        q += s; a += sa
         if date_from:
             q += " AND received_at >= ?"; a.append(date_from)
         if date_to:
@@ -345,13 +482,15 @@ class Store:
                 self._note(eid, by, "take", "Preso in carico")
         return self.get_event(eid)
 
-    def close_event(self, eid: int | None, by: str, outcome: str, note: str = "") -> list[int]:
-        """Chiude un evento (o tutti gli aperti se eid è None) con un esito."""
-        ts = now_iso()
+    def close_event(self, eid: int | None, by: str, outcome: str, note: str = "", accounts=None,
+                    at: str | None = None) -> list[int]:
+        """Chiude un evento (o tutti gli aperti se eid è None, solo degli impianti visibili) con un esito."""
+        ts = at or now_iso()
         label = OUTCOMES.get(outcome, outcome)
         with self.lock, self.db:
             if eid is None:
-                ids = [r[0] for r in self.db.execute("SELECT id FROM events WHERE acked_at IS NULL")]
+                s, sa = self._scope(accounts)
+                ids = [r[0] for r in self.db.execute(f"SELECT id FROM events WHERE acked_at IS NULL{s}", sa)]
             else:
                 ids = [r[0] for r in self.db.execute("SELECT id FROM events WHERE id=? AND acked_at IS NULL", (eid,))]
             for i in ids:
@@ -378,15 +517,30 @@ class Store:
     def notes(self, eid: int) -> list[dict]:
         return self._rows("SELECT * FROM event_notes WHERE event_id=? ORDER BY id", (eid,))
 
-    def purge(self, keep_days: int) -> int:
+    def purge(self, keep_days: int, audit_days: int = 730) -> int:
+        """Conservazione: eventi dopo `keep_days`, registro attività dopo `audit_days` (minimo un anno)."""
+        audit_days = max(365, int(audit_days or 730))
         with self.lock, self.db:
             cur = self.db.execute(
                 "DELETE FROM events WHERE received_at < strftime('%Y-%m-%dT%H:%M:%S', 'now', ?) "
                 f"AND (acked_at IS NOT NULL OR category NOT IN {ATTENTION_SQL} OR in_test=1)",
                 (f"-{int(keep_days)} days",))
-            self.db.execute("DELETE FROM audit WHERE at < strftime('%Y-%m-%dT%H:%M:%S', 'now', ?)",
-                            (f"-{int(keep_days)} days",))
-            return cur.rowcount
+            n = cur.rowcount
+            old = self.db.execute("SELECT COUNT(*), MAX(id) FROM audit WHERE at < strftime('%Y-%m-%dT%H:%M:%S', "
+                                  "'now', ?)", (f"-{audit_days} days",)).fetchone()
+            if old[0]:
+                self.db.execute("DELETE FROM audit WHERE id <= ?", (old[1],))
+                # la catena riparte dalla prima riga rimasta: lo si scrive nel registro stesso
+                self.audit("sistema", "-", "registro_ridotto",
+                           f"{old[0]} righe più vecchie di {audit_days} giorni eliminate (fino alla n. {old[1]})")
+            # registro dei messaggi già ricevuti (anti-doppioni): bastano pochi giorni
+            self.db.execute("DELETE FROM ingested WHERE at < strftime('%Y-%m-%dT%H:%M:%S', 'now', '-7 days')")
+            self.db.execute("DELETE FROM ingest_keys WHERE at < strftime('%Y-%m-%dT%H:%M:%S', 'now', '-2 days')")
+            self.db.execute("DELETE FROM sessions WHERE expires_at < ?", (now_iso(),))
+            self.db.execute("DELETE FROM monitors WHERE token_hash IS NULL AND pair_expires < ?", (now_iso(),))
+        with self.lock:
+            self.db.execute("PRAGMA optimize")
+        return n
 
     # ------------------------------------------------------------------ immagini degli eventi (email)
     def add_media(self, event_id: int, items: list[dict]) -> int:
@@ -440,12 +594,14 @@ class Store:
                             (now_iso(), remote, customer_id))
 
     # ------------------------------------------------------------------ contatti centrali
-    def touch_account(self, account: str, remote: str) -> None:
+    def touch_account(self, account: str, remote: str, at: str | None = None) -> None:
+        """Ultimo contatto della centrale; un messaggio consegnato in ritardo non fa tornare indietro l'orario."""
         with self.lock, self.db:
             self.db.execute(
                 "INSERT INTO accounts(account,last_seen,last_remote) VALUES(?,?,?) "
-                "ON CONFLICT(account) DO UPDATE SET last_seen=excluded.last_seen, last_remote=excluded.last_remote",
-                (account, now_iso(), remote))
+                "ON CONFLICT(account) DO UPDATE SET last_seen=excluded.last_seen, last_remote=excluded.last_remote "
+                "WHERE accounts.last_seen IS NULL OR excluded.last_seen > accounts.last_seen",
+                (account, at or now_iso(), remote))
 
     def accounts_seen(self) -> dict[str, dict]:
         return {r["account"]: r for r in self._rows("SELECT * FROM accounts")}
@@ -479,7 +635,16 @@ class Store:
         return self.get_customer(r[0]) if r else None
 
     def all_customers_full(self) -> list[dict]:
-        return [self.get_customer(c["id"]) for c in self.list_customers()]
+        """Tutti i clienti con zone, partizioni e utenti: 4 query in tutto invece di 5 per cliente."""
+        out = {c["id"]: dict(c, zones=[], users=[], partitions=[]) for c in self.list_customers()}
+        for table, key, cols in (("zones", "zones", "number,name,type,area,notes"),
+                                 ("panel_users", "users", "number,name"),
+                                 ("partitions", "partitions", "number,name,notes")):
+            for r in self._rows(f"SELECT customer_id,{cols} FROM {table} ORDER BY CAST(number AS INTEGER), number"):
+                c = out.get(r.pop("customer_id"))
+                if c is not None:
+                    c[key].append(r)
+        return list(out.values())
 
     def save_customer(self, data: dict, cid: int | None = None) -> int:
         """Crea (cid=None) o aggiorna un cliente, sostituendo zone, utenti e rubrica se presenti."""
@@ -611,16 +776,19 @@ class Store:
         return self.db.execute("SELECT 1 FROM events WHERE account=? AND code=? AND received_at >= ? LIMIT 1",
                                (account, code, since_iso)).fetchone() is not None
 
-    def hourly_counts(self, since_iso: str) -> list[dict]:
+    def hourly_counts(self, since_iso: str, accounts=None) -> list[dict]:
         """Eventi raggruppati per ora UTC (per i conteggi giornalieri in ora locale)."""
+        s, sa = self._scope(accounts)
         return self._rows(
             f"SELECT substr(received_at,1,13) h, COUNT(*) n, SUM(category IN {ATTENTION_SQL}) a, "
             f"SUM(category IN {ATTENTION_SQL} AND acked_at IS NOT NULL) c, SUM(outcome='false') f "
-            "FROM events WHERE received_at >= ? AND in_test=0 GROUP BY h", (since_iso,))
+            f"FROM events WHERE received_at >= ? AND in_test=0{s} GROUP BY h", (since_iso, *sa))
 
-    def handled_since(self, since_iso: str) -> list[dict]:
+    def handled_since(self, since_iso: str, accounts=None) -> list[dict]:
+        s, sa = self._scope(accounts)
         return self._rows(f"SELECT received_at, taken_at, acked_at, acked_by, outcome FROM events "
-                          f"WHERE received_at >= ? AND in_test=0 AND category IN {ATTENTION_SQL}", (since_iso,))
+                          f"WHERE received_at >= ? AND in_test=0 AND category IN {ATTENTION_SQL}{s}",
+                          (since_iso, *sa))
 
     # ------------------------------------------------------------------ interventi pattuglia
     def add_dispatch(self, ev: dict, patrol: str, by: str) -> dict:
@@ -726,70 +894,460 @@ class Store:
         with self.lock, self.db:
             self.db.execute("DELETE FROM push_subs WHERE endpoint=?", (endpoint,))
 
+    # ------------------------------------------------------------------ gruppi
+    def _group_out(self, r) -> dict:
+        g = dict(r)
+        try:
+            g["perms"] = auth.clean_perms(json.loads(g.get("perms") or "[]"))
+        except (TypeError, ValueError):
+            g["perms"] = []
+        try:
+            g["accounts"] = [str(a) for a in json.loads(g.get("accounts") or "[]")]
+        except (TypeError, ValueError):
+            g["accounts"] = []
+        if g.get("key") == "admin":                 # gli amministratori hanno sempre tutto e vedono tutto
+            g["perms"], g["accounts"] = list(auth.PERM_KEYS), []
+        g["require_2fa"] = bool(g.get("require_2fa"))
+        return g
+
+    def list_groups(self) -> list[dict]:
+        rows = self._rows("SELECT g.*, (SELECT COUNT(*) FROM web_users u WHERE u.group_id=g.id) users "
+                          "FROM groups g ORDER BY CASE WHEN g.key='admin' THEN 0 ELSE 1 END, g.name COLLATE NOCASE")
+        return [self._group_out(r) for r in rows]
+
+    def get_group(self, gid: int | None = None, key: str | None = None) -> dict | None:
+        r = (self.db.execute("SELECT * FROM groups WHERE id=?", (gid,)) if gid is not None
+             else self.db.execute("SELECT * FROM groups WHERE key=?", (key,))).fetchone()
+        return self._group_out(r) if r else None
+
+    def save_group(self, data: dict, gid: int | None = None) -> int:
+        f = {"name": str(data["name"]).strip(), "description": str(data.get("description", "")).strip(),
+             "perms": json.dumps(auth.clean_perms(data.get("perms"))),
+             "accounts": json.dumps(sorted({str(a).strip().upper() for a in data.get("accounts") or [] if str(a).strip()})),
+             "require_2fa": 1 if data.get("require_2fa") else 0}
+        with self.lock, self.db:
+            if gid is None:
+                f["created_at"] = now_iso()
+                return self.db.execute(f"INSERT INTO groups ({','.join(f)}) VALUES ({','.join('?' * len(f))})",
+                                       tuple(f.values())).lastrowid
+            self.db.execute(f"UPDATE groups SET {','.join(k + '=?' for k in f)} WHERE id=?", (*f.values(), gid))
+            return gid
+
+    def delete_group(self, gid: int) -> None:
+        with self.lock, self.db:
+            self.db.execute("DELETE FROM groups WHERE id=? AND (key IS NULL OR key != 'admin')", (gid,))
+
     # ------------------------------------------------------------------ utenti web
+    def _with_group(self, u: dict | None) -> dict | None:
+        if not u:
+            return None
+        g = self.get_group(u.get("group_id")) if u.get("group_id") else None
+        g = g or self.get_group(key="operator") or {"id": None, "key": "", "name": "", "perms": [], "accounts": [],
+                                                    "require_2fa": False}
+        u["group"] = {k: g[k] for k in ("id", "key", "name", "require_2fa")}
+        u["perms"] = g["perms"]
+        u["accounts"] = g["accounts"]
+        u["role"] = "admin" if g["key"] == "admin" else (g["key"] or "custom")
+        u["totp_enabled"] = bool(u.get("totp_enabled"))
+        return u
+
     def count_users(self) -> int:
         return self.db.execute("SELECT COUNT(*) FROM web_users").fetchone()[0]
 
     def list_users(self) -> list[dict]:
-        return self._rows("SELECT id,username,full_name,role,enabled,created_at,last_login "
-                          "FROM web_users ORDER BY username COLLATE NOCASE")
+        groups = {g["id"]: g for g in self.list_groups()}
+        mfa_priv = bool(self.get_settings().get("mfa_privileged", True))
+        out = []
+        for u in self._rows(f"SELECT {USER_PUBLIC} FROM web_users u ORDER BY u.username COLLATE NOCASE"):
+            g = groups.get(u["group_id"]) or {}
+            u["group_name"] = g.get("name", "")
+            u["role"] = "admin" if g.get("key") == "admin" else (g.get("key") or "custom")
+            u["totp_enabled"] = bool(u["totp_enabled"])
+            u["needs_2fa"] = not u["totp_enabled"] and (bool(g.get("require_2fa")) or (
+                mfa_priv and auth.is_privileged(g.get("perms"))))
+            out.append(u)
+        return out
 
     def get_user(self, uid: int | None = None, username: str | None = None) -> dict | None:
         if uid is not None:
             r = self.db.execute("SELECT * FROM web_users WHERE id=?", (uid,)).fetchone()
         else:
             r = self.db.execute("SELECT * FROM web_users WHERE username=?", (username,)).fetchone()
-        return dict(r) if r else None
+        return self._with_group(dict(r)) if r else None
 
-    def create_user(self, username: str, pw_hash: str, role: str, full_name: str = "") -> int:
+    def _group_id(self, group) -> int | None:
+        if isinstance(group, int):
+            return group
+        key = {"admin": "admin", "operator": "operator"}.get(str(group), str(group))
+        g = self.get_group(key=key)
+        return g["id"] if g else None
+
+    def create_user(self, username: str, pw_hash: str, group="operator", full_name: str = "") -> int:
+        gid = self._group_id(group)
+        g = self.get_group(gid) if gid else None
+        role = "admin" if g and g["key"] == "admin" else "operator"
         with self.lock, self.db:
             return self.db.execute(
-                "INSERT INTO web_users(username,full_name,pw_hash,role,created_at) VALUES(?,?,?,?,?)",
-                (username.strip(), full_name.strip(), pw_hash, role, now_iso())).lastrowid
+                "INSERT INTO web_users(username,full_name,pw_hash,role,group_id,created_at) VALUES(?,?,?,?,?,?)",
+                (username.strip(), full_name.strip(), pw_hash, role, gid, now_iso())).lastrowid
 
     def update_user(self, uid: int, **f) -> None:
-        f = {k: v for k, v in f.items() if k in ("full_name", "pw_hash", "role", "enabled", "last_login")}
+        if "group" in f:
+            f["group_id"] = self._group_id(f.pop("group"))
+        if "recovery" in f and not isinstance(f["recovery"], str):
+            f["recovery"] = json.dumps(f["recovery"])
+        if "pw_hash" in f:
+            f["pw_changed_at"] = now_iso()
+        f = {k: v for k, v in f.items() if k in ("full_name", "pw_hash", "group_id", "enabled", "last_login",
+                                                  "totp_secret", "totp_enabled", "totp_last", "recovery",
+                                                  "pw_changed_at")}
         if not f:
             return
+        if "group_id" in f:
+            g = self.get_group(f["group_id"]) if f["group_id"] else None
+            f["role"] = "admin" if g and g["key"] == "admin" else "operator"
         with self.lock, self.db:
             self.db.execute(f"UPDATE web_users SET {','.join(k + '=?' for k in f)} WHERE id=?", (*f.values(), uid))
-            if "pw_hash" in f or f.get("enabled") == 0:
+            if "pw_hash" in f or f.get("enabled") == 0 or f.get("totp_enabled") == 0:
                 self.db.execute("DELETE FROM sessions WHERE user_id=?", (uid,))
+
+    def use_recovery_code(self, uid: int, code: str) -> bool:
+        """Un codice di recupero vale una volta sola."""
+        h = auth.recovery_hash(code)
+        with self.lock, self.db:
+            r = self.db.execute("SELECT recovery FROM web_users WHERE id=?", (uid,)).fetchone()
+            try:
+                codes = json.loads(r[0] or "[]") if r else []
+            except ValueError:
+                codes = []
+            if h not in codes:
+                return False
+            codes.remove(h)
+            self.db.execute("UPDATE web_users SET recovery=? WHERE id=?", (json.dumps(codes), uid))
+            return True
+
+    def recovery_left(self, uid: int) -> int:
+        r = self.db.execute("SELECT recovery FROM web_users WHERE id=?", (uid,)).fetchone()
+        try:
+            return len(json.loads(r[0] or "[]")) if r else 0
+        except ValueError:
+            return 0
 
     def delete_user(self, uid: int) -> None:
         with self.lock, self.db:
             self.db.execute("DELETE FROM web_users WHERE id=?", (uid,))
 
     def count_admins(self) -> int:
-        return self.db.execute("SELECT COUNT(*) FROM web_users WHERE role='admin' AND enabled=1").fetchone()[0]
+        return self.db.execute("SELECT COUNT(*) FROM web_users u JOIN groups g ON g.id=u.group_id "
+                               "WHERE g.key='admin' AND u.enabled=1").fetchone()[0]
+
+    def users_of_group(self, gid: int) -> int:
+        return self.db.execute("SELECT COUNT(*) FROM web_users WHERE group_id=?", (gid,)).fetchone()[0]
 
     # ------------------------------------------------------------------ sessioni
-    def add_session(self, token_hash: str, user_id: int, days: int, remote: str) -> None:
+    def add_session(self, token_hash: str, user_id: int, days: int, remote: str, ua: str = "") -> None:
         exp = (datetime.now(timezone.utc) + timedelta(days=days)).isoformat(timespec="seconds")
         with self.lock, self.db:
             self.db.execute("DELETE FROM sessions WHERE expires_at < ?", (now_iso(),))
-            self.db.execute("INSERT INTO sessions VALUES(?,?,?,?,?)", (token_hash, user_id, now_iso(), exp, remote))
+            self.db.execute("INSERT INTO sessions(token_hash,user_id,created_at,expires_at,remote,user_agent,last_seen) "
+                            "VALUES(?,?,?,?,?,?,?)", (token_hash, user_id, now_iso(), exp, remote, ua[:200], now_iso()))
 
-    def session_user(self, token_hash: str) -> dict | None:
+    def session_user(self, token_hash: str, idle_minutes: int = 0) -> dict | None:
+        """Utente della sessione; con `idle_minutes` la sessione scade dopo quel tempo senza attività."""
         r = self.db.execute(
-            "SELECT u.* FROM sessions s JOIN web_users u ON u.id=s.user_id "
+            "SELECT u.*, s.last_seen AS s_last_seen FROM sessions s JOIN web_users u ON u.id=s.user_id "
             "WHERE s.token_hash=? AND s.expires_at > ? AND u.enabled=1", (token_hash, now_iso())).fetchone()
-        return dict(r) if r else None
+        if not r:
+            return None
+        u = dict(r)
+        seen = u.pop("s_last_seen", None)
+        now = datetime.now(timezone.utc)
+        if idle_minutes and seen and seen < (now - timedelta(minutes=idle_minutes)).isoformat():
+            self.delete_session(token_hash)
+            return None
+        if not seen or seen < (now - timedelta(seconds=60)).isoformat():   # al più una scrittura al minuto
+            with self.lock, self.db:
+                self.db.execute("UPDATE sessions SET last_seen=? WHERE token_hash=?", (now_iso(), token_hash))
+        return self._with_group(u)
 
     def delete_session(self, token_hash: str) -> None:
         with self.lock, self.db:
             self.db.execute("DELETE FROM sessions WHERE token_hash=?", (token_hash,))
 
-    # ------------------------------------------------------------------ audit
-    def audit(self, user: str, ip: str, action: str, detail: str = "") -> None:
-        with self.lock, self.db:
-            self.db.execute("INSERT INTO audit(at,user,ip,action,detail) VALUES(?,?,?,?,?)",
-                            (now_iso(), user, ip, action, detail[:1000]))
+    def user_sessions(self, uid: int) -> list[dict]:
+        return self._rows("SELECT created_at, expires_at, remote, user_agent FROM sessions WHERE user_id=? "
+                          "AND expires_at > ? ORDER BY created_at DESC", (uid, now_iso()))
 
-    def list_audit(self, limit: int = 500, user: str | None = None) -> list[dict]:
-        if user:
-            return self._rows("SELECT * FROM audit WHERE user=? ORDER BY id DESC LIMIT ?", (user, limit))
-        return self._rows("SELECT * FROM audit ORDER BY id DESC LIMIT ?", (limit,))
+    def end_sessions(self, uid: int, keep: str | None = None) -> None:
+        with self.lock, self.db:
+            self.db.execute("DELETE FROM sessions WHERE user_id=? AND token_hash != ?", (uid, keep or ""))
+
+    # ------------------------------------------------------------------ monitor senza login (sinottico)
+    def add_monitor(self, name: str, pair_hash: str, minutes: int, by: str) -> dict:
+        exp = (datetime.now(timezone.utc) + timedelta(minutes=minutes)).isoformat(timespec="seconds")
+        with self.lock, self.db:
+            mid = self.db.execute("INSERT INTO monitors(name,pair_hash,pair_expires,created_by,created_at) "
+                                  "VALUES(?,?,?,?,?)", (name, pair_hash, exp, by, now_iso())).lastrowid
+        return self.get_monitor(mid)
+
+    def get_monitor(self, mid: int) -> dict | None:
+        r = self.db.execute("SELECT id,name,enabled,created_by,created_at,last_seen,last_ip,user_agent,pair_expires,"
+                            "token_hash IS NOT NULL paired FROM monitors WHERE id=?", (mid,)).fetchone()
+        return dict(r) if r else None
+
+    def list_monitors(self) -> list[dict]:
+        return self._rows("SELECT id,name,enabled,created_by,created_at,last_seen,last_ip,user_agent,pair_expires,"
+                          "token_hash IS NOT NULL paired FROM monitors WHERE token_hash IS NOT NULL OR pair_expires > ? "
+                          "ORDER BY id", (now_iso(),))
+
+    def pair_monitor(self, pair_hash: str, token_hash: str, ip: str, ua: str) -> dict | None:
+        """Il codice di abbinamento vale una volta sola e per pochi minuti."""
+        with self.lock, self.db:
+            r = self.db.execute("SELECT id FROM monitors WHERE pair_hash=? AND token_hash IS NULL AND pair_expires > ? "
+                                "AND enabled=1", (pair_hash, now_iso())).fetchone()
+            if not r:
+                return None
+            self.db.execute("UPDATE monitors SET token_hash=?, pair_hash=NULL, last_seen=?, last_ip=?, user_agent=? "
+                            "WHERE id=?", (token_hash, now_iso(), ip, ua[:200], r[0]))
+        return self.get_monitor(r[0])
+
+    def monitor_by_token(self, token_hash: str, ip: str = "") -> dict | None:
+        r = self.db.execute("SELECT id, name, last_seen FROM monitors WHERE token_hash=? AND enabled=1",
+                            (token_hash,)).fetchone()
+        if not r:
+            return None
+        d = dict(r)
+        # l'ultimo collegamento si aggiorna al più ogni 5 minuti (niente scritture a ogni richiesta)
+        if not d["last_seen"] or d["last_seen"] < (datetime.now(timezone.utc) - timedelta(minutes=5)).isoformat():
+            with self.lock, self.db:
+                self.db.execute("UPDATE monitors SET last_seen=?, last_ip=? WHERE id=?", (now_iso(), ip, d["id"]))
+        return d
+
+    def update_monitor(self, mid: int, **f) -> None:
+        f = {k: v for k, v in f.items() if k in ("name", "enabled")}
+        if f:
+            with self.lock, self.db:
+                self.db.execute(f"UPDATE monitors SET {','.join(k + '=?' for k in f)} WHERE id=?", (*f.values(), mid))
+
+    def delete_monitor(self, mid: int) -> None:
+        with self.lock, self.db:
+            self.db.execute("DELETE FROM monitors WHERE id=?", (mid,))
+
+    # ------------------------------------------------------------------ ricevitori SIA IP e nodo di riserva
+    @staticmethod
+    def _rx_out(r) -> dict:
+        d = dict(r)
+        d.pop("token_hash", None)
+        for k, default in (("tcp_ports", []), ("udp_ports", []), ("status", {})):
+            try:
+                d[k] = json.loads(d.get(k) or json.dumps(default))
+            except (TypeError, ValueError):
+                d[k] = default
+        d["enabled"], d["local"] = bool(d["enabled"]), bool(d["local"])
+        return d
+
+    def list_receivers(self) -> list[dict]:
+        return [self._rx_out(r) for r in self.db.execute(
+            "SELECT * FROM receivers ORDER BY kind, CASE role WHEN 'primary' THEN 0 ELSE 1 END, id")]
+
+    def get_receiver(self, rid: int) -> dict | None:
+        r = self.db.execute("SELECT * FROM receivers WHERE id=?", (rid,)).fetchone()
+        return self._rx_out(r) if r else None
+
+    def receiver_by_token(self, token_hash: str) -> dict | None:
+        r = self.db.execute("SELECT * FROM receivers WHERE token_hash=? AND enabled=1", (token_hash,)).fetchone()
+        return self._rx_out(r) if r else None
+
+    def save_receiver(self, data: dict, rid: int | None = None, token_hash: str | None = None) -> int:
+        f = {}
+        for k in ("name", "kind", "role", "host", "notes"):
+            if k in data:
+                f[k] = str(data[k]).strip()
+        for k in ("tcp_ports", "udp_ports"):
+            if k in data:
+                f[k] = json.dumps([int(p) for p in data[k]])
+        for k in ("enabled", "local"):
+            if k in data:
+                f[k] = 1 if data[k] else 0
+        if token_hash:
+            f["token_hash"] = token_hash
+        f["updated_at"] = now_iso()
+        with self.lock, self.db:
+            if rid is None:
+                f["created_at"] = f["updated_at"]
+                return self.db.execute(f"INSERT INTO receivers ({','.join(f)}) VALUES ({','.join('?' * len(f))})",
+                                       tuple(f.values())).lastrowid
+            self.db.execute(f"UPDATE receivers SET {','.join(k + '=?' for k in f)} WHERE id=?", (*f.values(), rid))
+            return rid
+
+    def receiver_seen(self, rid: int, ip: str, status: dict | None = None) -> None:
+        with self.lock, self.db:
+            if status is None:
+                self.db.execute("UPDATE receivers SET last_seen=?, last_ip=? WHERE id=?", (now_iso(), ip, rid))
+            else:
+                self.db.execute("UPDATE receivers SET last_seen=?, last_ip=?, status=? WHERE id=?",
+                                (now_iso(), ip, json.dumps(status)[:200000], rid))
+
+    def delete_receiver(self, rid: int) -> None:
+        with self.lock, self.db:
+            self.db.execute("DELETE FROM receivers WHERE id=?", (rid,))
+
+    # ---- messaggi in arrivo dai ricevitori: niente doppioni
+    def ingested(self, uid: str) -> bool:
+        return self.db.execute("SELECT 1 FROM ingested WHERE uid=?", (uid,)).fetchone() is not None
+
+    def mark_ingested(self, uid: str, event_ids: list[int]) -> None:
+        with self.lock, self.db:
+            self.db.execute("INSERT OR IGNORE INTO ingested(uid,at,event_ids) VALUES(?,?,?)",
+                            (uid, now_iso(), ",".join(map(str, event_ids))))
+
+    def ingest_key_seen(self, key: str, at: str, window_s: int = 600) -> bool:
+        """True se lo stesso messaggio (stessa centrale, numero e contenuto) è già arrivato da un altro
+        ricevitore entro `window_s` secondi; altrimenti lo registra."""
+        with self.lock, self.db:
+            r = self.db.execute("SELECT at FROM ingest_keys WHERE key=?", (key,)).fetchone()
+            if r:
+                try:
+                    a, b = datetime.fromisoformat(r[0]), datetime.fromisoformat(at)
+                    if abs((a - b).total_seconds()) <= window_s:
+                        return True
+                except ValueError:
+                    pass
+            self.db.execute("INSERT OR REPLACE INTO ingest_keys(key,at) VALUES(?,?)", (key, at))
+        return False
+
+    # ---- riserva: messaggi ricevuti mentre il principale era irraggiungibile
+    def add_handover(self, uid: str, item: dict, event_ids: list[int]) -> None:
+        with self.lock, self.db:
+            self.db.execute("INSERT OR IGNORE INTO handover(uid,item,event_ids,created_at) VALUES(?,?,?,?)",
+                            (uid, json.dumps(item), ",".join(map(str, event_ids)), now_iso()))
+
+    def list_handover(self, limit: int = 200) -> list[dict]:
+        out = []
+        for r in self._rows("SELECT * FROM handover ORDER BY id LIMIT ?", (limit,)):
+            r["item"] = json.loads(r["item"])
+            r["event_ids"] = [int(x) for x in str(r["event_ids"] or "").split(",") if x]
+            out.append(r)
+        return out
+
+    def count_handover(self) -> int:
+        return self.db.execute("SELECT COUNT(*) FROM handover").fetchone()[0]
+
+    def delete_handover(self, ids: list[int]) -> None:
+        with self.lock, self.db:
+            self.db.executemany("DELETE FROM handover WHERE id=?", [(i,) for i in ids])
+
+    # ------------------------------------------------------------------ audit
+    @staticmethod
+    def _audit_hash(prev: str, at: str, user, ip, action, detail) -> str:
+        return hashlib.sha256("\x1f".join(str(x or "") for x in (prev, at, user, ip, action, detail)).encode()).hexdigest()
+
+    def audit(self, user: str, ip: str, action: str, detail: str = "") -> None:
+        """Registro delle attività a catena di hash: ogni riga contiene l'impronta della precedente,
+        quindi una riga modificata o tolta si scopre con verify_audit() (ISO 27001 A.8.15)."""
+        at, detail = now_iso(), (detail or "")[:1000]
+        with self.lock, self.db:
+            r = self.db.execute("SELECT hash FROM audit WHERE hash IS NOT NULL ORDER BY id DESC LIMIT 1").fetchone()
+            prev = r[0] if r else ""
+            self.db.execute("INSERT INTO audit(at,user,ip,action,detail,prev_hash,hash) VALUES(?,?,?,?,?,?,?)",
+                            (at, user, ip, action, detail, prev, self._audit_hash(prev, at, user, ip, action, detail)))
+
+    def verify_audit(self) -> dict:
+        """Controlla tutta la catena del registro attività."""
+        n, prev, first, bad = 0, None, None, []
+        for r in self.db.execute("SELECT id,at,user,ip,action,detail,prev_hash,hash FROM audit "
+                                 "WHERE hash IS NOT NULL ORDER BY id"):
+            n += 1
+            first = first or r[0]
+            if prev is not None and r[6] != prev:
+                bad.append({"id": r[0], "why": "manca la riga precedente o è stata cambiata"})
+            if self._audit_hash(r[6], r[1], r[2], r[3], r[4], r[5]) != r[7]:
+                bad.append({"id": r[0], "why": "contenuto modificato"})
+            prev = r[7]
+            if len(bad) >= 50:
+                break
+        legacy = self.db.execute("SELECT COUNT(*) FROM audit WHERE hash IS NULL").fetchone()[0]
+        return {"ok": not bad, "rows": n, "first_id": first, "last_hash": prev or "", "errors": bad,
+                "unsigned_rows": legacy, "checked_at": now_iso()}
+
+    def list_audit(self, limit: int = 500, user: str | None = None, since: str | None = None,
+                   until: str | None = None, action: str | None = None) -> list[dict]:
+        where, args = [], []
+        for cond, val in (("user=?", user), ("at>=?", since), ("at<?", until), ("action=?", action)):
+            if val:
+                where.append(cond)
+                args.append(val)
+        q = "SELECT * FROM audit" + (" WHERE " + " AND ".join(where) if where else "") + " ORDER BY id DESC LIMIT ?"
+        return self._rows(q, (*args, limit))
+
+    # ------------------------------------------------------------------ incidenti di sicurezza (NIS2)
+    INCIDENT_FIELDS = ("title", "category", "severity", "status", "significant", "detected_at", "description",
+                       "impact", "actions", "root_cause", "early_warning_at", "notification_at", "final_report_at",
+                       "authority_ref", "source", "closed_at")
+
+    def list_incidents(self, open_only: bool = False) -> list[dict]:
+        q = "SELECT * FROM security_incidents"
+        if open_only:
+            q += " WHERE status != 'chiuso'"
+        return self._rows(q + " ORDER BY CASE WHEN status='chiuso' THEN 1 ELSE 0 END, detected_at DESC")
+
+    def get_incident(self, iid: int) -> dict | None:
+        r = self.db.execute("SELECT * FROM security_incidents WHERE id=?", (iid,)).fetchone()
+        return dict(r) if r else None
+
+    def save_incident(self, data: dict, iid: int | None = None, by: str = "") -> int:
+        f = {k: data[k] for k in self.INCIDENT_FIELDS if k in data}
+        if "significant" in f:
+            f["significant"] = 1 if f["significant"] else 0
+        f["updated_at"] = now_iso()
+        with self.lock, self.db:
+            if iid is None:
+                f.setdefault("detected_at", now_iso())
+                f.update(created_by=by, created_at=f["updated_at"])
+                return self.db.execute(f"INSERT INTO security_incidents ({','.join(f)}) VALUES "
+                                       f"({','.join('?' * len(f))})", tuple(f.values())).lastrowid
+            self.db.execute(f"UPDATE security_incidents SET {','.join(k + '=?' for k in f)} WHERE id=?",
+                            (*f.values(), iid))
+            return iid
+
+    def open_incident_like(self, source: str, hours: int = 24) -> dict | None:
+        """Segnalazione automatica già aperta per la stessa causa (niente doppioni)."""
+        since = (datetime.now(timezone.utc) - timedelta(hours=hours)).isoformat(timespec="seconds")
+        r = self.db.execute("SELECT * FROM security_incidents WHERE source=? AND status!='chiuso' AND detected_at>=? "
+                            "ORDER BY id DESC LIMIT 1", (source, since)).fetchone()
+        return dict(r) if r else None
+
+    # ------------------------------------------------------------------ revisione degli accessi
+    def access_review(self) -> list[dict]:
+        groups = {g["id"]: g for g in self.list_groups()}
+        out = []
+        for u in self._rows("SELECT id,username,full_name,enabled,created_at,last_login,group_id,totp_enabled,"
+                            "pw_changed_at FROM web_users ORDER BY username COLLATE NOCASE"):
+            g = groups.get(u["group_id"]) or {}
+            u["group"] = g.get("name", "")
+            u["perms"] = g.get("perms", [])
+            u["accounts"] = g.get("accounts", [])
+            u["privileged"] = auth.is_privileged(u["perms"])
+            u["require_2fa"] = bool(g.get("require_2fa"))
+            u["sessions"] = self.db.execute("SELECT COUNT(*) FROM sessions WHERE user_id=? AND expires_at>?",
+                                            (u["id"], now_iso())).fetchone()[0]
+            out.append(u)
+        return out
+
+    def disable_inactive(self, days: int) -> list[str]:
+        """Disattiva gli utenti che non entrano da `days` giorni (mai gli ultimi amministratori)."""
+        if days <= 0:
+            return []
+        limit = (datetime.now(timezone.utc) - timedelta(days=days)).isoformat(timespec="seconds")
+        rows = self._rows("SELECT u.id, u.username, g.key FROM web_users u LEFT JOIN groups g ON g.id=u.group_id "
+                          "WHERE u.enabled=1 AND COALESCE(u.last_login, u.created_at) < ?", (limit,))
+        out = []
+        for r in rows:
+            if r["key"] == "admin" and self.count_admins() <= 1:
+                continue
+            self.update_user(r["id"], enabled=0)
+            out.append(r["username"])
+        return out
 
     # ------------------------------------------------------------------ impostazioni
     def get_settings(self) -> dict:
@@ -806,17 +1364,135 @@ class Store:
             for k, v in values.items():
                 self.db.execute("INSERT OR REPLACE INTO settings(key,value) VALUES(?,?)", (k, json.dumps(v)))
 
-    # ------------------------------------------------------------------ backup
-    def backup(self, folder: str, keep: int = 14) -> str:
+    # ------------------------------------------------------------------ backup, ripristino, manutenzione
+    @staticmethod
+    def free_name(d: Path, prefix: str = "siaip") -> Path:
+        """Nome nuovo per un backup: mai sopra un file esistente (due backup nello stesso secondo)."""
+        base = f"{prefix}-{datetime.now().strftime('%Y%m%d-%H%M%S')}"
+        name, n = d / f"{base}.db", 1
+        while name.exists():
+            n += 1
+            name = d / f"{base}-{n}.db"
+        return name
+
+    def backup(self, folder: str, keep: int = 14, prefix: str = "siaip") -> str:
         """Copia coerente del database (API di backup SQLite) e rotazione delle copie vecchie."""
         d = Path(folder)
         d.mkdir(parents=True, exist_ok=True)
-        name = d / f"siaip-{datetime.now().strftime('%Y%m%d-%H%M%S')}.db"
+        name = self.free_name(d, prefix)
         dst = sqlite3.connect(str(name))
-        with self.lock:
-            self.db.backup(dst)
-        dst.close()
-        files = sorted(d.glob("siaip-*.db"))
-        for old in files[:-keep]:
-            old.unlink(missing_ok=True)
+        try:
+            with self.lock:
+                self.db.backup(dst)
+        finally:
+            dst.close()
+        if prefix == "siaip":
+            files = sorted(d.glob("siaip-*.db"), key=lambda f: (f.stat().st_mtime, f.name))
+            for old in files[:-keep]:
+                old.unlink(missing_ok=True)
+                Path(str(old) + ".json").unlink(missing_ok=True)
         return str(name)
+
+    def snapshot(self, path: str) -> str:
+        """Copia per il nodo di riserva: senza le sessioni di accesso (ognuno ha le sue)."""
+        dst = sqlite3.connect(path)
+        try:
+            with self.lock:
+                self.db.backup(dst)
+            dst.execute("DELETE FROM sessions")
+            dst.commit()
+            dst.execute("VACUUM")
+        finally:
+            dst.close()
+        return path
+
+    @staticmethod
+    def inspect(path: str) -> dict:
+        """Indice di un file di backup: integrità, numero di eventi, clienti, utenti e periodo coperto."""
+        info = {"ok": False, "error": "", "events": 0, "customers": 0, "users": 0, "first": None, "last": None,
+                "sha256": ""}
+        try:
+            h = hashlib.sha256()
+            with open(path, "rb") as f:
+                for chunk in iter(lambda: f.read(1 << 20), b""):
+                    h.update(chunk)
+            info["sha256"] = h.hexdigest()           # impronta per accorgersi se il file viene alterato
+        except OSError as e:
+            info["error"] = str(e)
+            return info
+        try:
+            con = sqlite3.connect(f"file:{Path(path).as_posix()}?mode=ro", uri=True)
+        except sqlite3.Error as e:
+            info["error"] = str(e)
+            return info
+        try:
+            res = con.execute("PRAGMA quick_check").fetchone()[0]
+            if res != "ok":
+                info["error"] = f"file danneggiato: {res}"
+                return info
+            tables = {r[0] for r in con.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+            if not {"events", "customers", "web_users"} <= tables:
+                info["error"] = "non è un database di Veglio"
+                return info
+            info["events"], info["first"], info["last"] = con.execute(
+                "SELECT COUNT(*), MIN(received_at), MAX(received_at) FROM events").fetchone()
+            info["customers"] = con.execute("SELECT COUNT(*) FROM customers").fetchone()[0]
+            info["users"] = con.execute("SELECT COUNT(*) FROM web_users").fetchone()[0]
+            info["ok"] = True
+        except sqlite3.Error as e:
+            info["error"] = str(e)
+        finally:
+            con.close()
+        return info
+
+    def replace_from(self, path: str, keep_sessions: bool = True, require_empty_handover: bool = False) -> None:
+        """Sostituisce il contenuto del database con quello di un altro file (ripristino di un backup o copia
+        dal nodo principale) senza fermare il programma. Le sessioni di accesso di questo server restano."""
+        info = self.inspect(path)
+        if not info["ok"]:
+            raise ValueError(info["error"] or "file non valido")
+        src = sqlite3.connect(path)
+        try:
+            with self.lock:
+                if require_empty_handover and self.count_handover():
+                    raise ValueError("ci sono messaggi della riserva ancora da restituire")
+                sessions = self._rows("SELECT * FROM sessions") if keep_sessions else []
+                self.db.commit()
+                src.backup(self.db)
+                self._prepare()
+                with self.db:
+                    self.db.execute("DELETE FROM sessions")
+                    users = {r[0] for r in self.db.execute("SELECT id FROM web_users")}
+                    for s in sessions:
+                        if s["user_id"] in users:
+                            cols = ",".join(s)
+                            self.db.execute(f"INSERT OR IGNORE INTO sessions ({cols}) VALUES ({','.join('?' * len(s))})",
+                                            tuple(s.values()))
+        finally:
+            src.close()
+
+    def maintenance(self, vacuum: bool = False) -> dict:
+        """Controllo di integrità, ricostruzione degli indici e statistiche per le ricerche veloci."""
+        t0 = datetime.now(timezone.utc)
+        size0 = Path(self.path).stat().st_size if Path(self.path).exists() else 0
+        with self.lock:
+            check = self.db.execute("PRAGMA integrity_check").fetchone()[0]
+            fk = len(self.db.execute("PRAGMA foreign_key_check").fetchall())
+            self.db.execute("REINDEX")
+            self.db.execute("ANALYZE")
+            self.db.commit()
+            if vacuum:
+                self.db.execute("VACUUM")
+            self.db.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+        size1 = Path(self.path).stat().st_size if Path(self.path).exists() else 0
+        counts = {t: self.db.execute(f"SELECT COUNT(*) FROM {t}").fetchone()[0]
+                  for t in ("events", "customers", "zones", "web_users", "audit", "event_media")}
+        return {"integrity": check, "foreign_key_errors": fk, "vacuum": vacuum, "size_before": size0,
+                "size_after": size1, "seconds": round((datetime.now(timezone.utc) - t0).total_seconds(), 2),
+                "counts": counts}
+
+    def stats(self) -> dict:
+        return {"size": Path(self.path).stat().st_size if Path(self.path).exists() else 0,
+                "events": self.db.execute("SELECT COUNT(*) FROM events").fetchone()[0],
+                "last_event_id": self.db.execute("SELECT COALESCE(MAX(id),0) FROM events").fetchone()[0],
+                "data_version": self.db.execute("PRAGMA data_version").fetchone()[0]}

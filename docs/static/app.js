@@ -5,7 +5,7 @@ let CAT_LABEL = {
   alarm: "Allarme", fire: "Incendio/Gas", panic: "Panico", tamper: "Manomissione", schedule: "Fuori orario",
   fault: "Guasto", restore: "Ripristino", arm: "Inserimento", disarm: "Disinserimento", test: "Test", info: "Info",
 };
-const ROLE_LABEL = { admin: "Amministratore", operator: "Operatore", monitor: "Monitor" };
+
 const STATE_LABEL = { online: "In linea", offline: "NON IN LINEA", never: "Mai collegata" };
 const ARM_LABEL = { armed: "Inserito", partial: "Inserito parziale", disarmed: "Disinserito" };
 const AUDIT_LABEL = {
@@ -18,6 +18,20 @@ const AUDIT_LABEL = {
   avviso_aggiunto: "Avviso aggiunto", avviso_tolto: "Avviso tolto", pattuglia_inviata: "Pattuglia inviata",
   pattuglia_arrivata: "Pattuglia arrivata", intervento_concluso: "Intervento concluso", diario: "Nota nel diario",
   diario_tolto: "Nota tolta dal diario", push_attivate: "Notifiche app attivate", push_disattivate: "Notifiche app disattivate",
+  accesso_bloccato: "Accesso bloccato (troppi tentativi)", login_2fa_fallito: "Codice doppia verifica errato",
+  "2fa_attivata": "Doppia verifica attivata", "2fa_disattivata": "Doppia verifica disattivata", "2fa_azzerata": "Doppia verifica azzerata",
+  "2fa_nuovi_codici": "Nuovi codici di recupero", codice_recupero_usato: "Usato un codice di recupero",
+  uscita_altri_dispositivi: "Uscita dagli altri dispositivi", sessione_scaduta: "Sessione chiusa per inattività",
+  gruppo_creato: "Gruppo creato", gruppo_modificato: "Gruppo modificato", gruppo_eliminato: "Gruppo eliminato",
+  monitor_creato: "Monitor da abbinare", monitor_abbinato: "Monitor abbinato", monitor_modificato: "Monitor modificato",
+  monitor_revocato: "Monitor revocato", ricevitore_creato: "Ricevitore aggiunto", ricevitore_modificato: "Ricevitore modificato",
+  ricevitore_eliminato: "Ricevitore eliminato", ricevitore_chiave: "Nuova chiave del ricevitore", ripristino: "Ripristino da backup",
+  backup_caricato: "Backup caricato", backup_eliminato: "Backup eliminato", reindicizzazione: "Backup ricontrollati",
+  manutenzione: "Manutenzione database", incidente_creato: "Incidente registrato", incidente_aggiornato: "Incidente aggiornato",
+  incidente_rilevato: "Incidente rilevato in automatico", registro_verificato: "Registro attività verificato",
+  registro_alterato: "REGISTRO ATTIVITÀ ALTERATO", registro_esportato: "Registro attività esportato", registro_ridotto: "Registro ripulito (conservazione)",
+  revisione_accessi_eseguita: "Revisione degli accessi", revisione_accessi_esportata: "Revisione accessi esportata",
+  misura_dichiarata: "Misura organizzativa dichiarata", utenti_inattivi_disattivati: "Utenti inattivi disattivati",
 };
 const QUICK_NOTES = ["Nessuna risposta", "Cliente avvisato", "Parola d'ordine corretta", "Falso allarme confermato dal cliente",
   "Inviata vigilanza", "Chiamato il 112"];
@@ -27,7 +41,7 @@ const VIEW_INFO = {
   all: ["Registro eventi", "Tutto quello che arriva dalle centrali"],
   customers: ["Impianti", "Clienti, zone, partizioni e stato in tempo reale"],
   report: ["Report", "Statistiche, esiti e tempi di intervento"],
-  admin: ["Gestione", "Utenti, notifiche, ricevitore e backup"],
+  admin: ["Gestione", "Utenti e gruppi, ricevitori, backup e sicurezza"],
 };
 const DAYS_DEFAULT = ["Lunedì", "Martedì", "Mercoledì", "Giovedì", "Venerdì", "Sabato", "Domenica"];
 const IC = {
@@ -73,8 +87,12 @@ const state = {
   feed: "journal",
   cal: { start: null, sel: null, days: [] },
 };
-const isAdmin = () => state.me && state.me.role === "admin";
-const isStaff = () => state.me && (state.me.role === "admin" || state.me.role === "operator");
+// i permessi arrivano dal gruppo dell'utente (Gestione → Utenti e gruppi)
+const can = (p) => !!state.me && (state.me.perms || []).includes(p);
+const canAny = (spec) => String(spec).split("|").some(can);
+function applyPerms() {
+  document.querySelectorAll("[data-perm]").forEach((el) => el.classList.toggle("hidden", !canAny(el.dataset.perm)));
+}
 
 /* ------------------------------------------------------------------ utilità */
 function esc(s) {
@@ -182,6 +200,7 @@ async function api(path, { method = "GET", body } = {}) {
   const r = await fetch(path, opts);
   if (r.status === 401 && !path.startsWith("/api/me/")) { location.href = "./"; throw new Error("Accesso richiesto"); }
   const d = await r.json().catch(() => ({}));
+  if (r.status === 403 && d.code === "2fa_required") showMfaRequired();
   if (!r.ok) throw new Error(d.error || `Errore ${r.status}`);
   return d;
 }
@@ -402,13 +421,13 @@ function renderNoticesStrip() {
 function renderFeed() {
   if (state.view !== "home") return;
   document.querySelectorAll(".feed-tabs button").forEach((b) => b.classList.toggle("on", b.dataset.feed === state.feed));
-  $("#journalForm").classList.toggle("hidden", state.feed !== "journal" || !isStaff());
+  $("#journalForm").classList.toggle("hidden", state.feed !== "journal" || !can("journal"));
   const ul = $("#feedList");
   if (state.feed === "journal") {
     ul.innerHTML = state.journal.length ? state.journal.map((j) => `
       <li class="fi">${avatarHtml(j.user)}<div class="t">${esc(j.text)}</div>
         <small>${esc(j.user)} · ${esc(fmtTime(j.at).d)} ${esc(hhmm(j.at))}</small>
-        ${j.user === state.me.username || isAdmin() ? `<button class="chip-btn act" data-del="${j.id}">Togli</button>` : ""}</li>`).join("")
+        ${j.user === state.me.username || can("audit") ? `<button class="chip-btn act" data-del="${j.id}">Togli</button>` : ""}</li>`).join("")
       : `<li class="empty-mini">Nessuna nota. Scrivi qui le consegne per chi fa il turno dopo.</li>`;
   } else if (state.feed === "events") {
     const ev = state.all.slice(0, 20);
@@ -428,7 +447,7 @@ function renderFeed() {
 }
 
 async function loadDashboard() {
-  if (!isStaff()) return;
+  if (!can("events.view")) return;
   try {
     const [d, week] = await Promise.all([api("/api/dashboard"), api("/api/stats/days")]);
     state.dash = d;
@@ -448,7 +467,7 @@ function scheduleDash() {
 }
 
 async function loadCalendar() {
-  if (!isStaff()) return;
+  if (!can("events.view")) return;
   if (!state.cal.start) state.cal.start = mondayOf(new Date());
   if (!state.cal.sel) state.cal.sel = isoDay(new Date());
   try { state.cal.days = await api(`/api/stats/days?start=${isoDay(state.cal.start)}&days=7`); } catch { state.cal.days = []; }
@@ -587,17 +606,18 @@ function renderIncident() {
 
   const me = state.me.username;
   const take = $("#incTake");
-  take.classList.toggle("hidden", !open || e.taken_by === me);
+  const handle = can("events.handle");
+  take.classList.toggle("hidden", !handle || !open || e.taken_by === me);
   take.textContent = e.taken_by ? `Subentro a ${e.taken_by}` : "Prendo in carico";
-  $("#incCloseBtn").classList.toggle("hidden", !open);
-  $("#incNoteForm").classList.toggle("hidden", !open && !ATTENTION.has(e.category));
-  $("#incQuick").classList.toggle("hidden", !open);
+  $("#incCloseBtn").classList.toggle("hidden", !handle || !open);
+  $("#incNoteForm").classList.toggle("hidden", !handle || (!open && !ATTENTION.has(e.category)));
+  $("#incQuick").classList.toggle("hidden", !handle || !open);
 
   // cliente
   const cc = $("#incCustomer");
   if (!c) {
     cc.innerHTML = `<h3>Impianto</h3><p>Account <b>${esc(e.account)}</b> non registrato tra i clienti.</p>
-      ${isAdmin() ? `<button class="btn small" id="incReg">Registra cliente</button>` : ""}`;
+      ${can("customers.edit") ? `<button class="btn small" id="incReg">Registra cliente</button>` : ""}`;
     const b = $("#incReg");
     if (b) b.addEventListener("click", () => { closeIncident(); openCustomer(null, e.account); });
   } else {
@@ -633,7 +653,7 @@ function renderIncident() {
         ${p.phone2 ? `<a class="call alt" href="${telHref(p.phone2)}" data-i="${i}" data-n="${esc(p.phone2)}">${IC.phone} ${esc(p.phone2)}</a>` : ""}
       </div></li>`).join("") : `<li class="empty">Nessun contatto in rubrica</li>`;
   ol.querySelectorAll("a.call").forEach((a) => a.addEventListener("click", () => {
-    if (open && isStaff()) addNote(`Chiamata a ${list[a.dataset.i].name} (${a.dataset.n})`);
+    if (open && can("events.handle")) addNote(`Chiamata a ${list[a.dataset.i].name} (${a.dataset.n})`);
   }));
 
   renderIncidentDispatches();
@@ -709,7 +729,7 @@ function renderIncidentDispatches() {
   const { event: e, dispatches = [] } = state.incident;
   const open = ATTENTION.has(e.category) && !e.acked_at;
   $("#incDispatchBox").classList.toggle("hidden", !open && !dispatches.length);
-  $("#incDispatchForm").classList.toggle("hidden", !open || !isStaff());
+  $("#incDispatchForm").classList.toggle("hidden", !open || !can("dispatch"));
   const step = (label, at, cls) => `<div class="step ${cls}"><b>${at ? esc(hhmm(at)) : "—"}</b>${label}</div>`;
   $("#incDispatches").innerHTML = dispatches.map((d) => {
     const st = d.ended_at ? "Intervento concluso" : d.arrived_at ? `Sul posto da ${minsSince(d.arrived_at)}` : `In viaggio da ${minsSince(d.sent_at)}`;
@@ -721,7 +741,7 @@ function renderIncidentDispatches() {
         ${step("Arrivata", d.arrived_at, d.arrived_at ? "done" : d.ended_at ? "" : "now")}
         ${step("Conclusa", d.ended_at, d.ended_at ? "done" : d.arrived_at ? "now" : "")}</div>
       ${d.report ? `<p>${esc(d.report)}</p>` : ""}
-      ${!d.ended_at && isStaff() ? `<div class="dsp-act">
+      ${!d.ended_at && can("dispatch") ? `<div class="dsp-act">
         ${!d.arrived_at ? `<button type="button" class="btn small ok" data-arr="${d.id}">Arrivata sul posto</button>` : ""}
         <button type="button" class="btn small dark" data-end="${d.id}">Intervento concluso…</button></div>` : ""}
     </li>`;
@@ -917,8 +937,8 @@ function renderCustomers() {
     li.className = `acc unreg ${a.state}`;
     li.innerHTML = `<div class="acc-top"><span class="acc-ic">${IC.warn}</span>
         <div><h3>Account ${esc(a.account)}</h3><p>${esc(a.remote || "")}</p></div>${a.unacked ? `<span class="badge">${a.unacked}</span>` : ""}</div>
-      <div class="acc-foot"><span class="st">${esc(statusLine(a))}</span><span>${isAdmin() ? "Tocca per registrarlo" : ""}</span></div>`;
-    if (isAdmin()) li.addEventListener("click", () => openCustomer(null, a.account));
+      <div class="acc-foot"><span class="st">${esc(statusLine(a))}</span><span>${can("customers.edit") ? "Tocca per registrarlo" : ""}</span></div>`;
+    if (can("customers.edit")) li.addEventListener("click", () => openCustomer(null, a.account));
     ur.appendChild(li);
   }
   const off = state.accounts.filter((a) => a.state === "offline").length;
@@ -1040,12 +1060,14 @@ async function openCustomer(id, account = "") {
   $("#partRows").replaceChildren(...(c.partitions || []).map(partRow));
   refreshPartList();
   $("#ctRows").replaceChildren(...(c.contact_list || []).map(ctRow));
-  if (!c.zones.length && isAdmin()) $("#zoneRows").appendChild(zoneRow({ number: "1" }));
-  if (!(c.contact_list || []).length && isAdmin()) $("#ctRows").appendChild(ctRow());
+  if (!c.zones.length && can("customers.edit")) $("#zoneRows").appendChild(zoneRow({ number: "1" }));
+  if (!(c.contact_list || []).length && can("customers.edit")) $("#ctRows").appendChild(ctRow());
   // gli operatori vedono la scheda in sola lettura (ma possono mettere avvisi)
-  f.querySelectorAll("input, textarea, select").forEach((el) => { if (!el.classList.contains("keep")) el.disabled = !isAdmin(); });
-  f.querySelectorAll(".admin-only").forEach((el) => el.classList.toggle("hidden", !isAdmin()));
-  $("#custDelete").classList.toggle("hidden", !id || !isAdmin());
+  f.querySelectorAll("input, textarea, select").forEach((el) => { if (!el.classList.contains("keep")) el.disabled = !can("customers.edit"); });
+  f.querySelectorAll(".admin-only").forEach((el) => el.classList.toggle("hidden", !can("customers.edit")));
+  f.querySelectorAll(".keep").forEach((el) => { el.disabled = !can("customers.notes"); });
+  $("#custSave").classList.toggle("hidden", !can("customers.edit"));
+  $("#custDelete").classList.toggle("hidden", !id || !can("customers.delete"));
   $("#custEventsBox").classList.toggle("hidden", !c.account);
   if (c.account) loadCustomerEvents(c.account);
   loadSmtpBox(c);
@@ -1079,7 +1101,7 @@ function renderSmtpBox(c, d, password) {
     <dt>Ultima email</dt><dd>${login && login.last_used ? `${esc(fmtFull(login.last_used))} da ${esc(login.last_remote || "")}` : "nessuna"}</dd>
   </dl>`;
   if (password) html += `<p class="notice-inline ok">${IC.check} Copia ora la password: per sicurezza non verrà più mostrata.</p>`;
-  if (isAdmin()) {
+  if (can("customers.secrets")) {
     html += `<div class="form-actions left">
       <button type="button" class="btn small ${login ? "ghost" : "primary"}" id="smtpNew">${login ? "Genera nuova password" : "Crea password"}</button>
       ${login ? `<button type="button" class="btn small danger" id="smtpOff">Disattiva</button>` : ""}</div>`;
@@ -1113,7 +1135,7 @@ function renderCustLive() {
     html += `<span class="chip">${partStatesHtml(s, c.partitions)}${s && s.arm_changed_at ? ` <span class="muted small">ultimo cambio ${ago(s.arm_changed_at)}${s.arm_detail ? " · " + esc(s.arm_detail) : ""}</span>` : ""}</span>`;
     if (c.today) html += `<span class="chip">Oggi: <b>${esc(c.today)}</b></span>`;
     if (s && s.in_test) html += `<span class="chip"><span class="pill test">IN TEST</span> fino alle ${esc(fmtFull(s.test_until))}</span>`;
-    if (isStaff()) {
+    if (can("customers.notes")) {
       html += s && s.in_test
         ? `<button type="button" class="btn small ok" data-test="0">Fine test</button>`
         : `<span class="muted small">Mettere in test:</span>` + [1, 4, 24].map((h) => `<button type="button" class="btn small" data-test="${h}">${h} h</button>`).join("");
@@ -1130,7 +1152,7 @@ function renderCustNotices() {
   const list = c.notices || [];
   $("#custNotices").innerHTML = list.length ? list.map((n) => `
     <li><div>${esc(n.text)}<small>${esc(untilLabel(n.until))} · ${esc(n.created_by)}</small></div>
-      ${isStaff() ? `<button type="button" class="rm" data-nid="${n.id}" title="Togli l'avviso">✕</button>` : ""}</li>`).join("")
+      ${can("customers.notes") ? `<button type="button" class="rm" data-nid="${n.id}" title="Togli l'avviso">✕</button>` : ""}</li>`).join("")
     : `<li class="none">Nessun avviso attivo</li>`;
 }
 async function addNotice() {
@@ -1167,7 +1189,7 @@ function closeCustomer() {
 
 async function saveCustomer(ev) {
   ev.preventDefault();
-  if (!isAdmin()) return;
+  if (!can("customers.edit")) return;
   const f = $("#custForm");
   const data = Object.fromEntries(CUST_FIELDS.map((k) => [k, f.elements[k].value.trim()]));
   data.supervision_timeout = parseInt(data.supervision_timeout || "0", 10) || 0;
@@ -1275,21 +1297,42 @@ function reportForDay(iso) {
 }
 
 /* ------------------------------------------------------------------ amministrazione */
+const dlg = (id, open) => $(id).classList.toggle("hidden", !open);
+const listOr = (rows, empty) => rows.length ? rows.join("") : `<li class="empty">${esc(empty)}</li>`;
+const portsTxt = (l) => (l || []).join(", ");
+const bytes = (n) => n > 1048576 ? `${(n / 1048576).toFixed(1)} MB` : `${Math.max(1, Math.round(n / 1024))} kB`;
+const localInput = (iso) => {        // ISO -> valore per <input type="datetime-local">
+  if (!iso) return "";
+  const d = new Date(iso);
+  return new Date(d.getTime() - d.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
+};
+const fromLocalInput = (v) => (v ? new Date(v).toISOString() : "");
+async function copyText(txt, what = "Copiato") {
+  try { await navigator.clipboard.writeText(txt); toast(what); } catch { toast("Seleziona il testo e copialo a mano"); }
+}
+
+/* ---- utenti e gruppi */
 async function loadUsers() {
-  if (!isAdmin()) return;
+  if (!can("users")) return;
   const d = await api("/api/users");
   state.users = d.users;
-  const ul = $("#userList");
-  ul.replaceChildren(...state.users.map((u) => {
-    const li = document.createElement("li");
-    li.className = `ev ${u.enabled ? "c-arm" : "c-test acked"}`;
+  state.groups = d.groups;
+  $("#userList").innerHTML = listOr(state.users.map((u) => {
     const { t, d: dd } = fmtTime(u.last_login);
-    li.innerHTML = `<div class="main">${esc(u.username)}${u.full_name ? ` <span class="muted">· ${esc(u.full_name)}</span>` : ""}</div>
-      <div class="sub">${ROLE_LABEL[u.role] || u.role}${u.enabled ? "" : " · disattivato"}</div>
-      <div class="when">${u.last_login ? `ultimo accesso<strong>${dd} ${t.slice(0, 5)}</strong>` : "mai entrato"}</div>`;
-    li.addEventListener("click", () => openUser(u));
-    return li;
-  }));
+    const warn = u.needs_2fa ? `<span class="pill late">senza doppia verifica</span>` : u.totp_enabled ? `<span class="pill closed">2FA</span>` : "";
+    return `<li class="ev ${u.enabled ? "c-arm" : "c-test acked"}" data-uid="${u.id}">
+      <div class="main">${esc(u.username)}${u.full_name ? ` <span class="muted">· ${esc(u.full_name)}</span>` : ""} ${warn}</div>
+      <div class="sub">${esc(u.group_name || "senza gruppo")}${u.enabled ? "" : " · disattivato"}</div>
+      <div class="when">${u.last_login ? `ultimo accesso<strong>${dd} ${t.slice(0, 5)}</strong>` : "mai entrato"}</div></li>`;
+  }), "Nessun utente");
+  $("#userList").querySelectorAll("[data-uid]").forEach((li) => li.addEventListener("click", () =>
+    openUser(state.users.find((u) => u.id === Number(li.dataset.uid)))));
+  $("#groupList").innerHTML = listOr(state.groups.map((g) => `<li class="ev c-info" data-gid="${g.id}">
+      <div class="main">${esc(g.name)} ${g.require_2fa ? `<span class="pill closed">2FA obbligatoria</span>` : ""}</div>
+      <div class="sub">${esc(g.description || "")} · ${g.perms.length} permessi · ${g.accounts.length ? g.accounts.length + " impianti" : "tutti gli impianti"}</div>
+      <div class="when"><strong>${g.users}</strong>utenti</div></li>`), "Nessun gruppo");
+  $("#groupList").querySelectorAll("[data-gid]").forEach((li) => li.addEventListener("click", () =>
+    openGroup(state.groups.find((g) => g.id === Number(li.dataset.gid)))));
   $("#auditUser").innerHTML = `<option value="">Tutti gli utenti</option>` +
     state.users.map((u) => `<option>${esc(u.username)}</option>`).join("") + `<option>monitor</option><option>sistema</option>`;
 }
@@ -1298,28 +1341,34 @@ function openUser(u) {
   state.editingUser = u || null;
   const f = $("#userForm");
   f.reset();
+  f.elements.group_id.innerHTML = (state.groups || []).map((g) => `<option value="${g.id}">${esc(g.name)}</option>`).join("");
   f.elements.username.value = u ? u.username : "";
   f.elements.username.disabled = !!u;
   f.elements.full_name.value = u ? u.full_name || "" : "";
-  f.elements.role.value = u ? u.role : "operator";
+  const op = (state.groups || []).find((g) => g.key === "operator");
+  f.elements.group_id.value = u ? u.group_id : (op ? op.id : "");
   f.elements.enabled.checked = u ? !!u.enabled : true;
   f.elements.password.required = !u;
-  $("#pwHint").textContent = u ? "(vuota = non cambiarla)" : "(almeno 8 caratteri)";
+  f.elements.password.minLength = state.pwMin || 12;
+  $("#pwHint").textContent = u ? "(vuota = non cambiarla)" : `(almeno ${state.pwMin || 12} caratteri)`;
   $("#userTitle").textContent = u ? `Utente ${u.username}` : "Nuovo utente";
   $("#userDelete").classList.toggle("hidden", !u || u.id === state.me.id);
+  $("#user2faReset").classList.toggle("hidden", !u || !u.totp_enabled);
+  $("#user2fa").textContent = !u ? "" : u.totp_enabled ? "Doppia verifica attiva." :
+    u.needs_2fa ? "Doppia verifica richiesta: la configura al prossimo accesso." : "Doppia verifica non attiva.";
   $("#userErr").textContent = "";
-  $("#userEditor").classList.remove("hidden");
+  dlg("#userEditor", true);
 }
 
 async function saveUser(ev) {
   ev.preventDefault();
   const f = $("#userForm");
-  const data = { full_name: f.elements.full_name.value.trim(), role: f.elements.role.value, enabled: f.elements.enabled.checked };
+  const data = { full_name: f.elements.full_name.value.trim(), group_id: Number(f.elements.group_id.value), enabled: f.elements.enabled.checked };
   if (f.elements.password.value) data.password = f.elements.password.value;
   try {
     if (state.editingUser) await api(`/api/users/${state.editingUser.id}`, { method: "PUT", body: data });
     else await api(`/api/users`, { method: "POST", body: { ...data, username: f.elements.username.value.trim() } });
-    $("#userEditor").classList.add("hidden");
+    dlg("#userEditor", false);
     toast("Utente salvato");
     loadUsers();
   } catch (err) { $("#userErr").textContent = err.message; }
@@ -1330,34 +1379,104 @@ async function deleteUser() {
   if (!u || !confirm(`Eliminare l'utente ${u.username}?`)) return;
   try {
     await api(`/api/users/${u.id}`, { method: "DELETE" });
-    $("#userEditor").classList.add("hidden");
+    dlg("#userEditor", false);
     toast("Utente eliminato");
     loadUsers();
   } catch (err) { $("#userErr").textContent = err.message; }
 }
 
+async function reset2fa() {
+  const u = state.editingUser;
+  if (!u || !confirm(`Togliere la doppia verifica a ${u.username}? Al prossimo accesso dovrà configurarla di nuovo.`)) return;
+  try { await api(`/api/users/${u.id}/2fa/reset`, { method: "POST" }); dlg("#userEditor", false); toast("Doppia verifica azzerata"); loadUsers(); }
+  catch (err) { $("#userErr").textContent = err.message; }
+}
+
+function openGroup(g) {
+  state.editingGroup = g || null;
+  const f = $("#groupForm");
+  f.reset();
+  f.elements.name.value = g ? g.name : "";
+  f.elements.description.value = g ? g.description || "" : "";
+  f.elements.require_2fa.checked = g ? g.require_2fa : false;
+  const isAdm = g && g.key === "admin";
+  const perms = new Set(g ? g.perms : ["events.view", "synoptic", "customers.view"]);
+  const bySec = {};
+  for (const p of state.permissions || []) (bySec[p.section] = bySec[p.section] || []).push(p);
+  $("#groupPerms").innerHTML = Object.entries(bySec).map(([sec, list]) => `<fieldset><legend>${esc(sec)}</legend>` +
+    list.map((p) => `<label class="check"><input type="checkbox" data-perm-key="${p.key}"${perms.has(p.key) ? " checked" : ""}${isAdm ? " disabled" : ""}> ${esc(p.label)}</label>`).join("") +
+    `</fieldset>`).join("");
+  const accs = new Set(g ? g.accounts : []);
+  $("#groupAll").checked = !accs.size;
+  $("#groupAll").disabled = isAdm;
+  const known = [...new Set([...(state.customers || []).map((c) => c.account), ...accs])].sort();
+  const names = Object.fromEntries((state.customers || []).map((c) => [c.account, c.name]));
+  $("#groupAccounts").innerHTML = known.map((a) => `<label class="check"><input type="checkbox" data-acc="${esc(a)}"${accs.has(a) ? " checked" : ""}> <b>${esc(a)}</b> ${esc(names[a] || "")}</label>`).join("")
+    || `<p class="muted small">Nessun impianto registrato</p>`;
+  $("#groupAccounts").classList.toggle("hidden", !accs.size);
+  $("#groupTitle").textContent = g ? `Gruppo ${g.name}` : "Nuovo gruppo";
+  $("#groupDelete").classList.toggle("hidden", !g || isAdm);
+  $("#groupErr").textContent = isAdm ? "Gli amministratori hanno sempre tutti i permessi e vedono tutti gli impianti." : "";
+  dlg("#groupEditor", true);
+}
+
+async function saveGroup(ev) {
+  ev.preventDefault();
+  const f = $("#groupForm");
+  const body = {
+    name: f.elements.name.value.trim(), description: f.elements.description.value.trim(), require_2fa: f.elements.require_2fa.checked,
+    perms: [...f.querySelectorAll("[data-perm-key]:checked")].map((x) => x.dataset.permKey),
+    accounts: $("#groupAll").checked ? [] : [...f.querySelectorAll("[data-acc]:checked")].map((x) => x.dataset.acc),
+  };
+  if (!$("#groupAll").checked && !body.accounts.length) { $("#groupErr").textContent = "Scegli almeno un impianto o «Tutti gli impianti»"; return; }
+  try {
+    const g = state.editingGroup;
+    await api(g ? `/api/groups/${g.id}` : "/api/groups", { method: g ? "PUT" : "POST", body });
+    dlg("#groupEditor", false);
+    toast("Gruppo salvato");
+    loadUsers();
+  } catch (err) { $("#groupErr").textContent = err.message; }
+}
+
+async function deleteGroup() {
+  const g = state.editingGroup;
+  if (!g || !confirm(`Eliminare il gruppo ${g.name}?`)) return;
+  try { await api(`/api/groups/${g.id}`, { method: "DELETE" }); dlg("#groupEditor", false); toast("Gruppo eliminato"); loadUsers(); }
+  catch (err) { $("#groupErr").textContent = err.message; }
+}
+
+/* ---- impostazioni */
 function setPatrols(list) {
   state.patrols = list || [];
   $("#patrolList").innerHTML = state.patrols.map((p) => `<option value="${esc(p)}"></option>`).join("");
 }
-async function loadSettings() {
-  const s = await api("/api/settings");
-  const f = $("#sub-notify");
+function fillForm(f, s) {
   for (const [k, v] of Object.entries(s)) {
     const el = f.elements[k];
     if (!el || el instanceof RadioNodeList) continue;
     if (el.type === "checkbox") el.checked = !!v; else el.value = v ?? "";
   }
+}
+async function loadSettings() {
+  const s = await api("/api/settings");
+  state.settings = s;
+  fillForm($("#sub-notify"), s);
+  fillForm($("#sec-policy"), s);
   $("#notifyCats").innerHTML = Object.entries(CAT_LABEL).map(([k, v]) =>
     `<label class="check"><input type="checkbox" data-cat="${k}"${(s.notify_categories || []).includes(k) ? " checked" : ""}> ${esc(v)}</label>`).join("");
   setPatrols(String(s.patrols || "").split("\n").map((p) => p.trim()).filter(Boolean));
 }
+function formValues(f) {
+  const data = {};
+  for (const el of f.querySelectorAll("input[name], select[name], textarea[name]")) {
+    data[el.name] = el.type === "checkbox" ? el.checked : el.type === "number" ? Number(el.value) : el.value;
+  }
+  return data;
+}
 async function saveSettings(ev) {
   ev.preventDefault();
-  const f = $("#sub-notify");
-  const data = {};
-  for (const el of f.querySelectorAll("input[name], select[name], textarea[name]")) data[el.name] = el.type === "checkbox" ? el.checked : el.value;
-  data.notify_categories = [...f.querySelectorAll("[data-cat]:checked")].map((x) => x.dataset.cat);
+  const data = formValues($("#sub-notify"));
+  data.notify_categories = [...$("#sub-notify").querySelectorAll("[data-cat]:checked")].map((x) => x.dataset.cat);
   try {
     await api("/api/settings", { method: "PUT", body: data });
     $("#setErr").textContent = "";
@@ -1365,82 +1484,434 @@ async function saveSettings(ev) {
     loadSettings();
   } catch (err) { $("#setErr").textContent = err.message; }
 }
+async function savePolicy(ev) {
+  ev.preventDefault();
+  const data = formValues($("#sec-policy"));
+  if (!data.mfa_privileged && !confirm("Togliere la doppia verifica obbligatoria per gli amministratori? NIS2 e ISO 27001 la richiedono.")) return;
+  try {
+    await api("/api/settings", { method: "PUT", body: data });
+    $("#polErr").textContent = "";
+    state.pwMin = data.password_min_length;
+    toast("Regole di sicurezza salvate");
+  } catch (err) { $("#polErr").textContent = err.message; }
+}
 async function testSettings() {
   $("#setErr").textContent = "Invio in corso…";
   try { await api("/api/settings/test", { method: "POST" }); $("#setErr").textContent = ""; toast("Messaggio di prova inviato"); }
   catch (err) { $("#setErr").textContent = err.message; }
 }
 
+/* ---- registro attività */
 async function loadAudit() {
   const u = $("#auditUser").value;
+  $("#auditCsv").href = `/api/security/audit.csv${u ? "?user=" + encodeURIComponent(u) : ""}`;
   const rows = await api(`/api/audit?limit=500${u ? "&user=" + encodeURIComponent(u) : ""}`);
-  $("#auditList").innerHTML = rows.length ? rows.map((r) => {
+  $("#auditList").innerHTML = listOr(rows.map((r) => {
     const { t, d } = fmtTime(r.at);
-    const bad = r.action === "login_fallito";
-    return `<li class="ev ${bad ? "c-alarm" : "c-info"}"><div class="main">${esc(AUDIT_LABEL[r.action] || r.action)} <span class="muted">· ${esc(r.user)}</span></div>
-      <div class="sub">${esc(r.detail || "")}${r.ip ? " · " + esc(r.ip) : ""}</div><div class="when"><strong>${t.slice(0, 5)}</strong>${d}</div></li>`;
-  }).join("") : `<li class="empty">Nessuna attività</li>`;
+    const bad = /fallito|bloccato|errato|incidente|alterato/.test(r.action);
+    return `<li class="ev ${bad ? "c-alarm" : "c-info"}"><div class="main">${esc(AUDIT_LABEL[r.action] || r.action.replace(/_/g, " "))} <span class="muted">· ${esc(r.user)}</span></div>
+      <div class="sub">${esc([r.detail, r.ip].filter(Boolean).join(" · "))}</div><div class="when"><strong>${t.slice(0, 5)}</strong>${d}</div></li>`;
+  }), "Nessuna attività");
+}
+async function verifyAudit() {
+  $("#auditMsg").textContent = "Verifica in corso…";
+  try {
+    const r = await api("/api/security/audit/verify", { method: "POST" });
+    $("#auditMsg").textContent = r.ok
+      ? `Registro integro: ${r.rows} righe verificate, nessuna modificata o tolta.${r.unsigned_rows ? ` ${r.unsigned_rows} righe precedenti alla versione 1.2 non hanno l'impronta.` : ""}`
+      : `ATTENZIONE: ${r.errors.length} alterazioni (${r.errors.slice(0, 3).map((e) => `riga ${e.id}: ${e.why}`).join("; ")}). È stato aperto un incidente di sicurezza.`;
+    $("#auditMsg").classList.toggle("error", !r.ok);
+  } catch (err) { $("#auditMsg").textContent = err.message; }
 }
 
+/* ---- backup */
 async function loadBackups() {
-  const rows = await api("/api/backups");
-  $("#backupList").innerHTML = rows.length ? rows.map((b) => {
-    const { t, d } = fmtTime(b.at);
-    return `<li class="ev c-restore"><div class="main">${esc(b.name)}</div><div class="sub">${(b.size / 1048576).toFixed(2)} MB ·
-      <a href="/api/backups/${encodeURIComponent(b.name)}" download>scarica</a></div><div class="when"><strong>${t.slice(0, 5)}</strong>${d}</div></li>`;
-  }).join("") : `<li class="empty">Ancora nessun backup</li>`;
+  const d = await api("/api/backups");
+  const s = d.db;
+  $("#dbInfo").innerHTML = [[bytes(s.size), "Database"], [s.events, "Eventi archiviati"], [d.backups.length, `Backup (ne tengo ${d.keep})`],
+    [d.backups.filter((b) => !b.info.ok).length, "Backup non validi"]]
+    .map(([n, l], i) => `<div class="tile${i === 3 && n ? " c-alarm" : ""}"><b>${esc(n)}</b><span>${esc(l)}</span></div>`).join("");
+  $("#backupList").innerHTML = listOr(d.backups.map((b) => {
+    const { t, d: dd } = fmtTime(b.at);
+    const i = b.info || {};
+    const span = i.first ? `${new Date(i.first).toLocaleDateString("it-IT")} → ${new Date(i.last).toLocaleDateString("it-IT")}` : "nessun evento";
+    return `<li class="ev ${i.ok ? "c-restore" : "c-alarm"}"><div class="main">${esc(b.name)} ${i.ok ? "" : `<span class="pill">${i.tampered ? "ALTERATO" : "NON VALIDO"}</span>`}</div>
+      <div class="sub">${bytes(b.size)} · ${i.ok ? `${i.events} eventi (${span}), ${i.customers} impianti, ${i.users} utenti` : esc(i.error || "")}
+        ${i.sha256 ? `<br><span class="mono small" title="Impronta SHA-256">${esc(i.sha256.slice(0, 16))}…</span>` : ""}</div>
+      <div class="when"><strong>${t.slice(0, 5)}</strong>${dd}
+        <span class="row-act"><a class="chip-btn" href="/api/backups/${encodeURIComponent(b.name)}" download>Scarica</a>
+        ${i.ok ? `<button class="chip-btn" data-restore="${esc(b.name)}">Ripristina</button>` : ""}
+        <button class="chip-btn" data-bdel="${esc(b.name)}">Elimina</button></span></div></li>`;
+  }), "Ancora nessun backup");
+  $("#backupList").querySelectorAll("[data-restore]").forEach((b) => b.addEventListener("click", () => restoreBackup(b.dataset.restore)));
+  $("#backupList").querySelectorAll("[data-bdel]").forEach((b) => b.addEventListener("click", async () => {
+    if (!confirm(`Eliminare il backup ${b.dataset.bdel}? Non si può annullare.`)) return;
+    try { await api(`/api/backups/${encodeURIComponent(b.dataset.bdel)}`, { method: "DELETE" }); loadBackups(); } catch (err) { toast(err.message); }
+  }));
+}
+async function restoreBackup(name) {
+  const typed = prompt(`Ripristinare ${name}?\n\nTutti i dati tornano a quel momento: eventi, impianti, utenti e impostazioni. ` +
+    `Lo stato attuale viene salvato prima in un nuovo backup.\n\nPer confermare scrivi il nome del backup:`);
+  if (typed === null) return;
+  $("#backupMsg").textContent = "Ripristino in corso…";
+  try {
+    const r = await api(`/api/backups/${encodeURIComponent(name)}/restore`, { method: "POST", body: { confirm: typed.trim() } });
+    $("#backupMsg").textContent = `Ripristinato. Lo stato precedente è in ${r.safety}.`;
+    setTimeout(() => location.reload(), 1500);
+  } catch (err) { $("#backupMsg").textContent = err.message; }
+}
+async function uploadBackup(file) {
+  if (!file) return;
+  $("#backupMsg").textContent = `Caricamento di ${file.name}…`;
+  const fd = new FormData();
+  fd.append("file", file);
+  try {
+    const r = await fetch("/api/backups/upload", { method: "POST", body: fd, headers: { "X-Requested-With": "siaip" } });
+    const d = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(d.error || `Errore ${r.status}`);
+    $("#backupMsg").textContent = `Caricato come ${d.name}: ${d.info.events} eventi. Ora puoi ripristinarlo dall'elenco.`;
+    loadBackups();
+  } catch (err) { $("#backupMsg").textContent = err.message; }
+  $("#backupUpload").value = "";
+}
+async function maintenance() {
+  const vacuum = confirm("Compattare anche il database? Recupera spazio ma per qualche secondo la centrale rallenta.\n\nOK = controlla, ricostruisci gli indici e compatta\nAnnulla = solo controllo e indici");
+  $("#backupMsg").textContent = "Manutenzione in corso…";
+  try {
+    const r = await api("/api/maintenance", { method: "POST", body: { vacuum } });
+    $("#backupMsg").textContent = `Integrità: ${r.integrity}. Indici ricostruiti in ${r.seconds} s` +
+      (r.vacuum ? `, da ${bytes(r.size_before)} a ${bytes(r.size_after)}.` : ".");
+    loadBackups();
+  } catch (err) { $("#backupMsg").textContent = err.message; }
 }
 
+/* ---- ricevitori SIA IP e nodo di riserva */
+const RX_STATE = { online: "In linea", offline: "NON IN LINEA", never: "Mai collegato", disabled: "Disattivato" };
+async function loadReceiver() {
+  const d = await api("/api/receivers");
+  state.rx = d;
+  renderNodeInfo(d.node);
+  $("#rxList").innerHTML = listOr(d.receivers.map((r) => {
+    const st = r.status || {};
+    const cls = r.state === "online" ? "c-restore" : r.state === "offline" ? "c-alarm" : "c-test";
+    const what = r.kind === "replica" ? "Nodo di riserva" : r.role === "primary" ? "Ricevitore principale" : "Ricevitore di backup";
+    const ports = r.kind === "replica" ? "" : ` · TCP ${portsTxt(r.tcp_ports) || "—"} · UDP ${portsTxt(r.udp_ports) || "—"}`;
+    const errs = Object.entries(st.errors || {}).map(([k, v]) => `${k}: ${v}`).join("; ");
+    const queue = st.queue ? ` · <b>${st.queue} in coda</b>` : "";
+    return `<li class="ev ${cls}" data-rid="${r.id}"><div class="main">${esc(r.name)} <span class="pill ${r.state === "online" ? "closed" : ""}">${RX_STATE[r.state] || r.state}</span>${r.local ? ` <span class="pill">su questo server</span>` : ""}</div>
+      <div class="sub">${what}${ports}${r.last_ip ? " · da " + esc(r.last_ip) : ""}${queue}${st.version ? " · v" + esc(st.version) : ""}${errs ? `<br><span class="error">${esc(errs)}</span>` : ""}</div>
+      <div class="when">${r.last_seen ? `<strong>${hhmm(r.last_seen)}</strong>${ago(r.last_seen)}` : "mai"}</div></li>`;
+  }), "Nessun ricevitore");
+  $("#rxList").querySelectorAll("[data-rid]").forEach((li) => li.addEventListener("click", () =>
+    openRx(d.receivers.find((r) => r.id === Number(li.dataset.rid)))));
+  $("#rxUnknown").checked = d.accept_unknown;
+  $("#rxBan").checked = d.ban_enabled;
+  const main = d.receivers.find((r) => r.kind === "receiver" && r.role === "primary") || {};
+  const port = (main.tcp_ports || main.udp_ports || [10001])[0] || 10001;
+  $("#rxHelp").textContent = `Nelle centrali imposta come ricevitore l'IP pubblico o il dominio di questo server, porta ${port}, ` +
+    `protocollo SIA DC-09 con cifratura AES; come secondo ricevitore l'indirizzo del ricevitore di backup. Le porte si cambiano ` +
+    `toccando il ricevitore: ricordati di aprirle anche nel firewall. Un indirizzo che manda ${d.ban_limit} dati non validi in un minuto viene bloccato per ${d.ban_minutes} minuti.`;
+  // chi si è collegato: dal ricevitore principale (o dal primo che ha dati)
+  const withSrc = d.receivers.find((r) => (r.status || {}).sources && r.status.sources.length) || main;
+  const src = ((withSrc && withSrc.status) || {}).sources || [];
+  $("#rxSourcesTitle").textContent = `Chi si è collegato${withSrc && withSrc.name ? " a «" + withSrc.name + "»" : ""}`;
+  $("#rxSources").innerHTML = listOr(src.map((s) => {
+    const cls = s.banned ? "c-alarm" : s.ok ? "c-restore" : "c-fault";
+    return `<li class="ev ${cls}"><div class="main">${esc(s.ip)}${s.banned ? `<span class="pill">BLOCCATO</span>` : ""}${s.connections ? `<span class="pill taken">${s.connections} conn.</span>` : ""}</div>
+      <div class="sub">${s.ok} validi · ${s.bad} non validi${(s.accounts || []).length ? " · account " + esc(s.accounts.join(", ")) : ""}${s.last_error ? " · ultimo errore: " + esc(s.last_error) : ""}</div>
+      <div class="when"><strong>${hhmm(s.last)}</strong>${s.banned ? `<button class="btn small" data-unban="${esc(s.ip)}">Sblocca</button>` : ago(s.last)}</div></li>`;
+  }), "Nessun collegamento");
+  $("#rxSources").querySelectorAll("[data-unban]").forEach((b) => b.addEventListener("click", async (ev) => {
+    ev.stopPropagation();
+    try { await api(`/api/receivers/${withSrc.id}/unban`, { method: "POST", body: { ip: b.dataset.unban } }); toast("Sbloccato (entro 10 secondi sul ricevitore)"); }
+    catch (err) { toast(err.message); }
+  }));
+  let m = null;
+  try { m = await api("/api/smtp"); } catch { /* ricevitore email non disponibile */ }
+  $("#rxSmtp").innerHTML = m ? [
+    [m.enabled ? [...m.ports, ...(m.tls ? m.tls_ports : [])].join(" · ") : "spento", m.enabled ? `Porte email ${m.tls ? "(cifratura attiva)" : "(senza certificato)"}` : "Ricezione email (si accende in config.toml)"],
+    [m.messages, `Email ricevute dall'avvio${m.last ? " · ultima " + hhmm(m.last) : ""}`], [m.rejected, "Email o accessi rifiutati"],
+  ].map(([n, l]) => `<div class="tile"><b>${esc(n)}</b><span>${esc(l)}</span></div>`).join("") : "";
+}
+function renderNodeInfo(n) {
+  if (!n) return;
+  const box = $("#nodeInfo");
+  if (n.role === "replica") {
+    box.innerHTML = `<div class="notice">${IC.warn}<div><b>Questo è il nodo di riserva</b> (${n.state === "active" ? "ATTIVO: il principale non risponde" : "in attesa, sola lettura"}).
+      Principale: ${esc(n.primary)} · ultimo contatto ${n.last_contact ? ago(n.last_contact) : "mai"} · ultima copia ${n.last_copy ? ago(n.last_copy) : "mai"}
+      ${n.pending_handover ? ` · ${n.pending_handover} allarmi da restituire` : ""}${n.error ? `<small>${esc(n.error)}</small>` : ""}</div></div>`;
+  } else {
+    box.innerHTML = n.replicas && n.replicas.length
+      ? `<p class="muted small">Nodo principale. Riserva: ${n.replicas.map((r) => `${esc(r.name)} (${r.last_seen ? "ultimo contatto " + ago(r.last_seen) : "mai collegata"})`).join(", ")}</p>`
+      : `<p class="muted small">Nodo principale, senza riserva: aggiungi un nodo di riserva su un altro server per non perdere allarmi se questo si ferma.</p>`;
+  }
+}
+function renderNodeBar(n) {
+  state.node = n;
+  const bar = $("#nodeBar");
+  const show = n && n.role === "replica";
+  bar.classList.toggle("hidden", !show);
+  bar.classList.toggle("warn", !!show && n.state === "active");
+  if (show) bar.textContent = n.state === "active"
+    ? "Nodo di riserva ATTIVO: il server principale non risponde. Gli allarmi arrivano qui e verranno restituiti al principale quando torna."
+    : `Nodo di riserva in sola lettura: lavora sul principale (${n.primary}).`;
+}
+function openRx(r, kind = "receiver") {
+  state.editingRx = r || null;
+  kind = r ? r.kind : kind;
+  const f = $("#rxForm");
+  f.reset();
+  f.dataset.kind = kind;
+  f.querySelectorAll(".rx-only").forEach((el) => el.classList.toggle("hidden", kind === "replica"));
+  f.elements.name.value = r ? r.name : (kind === "replica" ? "Riserva" : "Backup");
+  f.elements.role.value = r ? r.role : "backup";
+  f.elements.tcp_ports.value = r ? portsTxt(r.tcp_ports) : "10001";
+  f.elements.udp_ports.value = r ? portsTxt(r.udp_ports) : "10001";
+  f.elements.host.value = r ? r.host || "0.0.0.0" : "0.0.0.0";
+  f.elements.enabled.checked = r ? r.enabled : true;
+  f.elements.notes.value = r ? r.notes || "" : "";
+  $("#rxTitle").textContent = r ? r.name : kind === "replica" ? "Nuovo nodo di riserva" : "Nuovo ricevitore";
+  $("#rxDelete").classList.toggle("hidden", !r);
+  $("#rxNewToken").classList.toggle("hidden", !r);
+  $("#rxToken").classList.add("hidden");
+  $("#rxErr").textContent = r && r.local ? "Ricevitore installato su questo server (container veglio-rx): le porte nuove si applicano da sole entro 10 secondi." : "";
+  dlg("#rxEditor", true);
+}
+function showToken(tok, install, local) {
+  const box = $("#rxToken");
+  const lines = install ? Object.entries(install) : [];
+  box.innerHTML = `<p><b>Chiave del ricevitore</b> (mostrata una volta sola: copiala ora)</p>
+    <code class="secret" id="tokVal">${esc(tok)}</code> <button type="button" class="chip-btn" data-copy="#tokVal">Copia</button>
+    ${local ? `<p class="muted small">Ricevitore di questo server: la chiave nuova è già stata scritta nel suo file, si ricollega da solo.</p>` : ""}
+    ${lines.map(([k, v], i) => `<p class="muted small">${{ script: "Installazione su un altro server Linux", docker: "Con Docker", python: "Con Python", config: "Nel config.toml del server di riserva" }[k] || k}:</p>
+      <pre class="cmd" id="cmd${i}">${esc(v)}</pre><button type="button" class="chip-btn" data-copy="#cmd${i}">Copia</button>`).join("")}`;
+  box.classList.remove("hidden");
+  box.querySelectorAll("[data-copy]").forEach((b) => b.addEventListener("click", () => copyText($(b.dataset.copy).textContent)));
+}
+async function saveRx(ev) {
+  ev.preventDefault();
+  const f = $("#rxForm");
+  const r = state.editingRx;
+  const body = { name: f.elements.name.value.trim(), enabled: f.elements.enabled.checked, notes: f.elements.notes.value };
+  if (f.dataset.kind !== "replica") Object.assign(body, { role: f.elements.role.value, tcp_ports: f.elements.tcp_ports.value,
+    udp_ports: f.elements.udp_ports.value, host: f.elements.host.value.trim() });
+  if (!r) body.kind = f.dataset.kind;
+  try {
+    const d = await api(r ? `/api/receivers/${r.id}` : "/api/receivers", { method: r ? "PUT" : "POST", body });
+    state.editingRx = d.receiver;
+    $("#rxDelete").classList.remove("hidden");
+    $("#rxNewToken").classList.remove("hidden");
+    if (d.token) showToken(d.token, d.install, false); else { dlg("#rxEditor", false); toast("Salvato"); }
+    loadReceiver();
+  } catch (err) { $("#rxErr").textContent = err.message; }
+}
+async function newRxToken() {
+  const r = state.editingRx;
+  if (!r || !confirm(`Creare una chiave nuova per «${r.name}»? La vecchia smette subito di funzionare.`)) return;
+  try { const d = await api(`/api/receivers/${r.id}/token`, { method: "POST" }); showToken(d.token, d.install, d.local); }
+  catch (err) { $("#rxErr").textContent = err.message; }
+}
+async function deleteRx() {
+  const r = state.editingRx;
+  if (!r || !confirm(`Eliminare «${r.name}»? Non potrà più consegnare allarmi a questa centrale.`)) return;
+  try { await api(`/api/receivers/${r.id}`, { method: "DELETE" }); dlg("#rxEditor", false); loadReceiver(); }
+  catch (err) { $("#rxErr").textContent = err.message; }
+}
+async function saveRxRule(values) {
+  try { await api("/api/settings", { method: "PUT", body: values }); toast("Impostazione salvata: i ricevitori la ricevono entro 10 secondi"); loadReceiver(); }
+  catch (err) { toast(err.message); }
+}
+
+/* ---- monitor del sinottico */
+async function loadMonitors() {
+  const d = await api("/api/monitors");
+  $("#monList").innerHTML = listOr(d.monitors.map((m) => `<li class="ev ${m.enabled ? (m.paired ? "c-arm" : "c-test") : "c-test acked"}">
+      <div class="main">${esc(m.name)} ${m.paired ? "" : `<span class="pill late">in attesa di abbinamento</span>`}${m.enabled ? "" : ` <span class="pill">sospeso</span>`}</div>
+      <div class="sub">${m.paired ? `ultimo collegamento ${m.last_seen ? ago(m.last_seen) : "mai"}${m.last_ip ? " da " + esc(m.last_ip) : ""}` : `link valido fino alle ${hhmm(m.pair_expires)}`} · creato da ${esc(m.created_by || "")}</div>
+      <div class="when"><span class="row-act">${m.paired ? `<button class="chip-btn" data-mtoggle="${m.id}" data-en="${m.enabled ? 0 : 1}">${m.enabled ? "Sospendi" : "Riattiva"}</button>` : ""}
+        <button class="chip-btn" data-mdel="${m.id}">Revoca</button></span></div></li>`), "Nessun monitor abbinato");
+  $("#monList").querySelectorAll("[data-mdel]").forEach((b) => b.addEventListener("click", async () => {
+    if (!confirm("Revocare il monitor? Lo schermo torna alla pagina di accesso.")) return;
+    try { await api(`/api/monitors/${b.dataset.mdel}`, { method: "DELETE" }); loadMonitors(); } catch (err) { toast(err.message); }
+  }));
+  $("#monList").querySelectorAll("[data-mtoggle]").forEach((b) => b.addEventListener("click", async () => {
+    try { await api(`/api/monitors/${b.dataset.mtoggle}`, { method: "PUT", body: { enabled: b.dataset.en === "1" } }); loadMonitors(); } catch (err) { toast(err.message); }
+  }));
+  $("#monHelp").textContent = (d.trusted.length ? `Attenzione: questi indirizzi vedono il sinottico senza abbinamento (config.toml, [web] trusted): ${d.trusted.join(", ")}. ` : "") +
+    (d.legacy_key ? "È ancora attiva la vecchia chiave del monitor nel config.toml: ogni schermo che la usa compare qui e si può revocare; meglio toglierla e abbinare i monitor con il link." : "");
+}
+async function newMonitor() {
+  const name = prompt("Nome del monitor (es. Sala operativa, Raspberry ingresso):", "Monitor");
+  if (name === null) return;
+  try {
+    const d = await api("/api/monitors", { method: "POST", body: { name } });
+    const box = $("#monLink");
+    box.innerHTML = `<p>Apri questo link <b>una volta</b> sul monitor entro ${d.minutes} minuti: il monitor resta abbinato finché non lo revochi.</p>
+      <code class="secret" id="monUrl">${esc(d.link)}</code> <button type="button" class="chip-btn" id="monCopy">Copia</button>`;
+    box.classList.remove("hidden");
+    $("#monCopy").addEventListener("click", () => copyText(d.link, "Link copiato"));
+    loadMonitors();
+  } catch (err) { toast(err.message); }
+}
+
+/* ---- sicurezza: conformità, incidenti, revisione accessi */
+const STATUS_TXT = { ok: "Fatto", warn: "Da migliorare", bad: "Da sistemare", todo: "Da dichiarare" };
+const SEV_TXT = { bassa: "Bassa", media: "Media", alta: "Alta", critica: "Critica" };
+const INC_STATUS_TXT = { da_valutare: "Da valutare", aperto: "Aperto", contenuto: "Contenuto", chiuso: "Chiuso" };
+const INC_CAT_TXT = { accesso_non_autorizzato: "Accesso non autorizzato", malware: "Malware", disponibilita: "Disponibilità del servizio",
+  continuita: "Continuità operativa", integrita: "Integrità dei dati", riservatezza: "Riservatezza dei dati", fornitore: "Fornitore",
+  errore_umano: "Errore umano", fisico: "Evento fisico", altro: "Altro" };
+function showSec(name) {
+  document.querySelectorAll("#secTabs button").forEach((b) => b.classList.toggle("active", b.dataset.sec === name));
+  document.querySelectorAll(".secpanel").forEach((p) => p.classList.toggle("active", p.id === "sec-" + name));
+  const load = { compliance: loadCompliance, incidents: loadIncidents, access: loadAccess, policy: loadSettings }[name];
+  load().catch((err) => toast(err.message));
+}
+async function loadSecurity() {
+  const visible = [...document.querySelectorAll("#secTabs button")].filter((b) => !b.classList.contains("hidden"));
+  const cur = visible.find((b) => b.classList.contains("active")) || visible[0];
+  if (cur) showSec(cur.dataset.sec);
+}
+async function loadCompliance() {
+  const c = await api("/api/security/compliance");
+  state.compliance = c;
+  $("#compSummary").textContent = `${c.counts.ok} misure a posto · ${c.counts.warn} da migliorare · ${c.counts.bad} da sistemare · ${c.counts.todo} da dichiarare`;
+  $("#compNote").textContent = c.note;
+  $("#compRows").innerHTML = c.items.map((i) => `<tr class="st-${i.status}">
+      <td><b>${esc(i.title)}</b><small>${esc(i.detail)}${i.fix && i.status !== "ok" ? ` — ${esc(i.fix)}` : ""}</small></td>
+      <td><span class="badge st-${i.status}">${STATUS_TXT[i.status]}</span>${i.kind === "organizzativa"
+        ? `<button class="chip-btn" data-attest="${i.key}">${i.status === "ok" ? "Rinnova" : "Dichiara"}</button>` : ""}</td>
+      <td class="small">${esc(i.nis2)}</td><td class="small">${esc(i.iso)}</td></tr>`).join("");
+  $("#compRows").querySelectorAll("[data-attest]").forEach((b) => b.addEventListener("click", async () => {
+    const note = prompt("Dichiari che questa misura è in atto? Aggiungi un riferimento (documento, data, responsabile):", "");
+    if (note === null) return;
+    try { await api("/api/security/compliance/attest", { method: "POST", body: { key: b.dataset.attest, note } }); loadCompliance(); }
+    catch (err) { toast(err.message); }
+  }));
+}
+function deadlinesHtml(i) {
+  return (i.deadlines || []).map((d) => `<span class="dl ${d.done ? "done" : d.overdue ? "over" : ""}">${esc(d.label)}: ${d.done ? "fatto " + fmtFull(d.done) : (d.overdue ? "SCADUTO " : "entro ") + fmtFull(d.due)}</span>`).join("");
+}
+async function loadIncidents() {
+  const d = await api("/api/security/incidents");
+  state.incMeta = d;
+  $("#siList").innerHTML = listOr(d.incidents.map((i) => `<li class="ev ${i.status === "chiuso" ? "c-restore acked" : i.overdue ? "c-alarm" : i.status === "da_valutare" ? "c-fault" : "c-tamper"}" data-iid="${i.id}">
+      <div class="main">${esc(i.title)} <span class="pill">${SEV_TXT[i.severity] || i.severity}</span> <span class="pill ${i.status === "chiuso" ? "closed" : ""}">${INC_STATUS_TXT[i.status] || i.status}</span>${i.significant ? ` <span class="pill late">NIS2</span>` : ""}</div>
+      <div class="sub">${esc(INC_CAT_TXT[i.category] || i.category)} · ${i.source === "manuale" ? "registrato da " + esc(i.created_by || "") : "rilevato in automatico"}${i.deadlines.length ? "<br>" + deadlinesHtml(i) : ""}</div>
+      <div class="when"><strong>${hhmm(i.detected_at)}</strong>${fmtTime(i.detected_at).d}</div></li>`), "Nessun incidente registrato");
+  $("#siList").querySelectorAll("[data-iid]").forEach((li) => li.addEventListener("click", () =>
+    openIncidentSec(d.incidents.find((i) => i.id === Number(li.dataset.iid)))));
+}
+function openIncidentSec(i) {
+  state.editingInc = i || null;
+  const m = state.incMeta || { category: [], severity: [], status: [] };
+  const f = $("#siForm");
+  f.reset();
+  f.elements.category.innerHTML = m.category.map((k) => `<option value="${k}">${esc(INC_CAT_TXT[k] || k)}</option>`).join("");
+  f.elements.severity.innerHTML = m.severity.map((k) => `<option value="${k}">${esc(SEV_TXT[k] || k)}</option>`).join("");
+  f.elements.status.innerHTML = m.status.map((k) => `<option value="${k}">${esc(INC_STATUS_TXT[k] || k)}</option>`).join("");
+  const v = i || { category: "altro", severity: "media", status: "aperto", detected_at: new Date().toISOString() };
+  for (const k of ["title", "category", "severity", "status", "description", "impact", "actions", "root_cause", "authority_ref"]) f.elements[k].value = v[k] || "";
+  for (const k of ["detected_at", "early_warning_at", "notification_at", "final_report_at"]) f.elements[k].value = localInput(v[k]);
+  f.elements.significant.checked = !!v.significant;
+  $("#siDeadlines").innerHTML = i ? deadlinesHtml(i) : `<span class="muted small">Se è significativo: preallarme entro 24 ore, notifica entro 72 ore, relazione finale entro un mese` +
+    `${m.contact ? ". Referente: " + esc(m.contact) : ""}.</span>`;
+  $("#siTitle").textContent = i ? `Incidente n. ${i.id}` : "Nuovo incidente di sicurezza";
+  $("#siErr").textContent = "";
+  dlg("#siEditor", true);
+}
+async function saveIncidentSec(ev) {
+  ev.preventDefault();
+  const f = $("#siForm");
+  const body = { significant: f.elements.significant.checked };
+  for (const k of ["title", "category", "severity", "status", "description", "impact", "actions", "root_cause", "authority_ref"]) body[k] = f.elements[k].value;
+  for (const k of ["detected_at", "early_warning_at", "notification_at", "final_report_at"]) body[k] = fromLocalInput(f.elements[k].value);
+  try {
+    const i = state.editingInc;
+    await api(i ? `/api/security/incidents/${i.id}` : "/api/security/incidents", { method: i ? "PUT" : "POST", body });
+    dlg("#siEditor", false);
+    toast("Incidente salvato");
+    loadIncidents();
+  } catch (err) { $("#siErr").textContent = err.message; }
+}
+async function loadAccess() {
+  const d = await api("/api/security/access");
+  const missing = d.users.filter((u) => u.enabled && u.mfa_missing).length;
+  $("#accSummary").textContent = `${d.users.filter((u) => u.enabled).length} utenti attivi, ${missing} senza la doppia verifica richiesta · ` +
+    (d.reviewed_at ? `ultima revisione ${fmtFull(d.reviewed_at)}` : "revisione mai eseguita") + ` · ${d.monitors.length} monitor`;
+  $("#accRows").innerHTML = d.users.map((u) => `<tr class="${u.enabled ? "" : "muted"}">
+      <td><b>${esc(u.username)}</b>${u.full_name ? `<small>${esc(u.full_name)}</small>` : ""}${u.enabled ? "" : "<small>disattivato</small>"}</td>
+      <td>${esc(u.group)}${u.privileged ? ` <span class="pill">amministrazione</span>` : ""}</td>
+      <td>${u.totp_enabled ? "sì" : u.mfa_missing ? `<span class="badge st-bad">manca</span>` : "no"}</td>
+      <td class="small">${u.accounts.length ? esc(u.accounts.join(", ")) : "tutti"}</td>
+      <td class="small">${u.last_login ? fmtFull(u.last_login) + (u.days_since_login > (d.inactive_days || 90) ? ` <span class="badge st-warn">${u.days_since_login} giorni</span>` : "") : "mai"}</td>
+      <td>${u.sessions}</td></tr>`).join("");
+}
+async function accessReviewed() {
+  const note = prompt("Confermi di aver controllato utenti, gruppi, permessi e monitor? Aggiungi una nota (facoltativa):", "");
+  if (note === null) return;
+  try { await api("/api/security/access/reviewed", { method: "POST", body: { note } }); toast("Revisione registrata"); loadAccess(); }
+  catch (err) { toast(err.message); }
+}
+
+/* ---- schede di Gestione */
 function showSub(name) {
+  const tab = document.querySelector(`.subtab[data-sub="${name}"]`);
+  if (!tab || tab.classList.contains("hidden")) {
+    const first = [...document.querySelectorAll(".subtab")].find((b) => !b.classList.contains("hidden"));
+    if (!first) return;
+    name = first.dataset.sub;
+  }
   document.querySelectorAll(".subtab").forEach((x) => x.classList.toggle("active", x.dataset.sub === name));
   document.querySelectorAll(".subpanel").forEach((v) => v.classList.toggle("active", v.id === "sub-" + name));
-  const load = { users: loadUsers, notify: loadSettings, audit: loadAudit, backup: loadBackups, receiver: loadReceiver }[name];
+  const load = { users: loadUsers, notify: loadSettings, audit: loadAudit, backup: loadBackups, receiver: loadReceiver,
+    monitors: loadMonitors, security: loadSecurity }[name];
   load().catch((err) => toast(err.message));
 }
 
-async function loadReceiver() {
-  const r = await api("/api/receiver");
-  const ok = r.sources.filter((s) => s.ok > 0).length;
-  const banned = r.sources.filter((s) => s.banned).length;
-  const tiles = [
-    [`${r.port}`, `Porta ricevitore (${[r.tcp && "TCP", r.udp && "UDP"].filter(Boolean).join(" + ")})`, "arm"],
-    [r.connections, "Connessioni TCP aperte", ""],
-    [ok, "Indirizzi con centrali valide", "restore"],
-    [banned, "Indirizzi bloccati", banned ? "alarm" : ""],
-  ];
-  let m = null;
-  try { m = await api("/api/smtp"); } catch { /* ricevitore email non disponibile */ }
-  if (m) {
-    tiles.push(
-      [m.enabled ? [...m.ports, ...(m.tls ? m.tls_ports : [])].join(" · ") : "spento",
-        m.enabled ? `Porte email ${m.tls ? "(cifratura attiva)" : "(senza certificato)"}` : "Ricezione email (si accende in config.toml)", m.enabled ? "arm" : ""],
-      [m.messages, `Email ricevute dall'avvio${m.last ? " · ultima " + hhmm(m.last) : ""}`, m.messages ? "restore" : ""],
-      [m.rejected, "Email o accessi rifiutati", m.rejected ? "fault" : ""]);
-  }
-  $("#rxInfo").innerHTML = tiles.map(([n, l, c]) => `<div class="tile${c ? " c-" + c : ""}"><b>${esc(n)}</b><span>${esc(l)}</span></div>`).join("");
-  $("#rxUnknown").checked = r.accept_unknown;
-  $("#rxBan").checked = r.ban_enabled;
-  $("#rxHelp").textContent = `Per le centrali fuori sede: sul router inoltra la porta ${r.port} (TCP e UDP) a questo server e nella centrale ` +
-    `imposta come ricevitore l'IP pubblico o il dominio, porta ${r.port}, protocollo SIA DC-09 con cifratura AES. ` +
-    `Su internet conviene togliere "Accetta centrali non registrate": così rispondono solo gli account dei clienti. ` +
-    `Un indirizzo che manda ${r.ban_limit} dati non validi in un minuto viene bloccato per ${r.ban_minutes} minuti.` +
-    (m && m.enabled ? ` Telecamere e NVR: server ${m.hostname}, porta ${m.ports.includes(587) ? 587 : m.ports[0]}` +
-      `${m.tls ? " (oppure 465 con SSL/TLS)" : ""}; utente e password sono nella scheda di ogni impianto.` : "");
-  $("#rxSources").innerHTML = r.sources.length ? r.sources.map((s) => {
-    const cls = s.banned ? "c-alarm" : s.ok ? "c-restore" : "c-fault";
-    return `<li class="ev ${cls}"><div class="main">${esc(s.ip)}${s.banned ? `<span class="pill">BLOCCATO</span>` : ""}${s.connections ? `<span class="pill taken">${s.connections} conn.</span>` : ""}</div>
-      <div class="sub">${s.ok} validi · ${s.bad} non validi${s.accounts.length ? " · account " + esc(s.accounts.join(", ")) : ""}${s.last_error ? " · ultimo errore: " + esc(s.last_error) : ""}</div>
-      <div class="when"><strong>${hhmm(s.last)}</strong>${s.banned ? `<button class="btn small" data-unban="${esc(s.ip)}">Sblocca</button>` : ago(s.last)}</div></li>`;
-  }).join("") : `<li class="empty">Nessun collegamento dall'avvio (${esc(fmtFull(r.started))})</li>`;
-  $("#rxSources").querySelectorAll("[data-unban]").forEach((b) => b.addEventListener("click", async (ev) => {
-    ev.stopPropagation();
-    try { await api("/api/receiver/unban", { method: "POST", body: { ip: b.dataset.unban } }); loadReceiver(); } catch (err) { toast(err.message); }
-  }));
-}
-async function saveRx(values) {
-  try { await api("/api/settings", { method: "PUT", body: values }); toast("Impostazione salvata"); loadReceiver(); }
-  catch (err) { toast(err.message); }
-}
+$("#userNew").addEventListener("click", () => openUser(null));
+$("#userCancel").addEventListener("click", () => dlg("#userEditor", false));
+$("#userForm").addEventListener("submit", saveUser);
+$("#userDelete").addEventListener("click", deleteUser);
+$("#user2faReset").addEventListener("click", reset2fa);
+$("#groupNew").addEventListener("click", () => openGroup(null));
+$("#groupCancel").addEventListener("click", () => dlg("#groupEditor", false));
+$("#groupForm").addEventListener("submit", saveGroup);
+$("#groupDelete").addEventListener("click", deleteGroup);
+$("#groupAll").addEventListener("change", (e) => $("#groupAccounts").classList.toggle("hidden", e.target.checked));
+$("#sub-notify").addEventListener("submit", saveSettings);
+$("#sec-policy").addEventListener("submit", savePolicy);
+$("#setTest").addEventListener("click", testSettings);
+$("#auditUser").addEventListener("change", () => loadAudit().catch((e) => toast(e.message)));
+$("#auditVerify").addEventListener("click", verifyAudit);
+$("#backupNow").addEventListener("click", async () => {
+  try { const d = await api("/api/backups", { method: "POST" }); toast(`Backup creato: ${d.name}`); loadBackups(); } catch (err) { toast(err.message); }
+});
+$("#backupReindex").addEventListener("click", async () => {
+  $("#backupMsg").textContent = "Controllo di tutti i backup in corso…";
+  try {
+    const r = await api("/api/backups/reindex", { method: "POST" });
+    $("#backupMsg").textContent = `${r.files} backup ricontrollati: ${r.invalid ? r.invalid + " non validi o alterati" : "tutti integri"}.`;
+    loadBackups();
+  } catch (err) { $("#backupMsg").textContent = err.message; }
+});
+$("#backupUpload").addEventListener("change", (e) => uploadBackup(e.target.files[0]));
+$("#dbMaint").addEventListener("click", maintenance);
+$("#rxNew").addEventListener("click", () => openRx(null, "receiver"));
+$("#replicaNew").addEventListener("click", () => openRx(null, "replica"));
+$("#rxCancel").addEventListener("click", () => dlg("#rxEditor", false));
+$("#rxForm").addEventListener("submit", saveRx);
+$("#rxNewToken").addEventListener("click", newRxToken);
+$("#rxDelete").addEventListener("click", deleteRx);
+$("#rxUnknown").addEventListener("change", (e) => saveRxRule({ accept_unknown: e.target.checked }));
+$("#rxBan").addEventListener("change", (e) => saveRxRule({ ban_enabled: e.target.checked }));
+$("#monNew").addEventListener("click", newMonitor);
+document.querySelectorAll("#secTabs button").forEach((b) => b.addEventListener("click", () => showSec(b.dataset.sec)));
+$("#siNew").addEventListener("click", () => openIncidentSec(null));
+$("#siCancel").addEventListener("click", () => dlg("#siEditor", false));
+$("#siForm").addEventListener("submit", saveIncidentSec);
+$("#accDone").addEventListener("click", accessReviewed);
+$("#compPrint").addEventListener("click", () => { document.body.classList.add("print-compliance"); window.print(); document.body.classList.remove("print-compliance"); });
 
 /* ------------------------------------------------------------------ app sul telefono: service worker e notifiche push */
 const isIOS = () => /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
@@ -1537,7 +2008,9 @@ function openMe() {
   const m = state.me;
   $("#meTitle").textContent = m.full_name || m.username;
   const isMon = m.role === "monitor";
-  $("#meRole").textContent = `${ROLE_LABEL[m.role] || m.role} · ${m.username}${isMon ? " · accesso senza password da questo dispositivo" : ""}`;
+  $("#meRole").textContent = isMon ? `Monitor · ${m.full_name || ""} · abbinato a questo dispositivo`
+    : `${(m.group && m.group.name) || "Senza gruppo"} · ${m.username}${m.scoped ? " · vedi solo alcuni impianti" : ""}`;
+  if (!isMon) renderTfa();
   document.querySelectorAll(".me-pw, #logout").forEach((el) => el.classList.toggle("hidden", isMon));
   $("#meForm").reset();
   $("#meErr").textContent = "";
@@ -1555,6 +2028,78 @@ async function changePassword(ev) {
     $("#meSheet").classList.add("hidden");
     toast("Password cambiata");
   } catch (err) { $("#meErr").textContent = err.message; }
+}
+async function refreshMe() {
+  try { state.me = { ...state.me, ...(await api("/api/me")) }; } catch { /* resta com'era */ }
+}
+async function showMfaRequired() {
+  if (state.mfaShown) return;
+  state.mfaShown = true;
+  $("#mfaBar").classList.remove("hidden");
+  if (!state.me || state.me.role === "monitor") return;
+  await refreshMe();
+  openMe();
+  $("#tfaBox").scrollIntoView({ block: "center" });
+}
+function renderTfa(setup) {
+  const m = state.me;
+  const box = $("#tfaBox");
+  if (setup) {
+    box.innerHTML = `<p class="muted small">Inquadra il codice con l'app di autenticazione (Google o Microsoft Authenticator, Aegis, 1Password…)
+      oppure inserisci a mano la chiave, poi scrivi il codice che compare e la tua password.</p>
+      <div class="qr">${setup.qr || ""}</div><code class="secret">${esc(setup.secret.replace(/(.{4})/g, "$1 ").trim())}</code>
+      <div class="grid"><label>Codice dall'app<input id="tfaCode" class="input code-input" inputmode="numeric" autocomplete="one-time-code" maxlength="7"></label>
+      <label>La tua password<input id="tfaPw" class="input" type="password" autocomplete="current-password"></label></div>
+      <div class="form-actions"><button type="button" class="btn ghost" id="tfaCancel">Annulla</button><button type="button" class="btn primary" id="tfaOn">Attiva</button></div>`;
+    $("#tfaCancel").addEventListener("click", () => renderTfa());
+    $("#tfaOn").addEventListener("click", async () => {
+      try {
+        const d = await api("/api/me/2fa/enable", { method: "POST", body: { code: $("#tfaCode").value.trim(), password: $("#tfaPw").value } });
+        await refreshMe();
+        $("#mfaBar").classList.add("hidden");
+        state.reloadAfterCodes = state.mfaShown;     // la pagina era bloccata: si ricarica dopo aver salvato i codici
+        showRecovery(d.recovery_codes);
+      } catch (err) { $("#meErr").textContent = err.message; }
+    });
+    $("#tfaCode").focus();
+    return;
+  }
+  if (!m.totp_enabled) {
+    box.innerHTML = `<p class="${m.mfa_required ? "error" : "muted small"}">${m.mfa_required
+      ? "Obbligatoria per i permessi del tuo gruppo: finché non la attivi puoi usare solo questo profilo."
+      : "Non attiva. Oltre alla password chiede un codice dal telefono: protegge l'accesso se la password viene rubata."}</p>
+      <button type="button" class="btn primary" id="tfaStart">Attiva la doppia verifica</button>`;
+    $("#tfaStart").addEventListener("click", async () => {
+      try { renderTfa(await api("/api/me/2fa/setup", { method: "POST" })); } catch (err) { $("#meErr").textContent = err.message; }
+    });
+    return;
+  }
+  box.innerHTML = `<p class="muted small">Attiva. Codici di recupero rimasti: <b>${m.recovery_left ?? "?"}</b>${m.sessions > 1 ? ` · ${m.sessions} dispositivi collegati` : ""}.</p>
+    <label>La tua password (per le operazioni qui sotto)<input id="tfaPw" class="input" type="password" autocomplete="current-password"></label>
+    <div class="form-actions wrap">
+      <button type="button" class="btn ghost" id="tfaCodes">Nuovi codici di recupero</button>
+      ${m.sessions > 1 ? `<button type="button" class="btn ghost" id="tfaOthers">Esci dagli altri dispositivi</button>` : ""}
+      ${m.mfa_required ? "" : `<button type="button" class="btn danger" id="tfaOff">Disattiva</button>`}</div>`;
+  $("#tfaCodes").addEventListener("click", async () => {
+    try { showRecovery((await api("/api/me/2fa/recovery", { method: "POST", body: { password: $("#tfaPw").value } })).recovery_codes); await refreshMe(); }
+    catch (err) { $("#meErr").textContent = err.message; }
+  });
+  if ($("#tfaOthers")) $("#tfaOthers").addEventListener("click", async () => {
+    try { await api("/api/me/logout_others", { method: "POST" }); toast("Gli altri dispositivi sono stati scollegati"); await refreshMe(); renderTfa(); }
+    catch (err) { $("#meErr").textContent = err.message; }
+  });
+  if ($("#tfaOff")) $("#tfaOff").addEventListener("click", async () => {
+    if (!confirm("Disattivare la doppia verifica? L'accesso sarà protetto solo dalla password.")) return;
+    try { await api("/api/me/2fa/disable", { method: "POST", body: { password: $("#tfaPw").value } }); await refreshMe(); renderTfa(); toast("Doppia verifica disattivata"); }
+    catch (err) { $("#meErr").textContent = err.message; }
+  });
+}
+function showRecovery(codes) {
+  $("#tfaBox").innerHTML = `<p><b>Codici di recupero</b>: ognuno vale una volta sola, se perdi il telefono. Salvali ora, non verranno più mostrati.</p>
+    <ol class="recovery-codes">${codes.map((c) => `<li><code>${esc(c)}</code></li>`).join("")}</ol>
+    <div class="form-actions"><button type="button" class="btn ghost" id="tfaCopy">Copia</button><button type="button" class="btn primary" id="tfaDone">Li ho salvati</button></div>`;
+  $("#tfaCopy").addEventListener("click", () => copyText(codes.join("\n"), "Codici copiati"));
+  $("#tfaDone").addEventListener("click", () => { if (state.reloadAfterCodes) location.reload(); else renderTfa(); });
 }
 async function logout() {
   try { await api("/api/logout", { method: "POST" }); } catch {}
@@ -1622,6 +2167,13 @@ function connect() {
     else if (msg.type === "dispatch") onDispatch(msg.dispatch);
     else if (msg.type === "notices") onNotices(msg.account);
     else if (msg.type === "presence") { state.operators = msg.operators || []; renderHome(); }
+    else if (msg.type === "node") { renderNodeBar(msg.node); if (state.view === "admin") renderNodeInfo(msg.node); }
+    else if (msg.type === "reload") location.reload();
+    else if (msg.type === "incident") {
+      const i = msg.incident;
+      if (i && i.source !== "manuale" && i.status === "da_valutare") toast(`Sicurezza: ${i.title}`);
+      if (!$("#sec-incidents").classList.contains("hidden") && $("#sec-incidents").classList.contains("active") && state.view === "admin") loadIncidents().catch(() => {});
+    }
     else if (msg.type === "journal") {
       if (!state.journal.some((j) => j.id === msg.entry.id)) state.journal.unshift(msg.entry);
       renderFeed();
@@ -1823,8 +2375,6 @@ $("#partAdd").addEventListener("click", () => {
 });
 $("#logSearch").addEventListener("input", renderAll);
 $("#logAlarms").addEventListener("change", renderAll);
-$("#rxUnknown").addEventListener("change", (e) => saveRx({ accept_unknown: e.target.checked }));
-$("#rxBan").addEventListener("change", (e) => saveRx({ ban_enabled: e.target.checked }));
 $("#ctAdd").addEventListener("click", () => {
   const tr = ctRow();
   $("#ctRows").appendChild(tr);
@@ -1833,18 +2383,9 @@ $("#ctAdd").addEventListener("click", () => {
 $("#repForm").addEventListener("submit", runReport);
 $("#repCsv").addEventListener("click", () => { location.href = `/api/report.csv?${repParams()}`; });
 $("#repPrint").addEventListener("click", () => window.print());
-$("#userNew").addEventListener("click", () => openUser(null));
-$("#userCancel").addEventListener("click", () => $("#userEditor").classList.add("hidden"));
-$("#userForm").addEventListener("submit", saveUser);
-$("#userDelete").addEventListener("click", deleteUser);
-$("#sub-notify").addEventListener("submit", saveSettings);
-$("#setTest").addEventListener("click", testSettings);
-$("#auditUser").addEventListener("change", () => loadAudit().catch((e) => toast(e.message)));
-$("#backupNow").addEventListener("click", async () => {
-  try { await api("/api/backups", { method: "POST" }); toast("Backup creato"); loadBackups(); } catch (err) { toast(err.message); }
-});
 $("#userBtn").addEventListener("click", openMe);
 $("#meClose").addEventListener("click", () => $("#meSheet").classList.add("hidden"));
+$("#mfaBarBtn").addEventListener("click", () => { openMe(); $("#tfaBox").scrollIntoView({ block: "center" }); });
 $("#meForm").addEventListener("submit", changePassword);
 $("#logout").addEventListener("click", logout);
 $("#railOut").addEventListener("click", () => { if (confirm("Uscire dalla centrale?")) logout(); });
@@ -1964,6 +2505,7 @@ setTheme(state.theme);
       state.centerName = m.center_name || "";
       if (state.centerName) VIEW_INFO.home[1] = `${state.centerName} · Veglio`;
       setPatrols(m.patrols);
+      state.meta = m;
     })]);
   } catch { return; }
   state.outcomes = state.outcomesAll;   // nelle liste mostra anche "chiuso in blocco"
@@ -1975,8 +2517,11 @@ setTheme(state.theme);
     $(id).textContent = initials(name);
     $(id).classList.add(avColor(state.me.username));
   }
-  document.querySelectorAll(".admin-only").forEach((el) => el.classList.toggle("hidden", !isAdmin()));
-  document.querySelectorAll(".staff-only").forEach((el) => el.classList.toggle("hidden", !isStaff()));
+  applyPerms();
+  state.permissions = state.meta.permissions || [];
+  state.pwMin = 12;
+  renderNodeBar(state.meta.node);
+  if (state.me.mfa_required) showMfaRequired();
   initReport();
   // ?vista=... arriva dalle scorciatoie dell'app installata (menu Start / barra delle applicazioni)
   const wanted = new URLSearchParams(location.search).get("vista");

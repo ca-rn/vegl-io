@@ -9,7 +9,7 @@
 	encode zstd gzip
 	reverse_proxy 127.0.0.1:{$WEB_PORT}
 	header {
-		Strict-Transport-Security "max-age=31536000"
+		Strict-Transport-Security "max-age=31536000; includeSubDomains"
 		-Server
 	}
 	log {

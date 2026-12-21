@@ -165,6 +165,7 @@ class CentraleTest(AioHTTPTestCase):
         cfgfile.write_text('[storage]\ndb = "t.db"\n')
         self.cfg = Config(str(cfgfile))
         self.store = Store(self.cfg.db)
+        self.store.set_settings({"mfa_privileged": False})
         self.store.create_user("capo", auth.hash_password("password-capo"), "admin", "Capo Turno")
         self.store.create_user("oper", auth.hash_password("password-oper"), "operator", "Mario Rossi")
         self.rx = Receiver(self.cfg, self.store)

@@ -22,11 +22,17 @@ let data = { items: [], recent: [] };
 let known = null;         // id degli allarmi già visti (per il segnale acustico sui nuovi)
 let page = 0, pages = 1;
 
+// chi sta guardando: il nome del monitor abbinato o dell'utente
+fetch("/api/me", { cache: "no-store" }).then((r) => (r.ok ? r.json() : null)).then((m) => {
+  if (m) document.querySelector(".brand .sub").textContent = `Sinottico · ${m.full_name || m.username}`;
+}).catch(() => {});
+
 /* ------------------------------------------------------------ dati */
 async function load() {
   try {
     const r = await fetch("/api/synoptic", { cache: "no-store" });
-    if (r.status === 401) { location.href = "./"; return; }
+    if (r.status === 401) { location.href = "./"; return; }       // monitor revocato o sessione scaduta
+    if (r.status === 403) { location.href = "/"; return; }            // serve la doppia verifica o il permesso
     if (!r.ok) throw new Error(r.status);
     data = await r.json();
     const ids = new Set(data.items.flatMap((i) => i.alarms.map((a) => a.id)));
