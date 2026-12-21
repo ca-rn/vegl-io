@@ -2,10 +2,10 @@
 # Veglio — installazione veloce su un server Linux (Ubuntu, Debian, ecc.) con Docker.
 # Copyright (c) 2026 CA-RN.COM - Software gratuito, vedi LICENSE.
 #
-#   curl -fsSL https://raw.githubusercontent.com/ca-rn/veglio/main/install.sh | sudo bash
+#   curl -fsSL https://raw.githubusercontent.com/ca-rn/vegl-io/main/install.sh | sudo bash
 #
 # Con HTTPS e ricezione email (il dominio deve già puntare all'IP del server):
-#   curl -fsSL https://raw.githubusercontent.com/ca-rn/veglio/main/install.sh | sudo bash -s -- --domain allarmi.tuodominio.it --email
+#   curl -fsSL https://raw.githubusercontent.com/ca-rn/vegl-io/main/install.sh | sudo bash -s -- --domain allarmi.tuodominio.it --email
 #
 # Opzioni:
 #   --domain NOME   pagina in HTTPS con certificato Let's Encrypt automatico (porte 80 e 443)
@@ -15,7 +15,7 @@
 # Rilanciato su un'installazione esistente la aggiorna: configurazione e dati restano.
 set -euo pipefail
 
-REPO="${VEGLIO_REPO:-https://github.com/ca-rn/veglio.git}"
+REPO="${VEGLIO_REPO:-https://github.com/ca-rn/vegl-io.git}"
 BRANCH="main"; DIR="/opt/veglio"; DOMAIN=""; EMAIL=0
 
 while [[ $# -gt 0 ]]; do

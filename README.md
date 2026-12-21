@@ -10,18 +10,18 @@ Riceve gli allarmi dalle centrali in **SIA DC-09** e dalle **telecamere via emai
 e li fa gestire agli operatori da **browser, telefono e PC**.
 
 [![Gratuito](https://img.shields.io/badge/licenza-gratuita-2ea44f?style=flat-square)](LICENSE)
-[![Release](https://img.shields.io/github/v/release/ca-rn/veglio?style=flat-square&label=versione&color=0e151c)](https://github.com/ca-rn/veglio/releases/latest)
+[![Release](https://img.shields.io/github/v/release/ca-rn/vegl-io?style=flat-square&label=versione&color=0e151c)](https://github.com/ca-rn/vegl-io/releases/latest)
 [![Docker](https://img.shields.io/badge/Docker-pronto-2496ED?style=flat-square&logo=docker&logoColor=white)](#-installazione)
 [![Python](https://img.shields.io/badge/Python-3.11+-3776AB?style=flat-square&logo=python&logoColor=white)](#)
-[![Windows](https://img.shields.io/badge/app-Windows-0078D4?style=flat-square&logo=windows&logoColor=white)](https://github.com/ca-rn/veglio/releases/latest)
+[![Windows](https://img.shields.io/badge/app-Windows-0078D4?style=flat-square&logo=windows&logoColor=white)](https://github.com/ca-rn/vegl-io/releases/latest)
 
-[**▶ Prova la demo**](https://ca-rn.github.io/veglio/) · [**Installazione**](#-installazione) · [**Funzioni**](#-funzioni) · [**Configurazione**](#%EF%B8%8F-configurazione) · [**App**](#-app) · [**Licenza**](#-licenza)
+[**▶ Prova la demo**](https://ca-rn.github.io/vegl-io/) · [**Installazione**](#-installazione) · [**Funzioni**](#-funzioni) · [**Configurazione**](#%EF%B8%8F-configurazione) · [**App**](#-app) · [**Licenza**](#-licenza)
 
 <br>
 
-<a href="https://ca-rn.github.io/veglio/"><img src="docs/img/cruscotto.png" alt="Il cruscotto di Veglio con un allarme incendio aperto" width="900"></a>
+<a href="https://ca-rn.github.io/vegl-io/"><img src="docs/img/cruscotto.png" alt="Il cruscotto di Veglio con un allarme incendio aperto" width="900"></a>
 
-<sub>Il cruscotto: il riquadro in alto si accende di rosso finché ci sono allarmi aperti. <a href="https://ca-rn.github.io/veglio/">Provalo nel browser</a>, con dati finti.</sub>
+<sub>Il cruscotto: il riquadro in alto si accende di rosso finché ci sono allarmi aperti. <a href="https://ca-rn.github.io/vegl-io/">Provalo nel browser</a>, con dati finti.</sub>
 
 </div>
 
@@ -100,7 +100,7 @@ e li fa gestire agli operatori da **browser, telefono e PC**.
 <p align="center"><img src="docs/img/telefono.jpg" alt="Veglio sul telefono" width="260"><br><sub>Sul telefono, installabile come app con le notifiche push.</sub></p>
 
 > [!NOTE]
-> **Demo online:** [ca-rn.github.io/veglio](https://ca-rn.github.io/veglio/) apre la pagina vera con impianti e allarmi finti. Puoi prendere in carico e chiudere gli allarmi e scrivere nel diario, e ogni tanto ne arriva uno nuovo. Non serve un account e non viene salvato nulla.
+> **Demo online:** [ca-rn.github.io/vegl-io](https://ca-rn.github.io/vegl-io/) apre la pagina vera con impianti e allarmi finti. Puoi prendere in carico e chiudere gli allarmi e scrivere nel diario, e ogni tanto ne arriva uno nuovo. Non serve un account e non viene salvato nulla.
 
 ---
 
@@ -110,13 +110,13 @@ Su un server o VPS **Linux** (Ubuntu, Debian…) basta un comando. Installa Dock
 lo avvia e alla fine **mostra la password del primo amministratore**.
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/ca-rn/veglio/main/install.sh | sudo bash
+curl -fsSL https://raw.githubusercontent.com/ca-rn/vegl-io/main/install.sh | sudo bash
 ```
 
 Con **HTTPS** e **ricezione email** (il dominio deve già puntare all'IP del server):
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/ca-rn/veglio/main/install.sh | sudo bash -s -- --domain allarmi.tuodominio.it --email
+curl -fsSL https://raw.githubusercontent.com/ca-rn/vegl-io/main/install.sh | sudo bash -s -- --domain allarmi.tuodominio.it --email
 ```
 
 Per **aggiornare** si rilancia lo stesso comando: configurazione e dati restano.
@@ -125,7 +125,7 @@ Per **aggiornare** si rilancia lo stesso comando: configurazione e dati restano.
 <summary><b>Installazione manuale con Docker</b></summary>
 
 ```bash
-git clone https://github.com/ca-rn/veglio.git
+git clone https://github.com/ca-rn/vegl-io.git
 cd veglio
 mkdir -p config && cp config.example.toml config/config.toml
 sudo docker compose up -d --build
@@ -243,7 +243,7 @@ e senza poter modificare nulla.
 
 | | |
 |:--|:--|
-| **Windows** | scarica [Veglio-Windows.zip](https://github.com/ca-rn/veglio/releases/latest), estrai e avvia `Veglio.exe`. È una finestra sua, senza barre del browser. Chiede l'indirizzo della centrale e si installa senza permessi di amministratore. Chiudendo la finestra resta vicino all'orologio e al primo allarme nuovo si riapre da sola. Ha anche il sinottico a schermo intero. |
+| **Windows** | scarica [Veglio-Windows.zip](https://github.com/ca-rn/vegl-io/releases/latest), estrai e avvia `Veglio.exe`. È una finestra sua, senza barre del browser. Chiede l'indirizzo della centrale e si installa senza permessi di amministratore. Chiudendo la finestra resta vicino all'orologio e al primo allarme nuovo si riapre da sola. Ha anche il sinottico a schermo intero. |
 | **iPhone · Android** | apri la pagina e scegli *Aggiungi alla schermata Home*; attiva le notifiche dal menu utente |
 | **PC (Edge · Chrome)** | pulsante *Installa app* in alto nella pagina |
 
