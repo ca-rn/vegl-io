@@ -1,5 +1,5 @@
 "use strict";
-if (localStorage.getItem("theme") === "dark") document.documentElement.dataset.theme = "dark";
+document.documentElement.dataset.theme = localStorage.getItem("theme") === "light" ? "light" : "dark";
 const form = document.getElementById("login");
 const err = document.getElementById("err");
 // il nome della centrale che usa Veglio (impostato in Gestione)

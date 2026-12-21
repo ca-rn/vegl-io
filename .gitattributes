@@ -3,4 +3,5 @@
 *.cs text eol=crlf
 *.png binary
 *.ico binary
-
+*.dll binary
+*.jpg binary

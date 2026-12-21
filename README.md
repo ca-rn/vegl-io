@@ -10,12 +10,18 @@ Riceve gli allarmi dalle centrali in **SIA DC-09** e dalle **telecamere via emai
 e li fa gestire agli operatori da **browser, telefono e PC**.
 
 [![Gratuito](https://img.shields.io/badge/licenza-gratuita-2ea44f?style=flat-square)](LICENSE)
-[![Release](https://img.shields.io/github/v/release/ca-rn/veglio?style=flat-square&label=versione&color=10302a)](https://github.com/ca-rn/veglio/releases/latest)
+[![Release](https://img.shields.io/github/v/release/ca-rn/veglio?style=flat-square&label=versione&color=0e151c)](https://github.com/ca-rn/veglio/releases/latest)
 [![Docker](https://img.shields.io/badge/Docker-pronto-2496ED?style=flat-square&logo=docker&logoColor=white)](#-installazione)
 [![Python](https://img.shields.io/badge/Python-3.11+-3776AB?style=flat-square&logo=python&logoColor=white)](#)
 [![Windows](https://img.shields.io/badge/app-Windows-0078D4?style=flat-square&logo=windows&logoColor=white)](https://github.com/ca-rn/veglio/releases/latest)
 
-[**Installazione**](#-installazione) · [**Funzioni**](#-funzioni) · [**Configurazione**](#%EF%B8%8F-configurazione) · [**App**](#-app) · [**Licenza**](#-licenza)
+[**▶ Prova la demo**](https://ca-rn.github.io/veglio/) · [**Installazione**](#-installazione) · [**Funzioni**](#-funzioni) · [**Configurazione**](#%EF%B8%8F-configurazione) · [**App**](#-app) · [**Licenza**](#-licenza)
+
+<br>
+
+<a href="https://ca-rn.github.io/veglio/"><img src="docs/img/cruscotto.png" alt="Il cruscotto di Veglio con un allarme incendio aperto" width="900"></a>
+
+<sub>Il cruscotto: il riquadro in alto si accende di rosso finché ci sono allarmi aperti. <a href="https://ca-rn.github.io/veglio/">Provalo nel browser</a>, con dati finti.</sub>
 
 </div>
 
@@ -67,6 +73,34 @@ e li fa gestire agli operatori da **browser, telefono e PC**.
                                                   ├──►  Veglio  ──►  operatori: browser · app Windows · iPhone/Android
  Telecamere e NVR ──── email + foto · porta 587 ─┘   (Docker)    ──►  monitor sinottico in sala
 ```
+
+---
+
+## 🖼️ Com'è fatto
+
+<table>
+<tr>
+<td width="50%"><img src="docs/img/allarmi.png" alt="Elenco degli allarmi aperti"></td>
+<td width="50%"><img src="docs/img/gestione-allarme.png" alt="Gestione di un allarme con le foto della telecamera"></td>
+</tr>
+<tr>
+<td><b>Allarmi</b> in ordine di gravità: ogni riga ha il colore del tipo di evento e lampeggia finché nessuno la prende in carico.</td>
+<td><b>Gestione dell'allarme</b>: procedura, parola d'ordine, foto della telecamera, pattuglia, cronologia ed esito.</td>
+</tr>
+<tr>
+<td><img src="docs/img/sinottico.png" alt="Sinottico per il monitor della sala"></td>
+<td><img src="docs/img/impianti.png" alt="Elenco degli impianti"></td>
+</tr>
+<tr>
+<td><b>Sinottico</b> per il monitor della sala o un Raspberry: ogni impianto è una spia, senza login.</td>
+<td><b>Impianti</b> con stato in tempo reale, inserimento e allarmi aperti.</td>
+</tr>
+</table>
+
+<p align="center"><img src="docs/img/telefono.jpg" alt="Veglio sul telefono" width="260"><br><sub>Sul telefono, installabile come app con le notifiche push.</sub></p>
+
+> [!NOTE]
+> **Demo online:** [ca-rn.github.io/veglio](https://ca-rn.github.io/veglio/) apre la pagina vera con impianti e allarmi finti. Puoi prendere in carico e chiudere gli allarmi e scrivere nel diario, e ogni tanto ne arriva uno nuovo. Non serve un account e non viene salvato nulla.
 
 ---
 
@@ -209,7 +243,7 @@ e senza poter modificare nulla.
 
 | | |
 |:--|:--|
-| **Windows** | scarica [Veglio-Windows.zip](https://github.com/ca-rn/veglio/releases/latest), estrai e avvia `Veglio.exe`: chiede l'indirizzo della centrale e si installa senza permessi di amministratore |
+| **Windows** | scarica [Veglio-Windows.zip](https://github.com/ca-rn/veglio/releases/latest), estrai e avvia `Veglio.exe`. È una finestra sua, senza barre del browser. Chiede l'indirizzo della centrale e si installa senza permessi di amministratore. Chiudendo la finestra resta vicino all'orologio e al primo allarme nuovo si riapre da sola. Ha anche il sinottico a schermo intero. |
 | **iPhone · Android** | apri la pagina e scegli *Aggiungi alla schermata Home*; attiva le notifiche dal menu utente |
 | **PC (Edge · Chrome)** | pulsante *Installa app* in alto nella pagina |
 
@@ -220,7 +254,8 @@ e senza poter modificare nulla.
 windows\build.cmd
 ```
 
-Usa il compilatore C# già presente in Windows: nessun download.
+Usa il compilatore C# già presente in Windows. Le librerie WebView2 di Microsoft (pacchetto NuGet `Microsoft.Web.WebView2`,
+licenza in `windows/lib/LICENSE.txt`) sono già in `windows/lib`. Il motore WebView2 è incluso in Windows 10 e 11.
 
 </details>
 
@@ -234,6 +269,9 @@ python3 tools/simula_centrale.py --port 10001  # invia un allarme SIA DC-09
 python3 -m unittest discover -s tests          # test
 ```
 
+La **demo online** si rigenera dalla centrale dimostrativa con `tools/pages_demo.py` (istruzioni nel file) e si
+pubblica dalla cartella `docs/` con GitHub Pages.
+
 <details>
 <summary><b>Struttura del progetto</b></summary>
 
@@ -246,7 +284,8 @@ python3 -m unittest discover -s tests          # test
 | `siaip/static/` | pagina web, sinottico e web app |
 | `windows/` | app per Windows |
 | `deploy/` | Docker, Caddy, systemd, kiosk per Raspberry |
-| `tools/` | demo e simulatore di centrale |
+| `tools/` | demo, simulatore di centrale, generatore della demo online |
+| `docs/` | demo online (GitHub Pages) e immagini di questa pagina |
 
 </details>
 

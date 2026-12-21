@@ -1,0 +1,33 @@
+<!DOCTYPE html>
+<html lang="it" translate="no">
+<head>
+<meta name="google" content="notranslate">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0e151c">
+<title>Sinottico · Veglio</title>
+<link rel="icon" href="static/icon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="static/sinottico.css">
+</head>
+<body>
+<header class="top">
+  <div class="brand"><span id="dot" class="dot" title="Collegamento"></span><b>Veglio</b><span class="sub">Sinottico</span></div>
+  <div id="counters" class="counters"></div>
+  <div class="clock"><b id="time">--:--</b><span id="date"></span></div>
+</header>
+<div id="lost" class="lost hidden">Collegamento al server perso · riprovo…</div>
+<main id="board" class="board"></main>
+<footer class="ticker"><span class="tlabel">Ultimi eventi</span><div id="recent" class="recent"></div></footer>
+
+<div id="detail" class="detail hidden" role="dialog">
+  <div class="dbox">
+    <h2 id="dTitle"></h2>
+    <div id="dBody"></div>
+    <p class="dhint">Tocca per chiudere</p>
+  </div>
+</div>
+<script src="static/demo-data.js"></script>
+<script src="static/demo-mock.js"></script>
+<script src="static/sinottico.js"></script>
+</body>
+</html>

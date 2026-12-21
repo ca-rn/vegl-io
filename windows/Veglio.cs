@@ -1,13 +1,17 @@
-// Veglio per Windows: apre la centrale in una finestra sua (motore di Edge), resta vicino all'orologio,
-// si avvia con Windows e riapre la finestra se viene chiusa per sbaglio, così gli allarmi non si perdono.
-// Si compila con il compilatore C# già presente in Windows (vedi windows\build.cmd): nessuna libreria da scaricare.
+﻿// Veglio per Windows: la centrale in una finestra sua (motore WebView2 di Windows, niente barre del browser),
+// resta vicino all'orologio, si avvia con Windows e chiudendo la finestra continua a ricevere gli allarmi.
+// Si compila con il compilatore C# già presente in Windows: vedi windows\build.cmd.
 using System;
 using System.Diagnostics;
 using System.Drawing;
 using System.IO;
 using System.Runtime.InteropServices;
+using System.Text.RegularExpressions;
 using System.Threading;
+using System.Threading.Tasks;
 using System.Windows.Forms;
+using Microsoft.Web.WebView2.Core;
+using Microsoft.Web.WebView2.WinForms;
 using Microsoft.Win32;
 
 [assembly: System.Reflection.AssemblyTitle("Veglio")]
@@ -15,32 +19,29 @@ using Microsoft.Win32;
 [assembly: System.Reflection.AssemblyDescription("Veglio - centrale di ricezione allarmi")]
 [assembly: System.Reflection.AssemblyCompany("CA-RN.COM")]
 [assembly: System.Reflection.AssemblyCopyright("Copyright (c) 2026 CA-RN.COM")]
-[assembly: System.Reflection.AssemblyVersion("1.0.0.0")]
-[assembly: System.Reflection.AssemblyFileVersion("1.0.0.0")]
+[assembly: System.Reflection.AssemblyVersion("1.1.0.0")]
+[assembly: System.Reflection.AssemblyFileVersion("1.1.0.0")]
 
 namespace Veglio
 {
     static class Program
     {
-        const string AppName = "Veglio";
+        public const string AppName = "Veglio";
+        public const string Version = "1.1.0";
         const string RunKey = @"Software\Microsoft\Windows\CurrentVersion\Run";
-        static readonly string DataDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), AppName);
+        public static readonly string DataDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), AppName);
         static readonly string InstallDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Programs", AppName);
         static readonly string ConfigFile = Path.Combine(DataDir, "veglio.ini");
-        static readonly string ProfileDir = Path.Combine(DataDir, "Edge");
+        static readonly string[] Payload = { "Veglio.exe", "Microsoft.Web.WebView2.Core.dll", "Microsoft.Web.WebView2.WinForms.dll", "WebView2Loader.dll" };
+        public static readonly Color Night = Color.FromArgb(14, 21, 28);
 
-        static NotifyIcon tray;
-        static Process edge;
-        static string serverUrl = "";
-        static bool keepOpen = true;
+        public static string ServerUrl = "";
+        public static bool HideOnClose = true;
+        public static string Bounds = "";
+        public static NotifyIcon Tray;
+        public static MainForm MainWindow;
+        static CoreWebView2Environment env;
         static bool quitting;
-        static DateTime lastStart = DateTime.MinValue;
-        static int quickExits;
-        static SynchronizationContext ui;
-
-        [DllImport("user32.dll")] static extern bool ShowWindow(IntPtr h, int cmd);
-        [DllImport("user32.dll")] static extern bool SetForegroundWindow(IntPtr h);
-        [DllImport("user32.dll")] static extern bool IsIconic(IntPtr h);
 
         [STAThread]
         static void Main(string[] args)
@@ -50,7 +51,6 @@ namespace Veglio
             {
                 if (Array.IndexOf(args, "--uninstall") >= 0)
                 {
-                    // dalle "App installate" di Windows
                     if (!first)
                     {
                         MessageBox.Show("Chiudi prima Veglio (icona vicino all'orologio → Esci), poi ripeti la disinstallazione.",
@@ -69,23 +69,49 @@ namespace Veglio
                 LoadConfig();
 
                 if (!IsInstalled() && Array.IndexOf(args, "--portable") < 0 && OfferInstall()) return;
+                if (string.IsNullOrEmpty(ServerUrl) && !AskServer()) return;
 
-                if (string.IsNullOrEmpty(serverUrl) && !AskServer()) return;
-
-                ui = new WindowsFormsSynchronizationContext();
-                SynchronizationContext.SetSynchronizationContext(ui);
                 BuildTray();
-
-                // un secondo avvio (icona sul desktop, menu Start) mostra la finestra già aperta
-                var t = new Thread(() => { while (true) { wake.WaitOne(); ui.Post(_ => ShowApp(), null); } });
+                MainWindow = new MainForm();
+                var ui = SynchronizationContext.Current ?? new WindowsFormsSynchronizationContext();
+                var t = new Thread(() => { while (true) { wake.WaitOne(); ui.Post(_ => ShowMain(), null); } });
                 t.IsBackground = true;
                 t.Start();
 
                 bool minimized = Array.IndexOf(args, "--minimized") >= 0;
-                StartEdge(minimized ? ProcessWindowStyle.Minimized : ProcessWindowStyle.Normal, "/");
+                if (minimized) { MainWindow.WindowState = FormWindowState.Minimized; MainWindow.ShowInTaskbar = true; }
+                MainWindow.Show();
                 Application.Run();
                 GC.KeepAlive(mutex);
             }
+        }
+
+        // ------------------------------------------------------------ motore WebView2 condiviso tra le finestre
+        public static async Task<CoreWebView2Environment> Engine()
+        {
+            if (env != null) return env;
+            var opt = new CoreWebView2EnvironmentOptions("--autoplay-policy=no-user-gesture-required --disable-features=Translate");
+            opt.Language = "it-IT";
+            env = await CoreWebView2Environment.CreateAsync(null, Path.Combine(DataDir, "WebView2"), opt);
+            return env;
+        }
+
+        public static string RuntimeVersion()
+        {
+            try { return CoreWebView2Environment.GetAvailableBrowserVersionString(); } catch { return null; }
+        }
+
+        public static void MissingRuntime()
+        {
+            if (MessageBox.Show("Per mostrare la centrale serve Microsoft Edge WebView2, già presente in Windows 10 e 11 aggiornati.\n\n" +
+                    "Vuoi aprire la pagina di Microsoft per installarlo?", AppName, MessageBoxButtons.YesNo, MessageBoxIcon.Warning) == DialogResult.Yes)
+                OpenExternal("https://go.microsoft.com/fwlink/p/?LinkId=2124703");
+            Quit();
+        }
+
+        public static void OpenExternal(string url)
+        {
+            try { Process.Start(new ProcessStartInfo(url) { UseShellExecute = true }); } catch { }
         }
 
         // ------------------------------------------------------------ impostazioni
@@ -95,7 +121,7 @@ namespace Veglio
             {
                 // l'indirizzo può arrivare da un file veglio-url.txt accanto all'exe (comodo per distribuirla già pronta)
                 string near = Path.Combine(Path.GetDirectoryName(Application.ExecutablePath), "veglio-url.txt");
-                if (File.Exists(near)) serverUrl = NormalizeUrl(File.ReadAllText(near));
+                if (File.Exists(near)) ServerUrl = NormalizeUrl(File.ReadAllText(near));
                 return;
             }
             foreach (string line in File.ReadAllLines(ConfigFile))
@@ -103,14 +129,19 @@ namespace Veglio
                 int i = line.IndexOf('=');
                 if (i < 0) continue;
                 string k = line.Substring(0, i).Trim(), v = line.Substring(i + 1).Trim();
-                if (k == "url") serverUrl = NormalizeUrl(v);
-                if (k == "keep_open") keepOpen = v != "0";
+                if (k == "url") ServerUrl = NormalizeUrl(v);
+                if (k == "hide_on_close" || k == "keep_open") HideOnClose = v != "0";
+                if (k == "bounds") Bounds = v;
             }
         }
 
-        static void SaveConfig()
+        public static void SaveConfig()
         {
-            File.WriteAllLines(ConfigFile, new[] { "url=" + serverUrl, "keep_open=" + (keepOpen ? "1" : "0") });
+            try
+            {
+                File.WriteAllLines(ConfigFile, new[] { "url=" + ServerUrl, "hide_on_close=" + (HideOnClose ? "1" : "0"), "bounds=" + Bounds });
+            }
+            catch { }
         }
 
         static string NormalizeUrl(string s)
@@ -123,114 +154,54 @@ namespace Veglio
             return Uri.TryCreate(s, UriKind.Absolute, out u) ? u.GetLeftPart(UriPartial.Authority) : "";
         }
 
-        static bool AskServer()
+        public static bool AskServer()
         {
-            string value = serverUrl.Length > 0 ? serverUrl : "https://";
+            string value = ServerUrl.Length > 0 ? ServerUrl : "https://";
             while (true)
             {
                 if (!InputBox("Veglio", "Indirizzo della centrale (quello che apri nel browser):", ref value)) return false;
                 string url = NormalizeUrl(value);
-                if (url.Length > 0) { serverUrl = url; SaveConfig(); return true; }
+                if (url.Length > 0) { ServerUrl = url; SaveConfig(); return true; }
                 MessageBox.Show("Indirizzo non valido. Esempio: https://allarmi.miodominio.it", AppName, MessageBoxButtons.OK, MessageBoxIcon.Warning);
             }
         }
 
-        // ------------------------------------------------------------ finestra della centrale (motore di Edge)
-        static string FindEdge()
+        public static bool SameServer(string url)
         {
-            foreach (var hive in new[] { Registry.CurrentUser, Registry.LocalMachine })
-            {
-                using (var k = hive.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\App Paths\msedge.exe"))
-                {
-                    if (k != null)
-                    {
-                        string p = k.GetValue("") as string;
-                        if (!string.IsNullOrEmpty(p) && File.Exists(p)) return p;
-                    }
-                }
-            }
-            foreach (var env in new[] { "ProgramFiles(x86)", "ProgramFiles", "LocalAppData" })
-            {
-                string root = Environment.GetEnvironmentVariable(env);
-                if (string.IsNullOrEmpty(root)) continue;
-                string p = Path.Combine(root, @"Microsoft\Edge\Application\msedge.exe");
-                if (File.Exists(p)) return p;
-            }
-            return null;
+            Uri u;
+            return Uri.TryCreate(url, UriKind.Absolute, out u) && string.Equals(u.GetLeftPart(UriPartial.Authority), ServerUrl, StringComparison.OrdinalIgnoreCase);
         }
 
-        static void StartEdge(ProcessWindowStyle style, string path)
+        // ------------------------------------------------------------ finestre
+        public static void ShowMain()
         {
-            string exe = FindEdge();
-            if (exe == null)
-            {
-                MessageBox.Show("Microsoft Edge non è installato: serve per mostrare la centrale.", AppName, MessageBoxButtons.OK, MessageBoxIcon.Error);
-                Quit();
-                return;
-            }
-            var psi = new ProcessStartInfo(exe,
-                "--app=\"" + serverUrl + path + "\" --user-data-dir=\"" + ProfileDir + "\" --no-first-run --no-default-browser-check " +
-                "--window-size=1440,920 --disable-features=Translate --autoplay-policy=no-user-gesture-required");
-            psi.UseShellExecute = false;
-            psi.WindowStyle = style;
-            try
-            {
-                var p = Process.Start(psi);
-                if (path != "/") return;                  // il sinottico è una finestra in più, non la principale
-                edge = p;
-                lastStart = DateTime.Now;
-                edge.EnableRaisingEvents = true;
-                edge.Exited += (s, e) => ui.Post(_ => OnEdgeExit(), null);
-            }
-            catch (Exception ex)
-            {
-                MessageBox.Show("Non riesco ad aprire la centrale: " + ex.Message, AppName, MessageBoxButtons.OK, MessageBoxIcon.Error);
-            }
+            if (MainWindow == null || MainWindow.IsDisposed) MainWindow = new MainForm();
+            MainWindow.ShowInTaskbar = true;
+            MainWindow.Show();
+            if (MainWindow.WindowState == FormWindowState.Minimized) MainWindow.WindowState = FormWindowState.Normal;
+            MainWindow.Activate();
         }
 
-        static void OnEdgeExit()
+        public static void ShowSynoptic()
         {
-            if (quitting) return;
-            // uscita immediata = la finestra è passata a un Edge già aperto con lo stesso profilo: non insistere
-            if ((DateTime.Now - lastStart).TotalSeconds < 5) { if (++quickExits >= 3) return; } else quickExits = 0;
-            if (!keepOpen) { edge = null; return; }
-            tray.ShowBalloonTip(4000, AppName, "La centrale resta attiva qui vicino all'orologio: gli allarmi continuano ad arrivare.", ToolTipIcon.Info);
-            var timer = new System.Windows.Forms.Timer();
-            timer.Interval = 1500;
-            timer.Tick += (s, e) => { timer.Stop(); timer.Dispose(); if (!quitting) StartEdge(ProcessWindowStyle.Minimized, "/"); };
-            timer.Start();
-        }
-
-        static void ShowApp()
-        {
-            if (edge != null && !edge.HasExited)
-            {
-                edge.Refresh();
-                IntPtr h = edge.MainWindowHandle;
-                if (h != IntPtr.Zero)
-                {
-                    ShowWindow(h, IsIconic(h) ? 9 : 5);  // SW_RESTORE / SW_SHOW
-                    SetForegroundWindow(h);
-                    return;
-                }
-            }
-            StartEdge(ProcessWindowStyle.Normal, "/");
+            var f = new SynopticForm();
+            f.Show();
         }
 
         // ------------------------------------------------------------ icona vicino all'orologio
         static void BuildTray()
         {
-            tray = new NotifyIcon();
-            try { tray.Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath); } catch { tray.Icon = SystemIcons.Shield; }
-            tray.Text = "Veglio - centrale allarmi (c) CA-RN.COM";
-            tray.Visible = true;
-            tray.DoubleClick += (s, e) => ShowApp();
+            Tray = new NotifyIcon();
+            try { Tray.Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath); } catch { Tray.Icon = SystemIcons.Shield; }
+            Tray.Text = "Veglio - centrale allarmi";
+            Tray.Visible = true;
+            Tray.MouseClick += (s, e) => { if (e.Button == MouseButtons.Left) ShowMain(); };
 
             var menu = new ContextMenuStrip();
-            var open = new ToolStripMenuItem("Apri Veglio", null, (s, e) => ShowApp());
+            var open = new ToolStripMenuItem("Apri Veglio", null, (s, e) => ShowMain());
             open.Font = new Font(open.Font, FontStyle.Bold);
             menu.Items.Add(open);
-            menu.Items.Add("Sinottico (schermo intero)", null, (s, e) => StartEdge(ProcessWindowStyle.Maximized, "/sinottico"));
+            menu.Items.Add("Sinottico a schermo intero", null, (s, e) => ShowSynoptic());
             menu.Items.Add(new ToolStripSeparator());
 
             var autostart = new ToolStripMenuItem("Avvia con Windows");
@@ -238,14 +209,14 @@ namespace Veglio
             autostart.Click += (s, e) => { SetAutostart(!autostart.Checked); autostart.Checked = IsAutostart(); };
             menu.Items.Add(autostart);
 
-            var keep = new ToolStripMenuItem("Riapri la finestra se viene chiusa");
-            keep.Checked = keepOpen;
-            keep.Click += (s, e) => { keepOpen = !keepOpen; keep.Checked = keepOpen; SaveConfig(); };
+            var keep = new ToolStripMenuItem("Chiudendo la finestra resta attiva qui");
+            keep.Checked = HideOnClose;
+            keep.Click += (s, e) => { HideOnClose = !HideOnClose; keep.Checked = HideOnClose; SaveConfig(); };
             menu.Items.Add(keep);
 
             menu.Items.Add("Cambia indirizzo della centrale…", null, (s, e) =>
             {
-                if (AskServer()) { CloseEdge(); StartEdge(ProcessWindowStyle.Normal, "/"); }
+                if (AskServer() && MainWindow != null && !MainWindow.IsDisposed) { MainWindow.GoHome(); ShowMain(); }
             });
             if (IsInstalled()) menu.Items.Add("Disinstalla Veglio…", null, (s, e) => Uninstall());
             menu.Items.Add(new ToolStripSeparator());
@@ -254,30 +225,16 @@ namespace Veglio
                 if (MessageBox.Show("Chiudendo Veglio questo PC non riceve più gli allarmi. Uscire?", AppName,
                         MessageBoxButtons.YesNo, MessageBoxIcon.Warning) == DialogResult.Yes) Quit();
             });
-            tray.ContextMenuStrip = menu;
+            Tray.ContextMenuStrip = menu;
         }
 
-        static void CloseEdge()
-        {
-            var p = edge;
-            edge = null;
-            if (p == null) return;
-            try
-            {
-                if (!p.HasExited)
-                {
-                    p.CloseMainWindow();
-                    if (!p.WaitForExit(4000)) p.Kill();
-                }
-            }
-            catch { }
-        }
+        public static bool Quitting { get { return quitting; } }
 
-        static void Quit()
+        public static void Quit()
         {
             quitting = true;
-            CloseEdge();
-            if (tray != null) tray.Visible = false;
+            if (MainWindow != null && !MainWindow.IsDisposed) { MainWindow.SaveBounds(); MainWindow.Close(); }
+            if (Tray != null) Tray.Visible = false;
             Application.Exit();
         }
 
@@ -314,9 +271,11 @@ namespace Veglio
             try
             {
                 Directory.CreateDirectory(InstallDir);
+                string here = Path.GetDirectoryName(Application.ExecutablePath);
+                foreach (string f in Payload)
+                    File.Copy(Path.Combine(here, f), Path.Combine(InstallDir, f), true);
                 string target = Path.Combine(InstallDir, "Veglio.exe");
-                File.Copy(Application.ExecutablePath, target, true);
-                string near = Path.Combine(Path.GetDirectoryName(Application.ExecutablePath), "veglio-url.txt");
+                string near = Path.Combine(here, "veglio-url.txt");
                 if (File.Exists(near) && !File.Exists(ConfigFile)) File.Copy(near, Path.Combine(InstallDir, "veglio-url.txt"), true);
 
                 MakeShortcut(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Programs), "Veglio.lnk"), target);
@@ -354,7 +313,7 @@ namespace Veglio
             using (var k = Registry.CurrentUser.CreateSubKey(UninstallKey))
             {
                 k.SetValue("DisplayName", "Veglio");
-                k.SetValue("DisplayVersion", "1.0.0");
+                k.SetValue("DisplayVersion", Version);
                 k.SetValue("Publisher", "CA-RN.COM");
                 k.SetValue("DisplayIcon", target + ",0");
                 k.SetValue("InstallLocation", InstallDir);
@@ -369,17 +328,17 @@ namespace Veglio
             if (MessageBox.Show("Disinstallare Veglio da questo computer?", AppName, MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes)
                 return;
             quitting = true;
-            CloseEdge();
+            if (MainWindow != null && !MainWindow.IsDisposed) MainWindow.Close();
             SetAutostart(false);
             try { File.Delete(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Programs), "Veglio.lnk")); } catch { }
             try { File.Delete(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory), "Veglio.lnk")); } catch { }
             try { Registry.CurrentUser.DeleteSubKeyTree(UninstallKey, false); } catch { }
-            // l'exe in uso si cancella dopo la chiusura, con un comando che aspetta qualche secondo
-            var psi = new ProcessStartInfo("cmd.exe", "/c ping 127.0.0.1 -n 4 >nul & rmdir /s /q \"" + InstallDir + "\" & rmdir /s /q \"" + DataDir + "\"");
+            // i file in uso si cancellano dopo la chiusura, con un comando che aspetta qualche secondo
+            var psi = new ProcessStartInfo("cmd.exe", "/c ping 127.0.0.1 -n 5 >nul & rmdir /s /q \"" + InstallDir + "\" & rmdir /s /q \"" + DataDir + "\"");
             psi.WindowStyle = ProcessWindowStyle.Hidden;
             psi.CreateNoWindow = true;
             Process.Start(psi);
-            if (tray != null) tray.Visible = false;
+            if (Tray != null) Tray.Visible = false;
             Application.Exit();
         }
 
@@ -407,6 +366,234 @@ namespace Veglio
                 value = box.Text;
                 return true;
             }
+        }
+    }
+
+    // ================================================================ finestra con la pagina della centrale
+    class PageForm : Form
+    {
+        protected readonly WebView2 web = new WebView2();
+        protected readonly string startPath;
+        readonly System.Windows.Forms.Timer retry = new System.Windows.Forms.Timer();
+
+        [DllImport("dwmapi.dll")] static extern int DwmSetWindowAttribute(IntPtr hwnd, int attr, ref int value, int size);
+
+        public PageForm(string path)
+        {
+            startPath = path;
+            Text = Program.AppName;
+            BackColor = Program.Night;
+            try { Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath); } catch { }
+            web.Dock = DockStyle.Fill;
+            web.DefaultBackgroundColor = Program.Night;
+            Controls.Add(web);
+            retry.Interval = 10000;
+            retry.Tick += (s, e) => { retry.Stop(); GoHome(); };
+            Load += async (s, e) => await Start();
+        }
+
+        protected override void OnHandleCreated(EventArgs e)
+        {
+            base.OnHandleCreated(e);
+            int dark = 1;   // barra del titolo scura come la pagina (Windows 10 20H1 e successivi)
+            try { DwmSetWindowAttribute(Handle, 20, ref dark, 4); } catch { }
+        }
+
+        async Task Start()
+        {
+            if (Program.RuntimeVersion() == null) { Program.MissingRuntime(); return; }
+            try
+            {
+                await web.EnsureCoreWebView2Async(await Program.Engine());
+            }
+            catch (Exception ex)
+            {
+                MessageBox.Show("Non riesco ad avviare la finestra della centrale: " + ex.Message, Program.AppName, MessageBoxButtons.OK, MessageBoxIcon.Error);
+                return;
+            }
+            var core = web.CoreWebView2;
+            core.Settings.AreDevToolsEnabled = false;
+            core.Settings.IsStatusBarEnabled = false;
+            core.Settings.AreBrowserAcceleratorKeysEnabled = true;
+            core.Settings.IsGeneralAutofillEnabled = false;
+            core.PermissionRequested += (s, e) =>
+            {
+                if (e.PermissionKind == CoreWebView2PermissionKind.Notifications && Program.SameServer(e.Uri))
+                    e.State = CoreWebView2PermissionState.Allow;
+            };
+            core.NewWindowRequested += (s, e) =>
+            {
+                e.Handled = true;
+                Uri u;
+                if (Program.SameServer(e.Uri) && Uri.TryCreate(e.Uri, UriKind.Absolute, out u) && u.AbsolutePath.StartsWith("/sinottico"))
+                    Program.ShowSynoptic();
+                else Program.OpenExternal(e.Uri);
+            };
+            core.NavigationStarting += (s, e) =>
+            {
+                // tutto ciò che non è la centrale (mappe, telefono, siti) si apre fuori, nel programma giusto
+                if (!e.Uri.StartsWith("data:") && !e.Uri.StartsWith("about:") && !Program.SameServer(e.Uri))
+                {
+                    e.Cancel = true;
+                    Program.OpenExternal(e.Uri);
+                }
+            };
+            core.NavigationCompleted += (s, e) =>
+            {
+                if (e.IsSuccess || e.WebErrorStatus == CoreWebView2WebErrorStatus.OperationCanceled) return;
+                web.NavigateToString(OfflinePage(e.WebErrorStatus.ToString()));
+                retry.Start();
+            };
+            core.DocumentTitleChanged += (s, e) => OnTitle(core.DocumentTitle);
+            Ready(core);
+            GoHome();
+        }
+
+        protected virtual void Ready(CoreWebView2 core) { }
+        protected virtual void OnTitle(string title) { }
+
+        public void GoHome()
+        {
+            if (web.CoreWebView2 != null) web.CoreWebView2.Navigate(Program.ServerUrl + startPath);
+        }
+
+        static string OfflinePage(string why)
+        {
+            return "<!doctype html><html lang=it><meta charset=utf-8><body style=\"margin:0;height:100vh;display:grid;place-items:center;" +
+                "background:#0e151c;color:#d1dae2;font:15px 'Segoe UI',sans-serif\"><div style=\"text-align:center;max-width:460px\">" +
+                "<div style=\"font:600 26px Bahnschrift,'Segoe UI';color:#edf2f6;margin-bottom:8px\">Centrale non raggiungibile</div>" +
+                "<p>Controlla la connessione a Internet. Veglio riprova da solo ogni 10 secondi.</p>" +
+                "<p style=\"color:#8796a5;font-size:13px\">" + Program.ServerUrl + " · " + why + "</p></div></body></html>";
+        }
+    }
+
+    // ---------------------------------------------------------------- finestra principale
+    class MainForm : PageForm
+    {
+        int lastAlarms = -1;
+        bool toldHidden;
+
+        [StructLayout(LayoutKind.Sequential)]
+        struct FLASHWINFO { public uint cbSize; public IntPtr hwnd; public uint dwFlags; public uint uCount; public uint dwTimeout; }
+        [DllImport("user32.dll")] static extern bool FlashWindowEx(ref FLASHWINFO pwfi);
+
+        public MainForm() : base("/")
+        {
+            MinimumSize = new Size(380, 520);
+            StartPosition = FormStartPosition.Manual;
+            var area = Screen.PrimaryScreen.WorkingArea;
+            Size = new Size(Math.Min(1440, area.Width - 40), Math.Min(920, area.Height - 40));
+            Location = new Point(area.Left + (area.Width - Width) / 2, area.Top + (area.Height - Height) / 2);
+            LoadBounds();
+            KeyPreview = true;
+        }
+
+        void LoadBounds()
+        {
+            var p = (Program.Bounds ?? "").Split(',');
+            int x, y, w, h;
+            if (p.Length < 4 || !int.TryParse(p[0], out x) || !int.TryParse(p[1], out y) || !int.TryParse(p[2], out w) || !int.TryParse(p[3], out h)) return;
+            var r = new Rectangle(x, y, w, h);
+            foreach (var s in Screen.AllScreens)
+                if (s.WorkingArea.IntersectsWith(r)) { Bounds = r; if (p.Length > 4 && p[4] == "max") WindowState = FormWindowState.Maximized; return; }
+        }
+
+        public void SaveBounds()
+        {
+            var r = WindowState == FormWindowState.Normal ? Bounds : RestoreBounds;
+            if (r.Width < 200) return;
+            Program.Bounds = r.X + "," + r.Y + "," + r.Width + "," + r.Height + (WindowState == FormWindowState.Maximized ? ",max" : "");
+            Program.SaveConfig();
+        }
+
+        protected override void Ready(CoreWebView2 core)
+        {
+            core.ContainsFullScreenElementChanged += (s, e) => SetFullScreen(core.ContainsFullScreenElement);
+        }
+
+        bool full; FormWindowState before;
+        void SetFullScreen(bool on)
+        {
+            if (on == full) return;
+            full = on;
+            if (on) { before = WindowState; FormBorderStyle = FormBorderStyle.None; WindowState = FormWindowState.Normal; WindowState = FormWindowState.Maximized; }
+            else { FormBorderStyle = FormBorderStyle.Sizable; WindowState = before; }
+        }
+
+        protected override void OnKeyDown(KeyEventArgs e)
+        {
+            if (e.KeyCode == Keys.F11) { SetFullScreen(!full); e.Handled = true; }
+            base.OnKeyDown(e);
+        }
+
+        // il titolo della pagina è "(3) Veglio" quando ci sono 3 allarmi aperti
+        protected override void OnTitle(string title)
+        {
+            var m = Regex.Match(title ?? "", @"^\((\d+)\)");
+            int n = m.Success ? int.Parse(m.Groups[1].Value) : 0;
+            Text = n > 0 ? "(" + n + ") " + Program.AppName + " - allarmi aperti" : Program.AppName;
+            string tip = n > 0 ? "Veglio - " + n + (n == 1 ? " allarme aperto" : " allarmi aperti") : "Veglio - nessun allarme aperto";
+            Program.Tray.Text = tip.Length > 63 ? tip.Substring(0, 63) : tip;
+            if (lastAlarms >= 0 && n > lastAlarms)
+            {
+                if (!Visible || WindowState == FormWindowState.Minimized)
+                {
+                    // allarme nuovo con la finestra nascosta: la riporta davanti
+                    Program.ShowMain();
+                }
+                else if (!ContainsFocus)
+                {
+                    var f = new FLASHWINFO { hwnd = Handle, dwFlags = 3 | 12, uCount = 0, dwTimeout = 0 };   // lampeggia finché non la guardi
+                    f.cbSize = (uint)Marshal.SizeOf(f);
+                    FlashWindowEx(ref f);
+                }
+            }
+            lastAlarms = n;
+        }
+
+        protected override void OnFormClosing(FormClosingEventArgs e)
+        {
+            SaveBounds();
+            if (!Program.Quitting && Program.HideOnClose && e.CloseReason == CloseReason.UserClosing)
+            {
+                // la X nasconde soltanto: la centrale resta collegata e riapre la finestra al prossimo allarme
+                e.Cancel = true;
+                Hide();
+                if (!toldHidden)
+                {
+                    toldHidden = true;
+                    Program.Tray.ShowBalloonTip(4000, Program.AppName,
+                        "Veglio resta attiva qui vicino all'orologio: al prossimo allarme la finestra si riapre da sola.", ToolTipIcon.Info);
+                }
+                return;
+            }
+            base.OnFormClosing(e);
+        }
+    }
+
+    // ---------------------------------------------------------------- sinottico a schermo intero
+    class SynopticForm : PageForm
+    {
+        public SynopticForm() : base("/sinottico")
+        {
+            Text = "Sinottico - Veglio";
+            FormBorderStyle = FormBorderStyle.None;
+            StartPosition = FormStartPosition.Manual;
+            var scr = Program.MainWindow != null && !Program.MainWindow.IsDisposed ? Screen.FromControl(Program.MainWindow) : Screen.PrimaryScreen;
+            Bounds = scr.Bounds;
+            KeyPreview = true;
+        }
+
+        protected override void OnKeyDown(KeyEventArgs e)
+        {
+            if (e.KeyCode == Keys.Escape) { Close(); e.Handled = true; }
+            base.OnKeyDown(e);
+        }
+
+        protected override void Ready(CoreWebView2 core)
+        {
+            // ESC chiude anche quando il tasto arriva alla pagina
+            web.KeyDown += (s, e) => { if (e.KeyCode == Keys.Escape) Close(); };
         }
     }
 }

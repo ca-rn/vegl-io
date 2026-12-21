@@ -56,7 +56,7 @@ const state = {
   snoozeUntil: 0,
   muted: localStorage.getItem("muted") === "1",
   voice: localStorage.getItem("voice") === "1",
-  theme: localStorage.getItem("theme") || "light",
+  theme: localStorage.getItem("theme") === "light" ? "light" : "dark",
   incident: null,       // {event, notes, customer, recent, dispatches}
   editing: null,
   editingUser: null,
@@ -1577,7 +1577,7 @@ function setTheme(t) {
   state.theme = t === "dark" ? "dark" : "light";
   localStorage.setItem("theme", state.theme);
   document.documentElement.dataset.theme = state.theme;
-  $('meta[name="theme-color"]').setAttribute("content", state.theme === "dark" ? "#0a1311" : "#eaf4ee");
+  $('meta[name="theme-color"]').setAttribute("content", state.theme === "dark" ? "#0a1016" : "#e8edf1");
   $("#theme").classList.toggle("off", state.theme === "dark");
 }
 

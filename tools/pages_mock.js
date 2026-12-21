@@ -1,0 +1,165 @@
+/* Demo di Veglio senza server: risponde al posto della centrale con i dati registrati da tools/pages_demo.py.
+   Gli allarmi si possono prendere in carico e chiudere, il diario funziona, ogni tanto arriva un allarme nuovo.
+   Nulla viene salvato: ricaricando la pagina si riparte da capo. */
+(function () {
+  "use strict";
+  const snap = window.VEGLIO_DEMO;
+  if (!snap) return;
+  if (/[?&]foto/.test(location.search)) document.documentElement.classList.add("foto");   // immagini per il README, senza avviso
+
+  /* --- sposta tutte le date in avanti, come se la registrazione fosse appena avvenuta --- */
+  const shift = Date.now() - Date.parse(snap.recorded_at);
+  const dayShift = Math.round(shift / 86400000);
+  const pad = (n) => String(n).padStart(2, "0");
+  const localIso = (d) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
+  const reTs = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2})?(\.\d+)?(Z|[+-]\d{2}:?\d{2})?$/;
+  const reDay = /^\d{4}-\d{2}-\d{2}$/;
+  function move(v) {
+    if (typeof v === "string") {
+      if (reTs.test(v)) {
+        const hasTz = /(Z|[+-]\d{2}:?\d{2})$/.test(v);
+        const d = new Date(Date.parse(v) + shift);
+        return hasTz ? d.toISOString().replace(".000Z", "+00:00") : localIso(d);
+      }
+      if (reDay.test(v) && dayShift) {
+        const d = new Date(v + "T12:00:00");
+        d.setDate(d.getDate() + dayShift);
+        return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+      }
+      return v;
+    }
+    if (Array.isArray(v)) return v.map(move);
+    if (v && typeof v === "object") { const o = {}; for (const k in v) o[k] = move(v[k]); return o; }
+    return v;
+  }
+  const G = move(snap.get);
+  const details = move(snap.events || {});
+  const customers = move(snap.customers || {});
+  const now = () => new Date().toISOString().replace(/\.\d+Z$/, "+00:00");
+  const ME = (G["/api/me"] && G["/api/me"].username) || "demo";
+
+  /* --- eventi vivi: un'unica copia, aggiornata da prese in carico e chiusure --- */
+  const events = new Map();
+  for (const e of G["/api/events"] || []) events.set(e.id, e);
+  for (const id in details) events.set(Number(id), Object.assign(events.get(Number(id)) || {}, details[id].event));
+  for (const id in details) details[id].event = events.get(Number(id));
+  let nextId = Math.max(0, ...events.keys()) + 1, nextNote = 1, nextJournal = 1000;
+  let journal = (G["/api/journal"] || (G["/api/dashboard"] || {}).journal || []).slice();
+
+  /* --- finto collegamento in tempo reale --- */
+  const sockets = new Set();
+  const send = (msg) => sockets.forEach((s) => { try { s.onmessage && s.onmessage({ data: JSON.stringify(msg) }); } catch (e) { console.error(e); } });
+  class DemoSocket {
+    constructor() { this.readyState = 0; sockets.add(this); setTimeout(() => { this.readyState = 1; this.onopen && this.onopen({}); }, 150); }
+    send() {}
+    close() { sockets.delete(this); }
+  }
+  DemoSocket.CONNECTING = 0; DemoSocket.OPEN = 1; DemoSocket.CLOSING = 2; DemoSocket.CLOSED = 3;
+  window.WebSocket = DemoSocket;
+
+  /* --- risposte --- */
+  const json = (data, status = 200) => Promise.resolve(new Response(JSON.stringify(data), { status, headers: { "Content-Type": "application/json" } }));
+  const deny = () => json({ error: "Nella demo questa modifica non si può salvare: installa Veglio per provarla davvero." }, 403);
+  const ATT = new Set(["alarm", "fire", "panic", "tamper", "schedule", "fault"]);
+  const sorted = () => [...events.values()].sort((a, b) => b.id - a.id);
+  const pending = () => sorted().filter((e) => !e.acked_at && ATT.has(e.category) && !e.in_test);
+
+  function synoptic() {
+    const s = JSON.parse(JSON.stringify(G["/api/synoptic"] || { items: [], recent: [] }));
+    for (const it of s.items || []) {
+      if (!Array.isArray(it.alarms)) continue;
+      it.alarms = it.alarms.filter((a) => { const e = events.get(a.id); return !e || !e.acked_at; })
+        .map((a) => { const e = events.get(a.id); return e ? Object.assign(a, { taken_by: e.taken_by, taken_at: e.taken_at }) : a; });
+    }
+    return s;
+  }
+
+  function addNote(id, kind, text) {
+    const n = { id: nextNote++, event_id: id, at: now(), user: ME, kind, text };
+    if (details[id]) details[id].notes = (details[id].notes || []).concat(n);
+    return n;
+  }
+
+  function route(method, url, body) {
+    const u = new URL(url, location.href);
+    const p = u.pathname.replace(/^.*?(\/api\/)/, "/api/");
+    const q = u.searchParams;
+    let m;
+    if (method === "GET") {
+      if (p === "/api/events") {
+        if (q.get("before")) return json([]);
+        if (q.get("unacked")) return json(pending());
+        const acc = q.get("account");
+        return json(sorted().filter((e) => !acc || e.account === acc).slice(0, Number(q.get("limit") || 200)));
+      }
+      if ((m = p.match(/^\/api\/events\/(\d+)$/))) return details[m[1]] ? json(details[m[1]]) : json({ error: "Evento non trovato" }, 404);
+      if ((m = p.match(/^\/api\/customers\/(\d+)$/))) return customers[m[1]] ? json(customers[m[1]]) : json({ error: "Cliente non trovato" }, 404);
+      if (p === "/api/synoptic") return json(synoptic());
+      if (p === "/api/journal") return json(journal);
+      if (p === "/api/dashboard") return json(Object.assign({}, G["/api/dashboard"], { journal, now: now() }));
+      if (G[p] !== undefined) return json(G[p]);
+      return json({ error: "Non disponibile nella demo" }, 404);
+    }
+    if (p === "/api/login" || p === "/api/logout") return json({ ok: true });
+    if ((m = p.match(/^\/api\/events\/(\d+)\/take$/))) {
+      const e = events.get(Number(m[1]));
+      if (!e) return json({ error: "Evento non trovato" }, 404);
+      if (!e.acked_at) { e.taken_at = now(); e.taken_by = ME; addNote(e.id, "take", "Preso in carico"); }
+      send({ type: "update", events: [e] });
+      return json(e);
+    }
+    if ((m = p.match(/^\/api\/events\/(\d+)\/close$/)) || p === "/api/ack_all") {
+      const list = m ? [events.get(Number(m[1]))].filter((e) => e && !e.acked_at) : sorted().filter((e) => !e.acked_at);
+      if (m && !(body && body.outcome)) return json({ error: "Scegli l'esito" }, 400);
+      const outcome = m ? body.outcome : "bulk";
+      for (const e of list) {
+        Object.assign(e, { acked_at: now(), acked_by: ME, outcome, taken_at: e.taken_at || now(), taken_by: e.taken_by || ME });
+        addNote(e.id, "close", "Chiuso" + (body && body.note ? " — " + body.note : ""));
+      }
+      send({ type: "update", events: list });
+      return json({ ok: true, ids: list.map((e) => e.id) });
+    }
+    if ((m = p.match(/^\/api\/events\/(\d+)\/notes$/))) {
+      const n = addNote(Number(m[1]), "note", String((body && body.text) || ""));
+      send({ type: "note", note: n });
+      return json(n);
+    }
+    if (p === "/api/journal" && method === "POST") {
+      const j = { id: nextJournal++, at: now(), user: ME, text: String((body && body.text) || "") };
+      journal = [j].concat(journal);
+      send({ type: "journal", entry: j });
+      return json(j);
+    }
+    if ((m = p.match(/^\/api\/journal\/(\d+)$/)) && method === "DELETE") {
+      journal = journal.filter((j) => j.id !== Number(m[1]));
+      send({ type: "journal_deleted", id: Number(m[1]) });
+      return json({ ok: true });
+    }
+    return deny();
+  }
+
+  const realFetch = window.fetch.bind(window);
+  window.fetch = function (input, init) {
+    const url = typeof input === "string" ? input : input.url;
+    if (!/(^|\/)api\//.test(url)) return realFetch(input, init);
+    const method = ((init && init.method) || "GET").toUpperCase();
+    let body = null;
+    try { body = init && init.body ? JSON.parse(init.body) : null; } catch (e) { body = null; }
+    return route(method, url, body);
+  };
+
+  /* --- ogni tanto arriva un allarme nuovo, copiato da quelli registrati --- */
+  const models = [...events.values()].filter((e) => ATT.has(e.category) && !e.in_test && details[e.id]);
+  let arrived = 0;
+  function arrive() {
+    if (!models.length || arrived >= 8) return;
+    arrived++;
+    const src = models[Math.floor(Math.random() * models.length)];
+    const e = Object.assign({}, src, { id: nextId++, received_at: now(), panel_time: now(), acked_at: null, acked_by: null, taken_at: null, taken_by: null, outcome: null, escalated_at: null });
+    events.set(e.id, e);
+    details[e.id] = Object.assign({}, details[src.id], { event: e, notes: [], dispatches: [] });
+    send({ type: "event", event: e });
+    setTimeout(arrive, 70000 + Math.random() * 40000);
+  }
+  setTimeout(arrive, 35000);
+})();
