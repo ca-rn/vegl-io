@@ -872,7 +872,8 @@ pre.cmd { white-space: pre-wrap; word-break: break-all; font-size: 12.5px; backg
   .live { display: none; }
 }
 @media (prefers-reduced-motion: reduce) {
-  *, *::before, *::after { animation-duration: .001s !important; animation-iteration-count: 1 !important; transition: none !important; }
+  /* restano solo i lampeggi degli allarmi: sono segnali, non decorazioni */
+  *, *::before, *::after { transition: none !important; scroll-behavior: auto !important; }
 }
 
 /* ------------------------------------------------------------ stampa */
