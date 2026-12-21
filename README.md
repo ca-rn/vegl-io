@@ -1,8 +1,8 @@
 <div align="center">
 
-<img src="siaip/static/icon-512.png" alt="Veglio" width="120">
+<img src="siaip/static/icon-512.png" alt="Vegl-IO" width="120">
 
-# Veglio
+# Vegl-IO
 
 ### Centrale di ricezione allarmi e centrale operativa, gratuita
 
@@ -19,9 +19,9 @@ e li fa gestire agli operatori da **browser, telefono e PC**.
 
 <br>
 
-<a href="https://ca-rn.github.io/vegl-io/"><img src="docs/img/cruscotto.png" alt="Il cruscotto di Veglio con un allarme incendio aperto" width="900"></a>
+<a href="https://ca-rn.github.io/vegl-io/"><img src="docs/img/cruscotto.png" alt="Il cruscotto di Vegl-IO: spie di stato in alto, coda degli allarmi e turno" width="900"></a>
 
-<sub>Il cruscotto: il riquadro in alto si accende di rosso finché ci sono allarmi aperti. <a href="https://ca-rn.github.io/vegl-io/">Provalo nel browser</a>, con dati finti.</sub>
+<sub>Il cruscotto: in alto le spie del quadro, rosse finché ci sono allarmi da prendere in carico; sotto la coda in ordine di gravità. <a href="https://ca-rn.github.io/vegl-io/">Provalo nel browser</a>, con dati finti.</sub>
 
 </div>
 
@@ -71,7 +71,7 @@ e li fa gestire agli operatori da **browser, telefono e PC**.
 ```
  Centrali d'allarme ─ SIA DC-09 ─► ricevitore principale ─┐  (coda se la centrale è ferma)
                     └ 2° ricevitore ─► ricevitore di backup ┤
- Telecamere e NVR ─── email + foto · porta 587 ────────────┼─► Veglio ─► operatori: browser · app Windows · telefono
+ Telecamere e NVR ─── email + foto · porta 587 ────────────┼─► Vegl-IO ─► operatori: browser · app Windows · telefono
                                                            │      │    ─► monitor sinottico abbinati
                                                            │      └──► nodo di riserva (copia, subentra se cade)
 ```
@@ -99,7 +99,7 @@ e li fa gestire agli operatori da **browser, telefono e PC**.
 </tr>
 </table>
 
-<p align="center"><img src="docs/img/telefono.jpg" alt="Veglio sul telefono" width="260"><br><sub>Sul telefono, installabile come app con le notifiche push.</sub></p>
+<p align="center"><img src="docs/img/telefono.jpg" alt="Vegl-IO sul telefono" width="260"><br><sub>Sul telefono, installabile come app con le notifiche push.</sub></p>
 
 > [!NOTE]
 > **Demo online:** [ca-rn.github.io/vegl-io](https://ca-rn.github.io/vegl-io/) apre la pagina vera con impianti e allarmi finti. Puoi prendere in carico e chiudere gli allarmi e scrivere nel diario, e ogni tanto ne arriva uno nuovo. Non serve un account e non viene salvato nulla.
@@ -108,7 +108,7 @@ e li fa gestire agli operatori da **browser, telefono e PC**.
 
 ## 🚀 Installazione
 
-Su un server o VPS **Linux** (Ubuntu, Debian…) basta un comando. Installa Docker se manca, scarica Veglio,
+Su un server o VPS **Linux** (Ubuntu, Debian…) basta un comando. Installa Docker se manca, scarica Vegl-IO,
 lo avvia e alla fine **mostra la password del primo amministratore**.
 
 ```bash
@@ -221,7 +221,7 @@ metti `host = "127.0.0.1"` nella sezione `[web]` di `config/config.toml` e rilan
   consegna appena torna, senza perderne uno
 - **porte modificabili** dalla pagina e **ricevitori di backup** su altri server (il secondo ricevitore delle centrali),
   con stato, coda e blocchi visibili in *Gestione → Ricevitori*
-- **nodo di riserva**: una seconda Veglio su un altro server copia l'archivio ogni 5 minuti, subentra se la principale
+- **nodo di riserva**: una seconda Vegl-IO su un altro server copia l'archivio ogni 5 minuti, subentra se la principale
   non risponde e al ritorno le restituisce gli allarmi ricevuti nel frattempo
 - **backup** giornalieri con impronta SHA-256: elenco con eventi, impianti e periodo di ogni copia, **ricontrollo e
   reindicizzazione**, caricamento di un backup esterno, **ripristino** con copia di sicurezza, manutenzione del database
@@ -297,7 +297,7 @@ nulla e si revoca dalla stessa pagina.
 <details>
 <summary><b>Nodo di riserva</b></summary>
 
-1. installa Veglio su un secondo server, come la principale
+1. installa Vegl-IO su un secondo server, come la principale
 2. nella principale: *Gestione → Ricevitori → + Nodo di riserva*: copia la sezione `[replica]` mostrata
 3. incollala in `config/config.toml` del secondo server e riavvia (`sudo docker compose restart`)
 4. nelle centrali imposta il secondo ricevitore verso il secondo server
@@ -365,23 +365,23 @@ pubblica dalla cartella `docs/` con GitHub Pages.
 
 ## 📄 Licenza
 
-**Veglio è gratuito.** Puoi installarlo e usarlo senza costi, anche per lavoro, per tutte le centrali e gli
+**Vegl-IO è gratuito.** Puoi installarlo e usarlo senza costi, anche per lavoro, per tutte le centrali e gli
 impianti che vuoi, e puoi modificarlo.
 
 | ✅ Puoi | ❌ Non puoi |
 |:--|:--|
 | usarlo gratis, anche per la tua attività | venderlo o farlo pagare come prodotto |
-| modificarlo per le tue esigenze | togliere il nome Veglio e il copyright CA-RN.COM |
+| modificarlo per le tue esigenze | togliere il nome Vegl-IO e il copyright CA-RN.COM |
 | condividerlo gratis, citando questo repository | presentarlo come opera tua |
-| farti pagare installazione, assistenza e servizi | usare i nomi Veglio e CA-RN.COM per altri prodotti |
+| farti pagare installazione, assistenza e servizi | usare i nomi Vegl-IO e CA-RN.COM per altri prodotti |
 
-Testo completo in [LICENSE](LICENSE). Veglio è fornito senza garanzie: chi lo usa per ricevere allarmi deve
+Testo completo in [LICENSE](LICENSE). Vegl-IO è fornito senza garanzie: chi lo usa per ricevere allarmi deve
 verificarne il funzionamento e prevedere sistemi di riserva.
 
 <div align="center">
 
 ---
 
-**Veglio** · © 2026 [CA-RN.COM](https://ca-rn.com)
+**Vegl-IO** · © 2026 [CA-RN.COM](https://ca-rn.com)
 
 </div>

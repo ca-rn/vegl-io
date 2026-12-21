@@ -9,14 +9,14 @@ Le correzioni di sicurezza escono nell'ultima versione pubblicata: aggiorna semp
 Non aprire una issue pubblica. Usa **Security → Report a vulnerability** in questo repository
 (segnalazione privata di GitHub), indicando:
 
-- versione di Veglio e modo di installazione (Docker, servizio, Windows)
+- versione di Vegl-IO e modo di installazione (Docker, servizio, Windows)
 - descrizione del problema e impatto (cosa può fare chi lo sfrutta)
 - passi per riprodurlo, senza dati reali di clienti o impianti
 
 Riceverai una prima risposta entro 5 giorni lavorativi. Quando la correzione è pubblicata la vulnerabilità viene
 descritta nelle note di versione, citando chi l'ha segnalata se lo desidera.
 
-## Per chi installa Veglio
+## Per chi installa Vegl-IO
 
 - aggiorna rilanciando `install.sh`: configurazione e dati restano
 - tieni attiva la doppia verifica per gli amministratori e controlla *Gestione → Sicurezza → Conformità*

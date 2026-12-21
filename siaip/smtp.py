@@ -286,7 +286,7 @@ class SMTPReceiver:
             if self.blocked(ip):
                 await send("421 4.7.0 Troppi tentativi, riprova più tardi")
                 return
-            await send(f"220 {host} ESMTP Veglio")
+            await send(f"220 {host} ESMTP Vegl-IO")
             while True:
                 raw = await readline()
                 if raw is None:

@@ -1,5 +1,5 @@
 "use strict";
-// Sinottico Veglio: sola visione dello stato degli impianti (pensato per il monitor 7" 800x480).
+// Sinottico Vegl-IO: sola visione dello stato degli impianti (pensato per il monitor 7" 800x480).
 
 const CAT = { alarm: "Allarme", fire: "Incendio / Gas", panic: "Panico", tamper: "Manomissione", schedule: "Fuori orario", fault: "Guasto",
   restore: "Ripristino", arm: "Inserimento", disarm: "Disinserimento", test: "Test", info: "Info" };

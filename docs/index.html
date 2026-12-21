@@ -4,16 +4,16 @@
 <meta name="google" content="notranslate">
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<meta name="theme-color" content="#0a1016">
+<meta name="theme-color" content="#0b1117">
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black">
-<meta name="apple-mobile-web-app-title" content="Veglio">
-<meta name="application-name" content="Veglio">
+<meta name="apple-mobile-web-app-title" content="Vegl-IO">
+<meta name="application-name" content="Vegl-IO">
 <meta name="format-detection" content="telephone=no">
 <link rel="icon" href="static/icon.svg" type="image/svg+xml">
 <link rel="apple-touch-icon" href="static/icon-192.png">
-<title>Veglio</title>
+<title>Vegl-IO</title>
 <link rel="stylesheet" href="static/style.css">
 </head>
 <body>
@@ -21,9 +21,9 @@
 
 <!-- barra laterale (su telefono diventa la barra in basso) -->
 <aside class="rail" aria-label="Menu principale">
-  <div class="logo" title="Veglio">
-    <svg viewBox="0 0 24 24"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="M7.5 12h2.2l1.4-2.8 2 5.6 1.4-2.8h2"/></svg>
-    <b>Vegl<em>io</em></b>
+  <div class="logo" title="Vegl-IO">
+    <svg viewBox="0 0 24 24" class="mark"><path d="M15.6 7.4a6.6 6.6 0 1 1-7.2 0"/><path d="M12 4v7"/></svg>
+    <b class="wordmark">Vegl<span>-IO</span></b>
   </div>
   <nav class="rail-nav" role="tablist">
     <button class="tab active" data-view="home" data-tip="Cruscotto" aria-label="Cruscotto">
@@ -73,12 +73,13 @@
   <header class="top">
     <div class="top-title">
       <h1 id="viewTitle">Cruscotto</h1>
-      <p id="viewSub">Veglio</p>
+      <p id="viewSub">Centrale operativa</p>
     </div>
     <div class="top-right">
-      <button type="button" id="installBtn" class="btn small install-btn hidden" title="Installa Veglio come app sul computer">
+      <button type="button" id="installBtn" class="btn small install-btn hidden" title="Installa Vegl-IO come app sul computer">
         <svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="13" rx="2"/><path d="M8 21h8M12 17v4M12 7v6m-3-3 3 3 3-3"/></svg>
         <span>Installa app</span></button>
+      <span class="ops" id="topOps" title="Operatori collegati"></span>
       <span class="live" id="linkBox"><span id="link" class="dot"></span><span id="linkTxt">Collegamento…</span></span>
       <div class="clockbox"><b id="clock">--:--</b><small id="dateTxt"></small></div>
       <button id="userBtn" class="me-chip" aria-label="Il mio profilo"><span class="av" id="meAv">·</span><span id="meName"></span></button>
@@ -92,93 +93,60 @@
   <main>
     <!-- ================= cruscotto ================= -->
     <section id="view-home" class="view active">
-      <div class="home">
-        <div class="home-main">
-          <article class="hero">
-            <div class="hero-txt">
-              <h2 id="heroTitle">Buongiorno</h2>
-              <p id="heroSub">Situazione della centrale in tempo reale.</p>
-            </div>
-            <div class="hero-side">
-              <div class="hero-ops"><div id="heroOps" class="avatars"></div><span class="online-pill"><i></i><span id="heroOpsTxt">—</span></span></div>
-              <button id="heroBtn" class="btn peach"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M8 12h8M12 8v8"/></svg><span id="heroBtnTxt">Gestisci allarmi</span></button>
-            </div>
-          </article>
+      <!-- spie di stato: una per ogni cosa da tenere d'occhio -->
+      <div class="ann" role="group" aria-label="Situazione">
+        <button type="button" class="lamp" id="annOpen" data-go="pending"><b id="annOpenN">0</b><span>Allarmi aperti</span><small id="annOpenSub">nessuno</small></button>
+        <button type="button" class="lamp" id="annFree" data-go="pending"><b id="annFreeN">0</b><span>Da prendere in carico</span><small id="annFreeSub">—</small></button>
+        <button type="button" class="lamp" id="annLine" data-go="customers" data-filter=""><b><span id="annOnN">0</span><small>/<span id="annRegN">0</span></small></b><span>Impianti in linea</span><small id="annLineSub">—</small></button>
+        <button type="button" class="lamp" id="annOff" data-go="customers" data-filter="offline"><b id="annOffN">0</b><span>Non in linea</span><small id="annOffSub">—</small></button>
+        <button type="button" class="lamp" id="annArm" data-go="customers" data-filter="armed"><b id="annArmN">0</b><span>Inseriti</span><small id="annArmSub">—</small></button>
+        <button type="button" class="lamp" id="annDay" data-go="all"><b id="annDayN">0</b><span>Eventi oggi</span><small id="annDaySub">—</small></button>
+      </div>
 
-          <div class="kpis">
-            <article class="card kpi click" id="kpiAlarms" data-go="pending">
-              <header><span>Allarmi aperti</span><span id="kpiAlarmsBadge" class="mini-pill">0</span></header>
-              <div class="big" id="kpiAlarmsN">0</div>
-              <div class="bar3"><i id="kpiAlTaken" class="seg forest"></i><i id="kpiAlFree" class="seg red"></i></div>
-              <div class="legend"><span><i class="lg forest"></i><b id="kpiAlTakenN">0</b> in gestione</span><span><i class="lg red"></i><b id="kpiAlFreeN">0</b> da prendere</span></div>
-            </article>
-            <article class="card kpi click" id="kpiLine" data-go="customers" data-filter="offline">
-              <header><span>Impianti in linea</span><svg viewBox="0 0 24 24" class="go"><path d="M7 17 17 7M7 7h10v10"/></svg></header>
-              <div class="big"><span id="kpiOnN">0</span><small>/<span id="kpiRegN">0</span></small></div>
-              <div class="bar3"><i id="kpiOnBar" class="seg forest"></i><i id="kpiNeverBar" class="seg mint"></i><i id="kpiOffBar" class="seg red"></i></div>
-              <div class="legend"><span><i class="lg forest"></i><b id="kpiOnP">0%</b> in linea</span><span><i class="lg mint"></i><b id="kpiNeverP">0%</b> mai</span><span><i class="lg red"></i><b id="kpiOffP">0%</b> fuori</span></div>
-            </article>
-            <article class="card kpi pills-card click" id="kpiArm" data-go="customers" data-filter="armed">
-              <header><span>Inserimento</span><span class="muted small">impianti</span></header>
-              <div class="pillbars">
-                <div class="pb"><em id="pbArmedN">0</em><span class="pbar forest" id="pbArmed"></span><small>Inseriti</small></div>
-                <div class="pb"><em id="pbPartN">0</em><span class="pbar mint" id="pbPart"></span><small>Parziali</small></div>
-                <div class="pb"><em id="pbDisN">0</em><span class="pbar peach" id="pbDis"></span><small>Disinseriti</small></div>
-              </div>
-            </article>
-          </div>
+      <div class="desk">
+        <div class="desk-main">
+          <section class="panel" id="homeQueue">
+            <header class="panel-head"><h2>Coda allarmi</h2><span class="panel-note" id="queueNote"></span><button class="link" data-go="pending">Apri la coda</button></header>
+            <div class="evr-cols queue" aria-hidden="true"><span>Ora</span><span>Tipo</span><span>Evento</span><span>Impianto</span><span>Stato</span></div>
+            <ul id="homePending" class="evlist queue"></ul>
+          </section>
 
-          <div class="row2">
-            <article class="card stats">
-              <header><span>Statistiche</span>
-                <div class="seg-toggle" role="tablist"><button class="on" data-range="today">Oggi</button><button data-range="week">Settimana</button></div>
-              </header>
-              <div class="big two"><span id="stA">0</span><i></i><span id="stB">0</span><small id="stLbl">allarmi su eventi</small></div>
-              <div class="ticks" id="stTicks"></div>
-              <div class="minis">
-                <div class="mini"><svg viewBox="0 0 24 24"><path d="M20 6 9 17l-5-5"/></svg><b id="stClosed">0</b><span>Chiusi</span></div>
-                <div class="mini"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg><b id="stTake">—</b><span>Presa in carico media</span></div>
-                <div class="mini"><svg viewBox="0 0 24 24"><path d="M18 6 6 18M6 6l12 12"/></svg><b id="stFalse">0</b><span>Falsi allarmi</span></div>
-              </div>
-            </article>
-            <div class="col">
-              <article class="next" id="nextBox">
-                <div class="next-in"><span class="next-ic" id="nextIc"></span>
-                  <div class="next-txt"><b id="nextTitle">Nessun allarme da gestire</b><small id="nextSub">Tutto tranquillo</small></div>
-                  <button id="nextGo" class="round" aria-label="Apri"><svg viewBox="0 0 24 24"><path d="M7 17 17 7M7 7h10v10"/></svg></button>
-                </div>
-              </article>
-              <article class="card disp">
-                <div class="disp-ic"><svg viewBox="0 0 24 24"><path d="M3 13l2-6h14l2 6v4H3z"/><path d="M5 17v2M19 17v2M3 13h18"/><circle cx="7.5" cy="15" r=".6"/><circle cx="16.5" cy="15" r=".6"/></svg></div>
-                <div class="disp-body"><h3>Pattuglie in intervento</h3><ul id="homeDisp" class="disp-mini"></ul></div>
-              </article>
-            </div>
-          </div>
-
-          <article class="card list-card">
-            <header><span>Allarmi da gestire</span><button class="link" data-go="pending">Vedi tutti</button></header>
-            <ul id="homePending" class="list"></ul>
-          </article>
+          <section class="panel">
+            <header class="panel-head"><h2>Ultimi eventi</h2><span class="panel-note">tutto quello che arriva, in tempo reale</span><button class="link" data-go="all">Registro completo</button></header>
+            <div class="evr-cols log" aria-hidden="true"><span>Ora</span><span>Tipo</span><span>Evento</span><span>Impianto</span><span></span></div>
+            <ul id="homeLog" class="evlist log"></ul>
+          </section>
         </div>
 
-        <aside class="home-side">
-          <div class="cal">
-            <header><h3 id="calTitle">—</h3><div><button class="round sm" id="calPrev" aria-label="Settimana prima"><svg viewBox="0 0 24 24"><path d="m15 18-6-6 6-6"/></svg></button><button class="round sm" id="calNext" aria-label="Settimana dopo"><svg viewBox="0 0 24 24"><path d="m9 18 6-6-6-6"/></svg></button></div></header>
-            <div class="days" id="calDays"></div>
-            <p class="cal-info" id="calInfo"></p>
-          </div>
-
-          <div class="side-block">
-            <header><h3>Avvisi sugli impianti</h3><span class="mini-pill" id="noticeN">0</span></header>
-            <div class="notice-strip" id="homeNotices"></div>
-          </div>
-
-          <div class="side-block feed">
-            <header><h3>Notifiche</h3></header>
-            <div class="feed-tabs" role="tablist"><button class="on" data-feed="journal">Diario</button><button data-feed="events">Eventi</button><button data-feed="ops">Operatori</button></div>
-            <form id="journalForm" class="journal-form hidden" data-perm="journal"><input name="text" class="input" maxlength="2000" placeholder="Nota per il turno: consegne, chiavi, avvisi…" autocomplete="off"><button class="btn dark small">Scrivi</button></form>
+        <aside class="desk-side">
+          <section class="panel">
+            <header class="panel-head"><h2>Turno</h2><span class="panel-note" id="opsNote"></span></header>
+            <div class="feed-tabs" role="tablist"><button class="on" data-feed="journal">Consegne</button><button data-feed="ops">Operatori</button></div>
+            <form id="journalForm" class="journal-form hidden" data-perm="journal"><input name="text" class="input" maxlength="2000" placeholder="Nota per chi fa il turno dopo: chiavi, avvisi…" autocomplete="off"><button class="btn small">Scrivi</button></form>
             <ul id="feedList" class="feed-list"></ul>
-          </div>
+          </section>
+
+          <section class="panel">
+            <header class="panel-head"><h2>Pattuglie in intervento</h2></header>
+            <ul id="homeDisp" class="disp-mini"></ul>
+          </section>
+
+          <section class="panel">
+            <header class="panel-head"><h2>Avvisi sugli impianti</h2><span class="mini-pill" id="noticeN">0</span></header>
+            <div class="notice-strip" id="homeNotices"></div>
+          </section>
+
+          <section class="panel">
+            <header class="panel-head"><h2 id="statTitle">Oggi</h2>
+              <div class="seg-toggle" role="tablist"><button class="on" data-range="today">Oggi</button><button data-range="week">Settimana</button></div>
+            </header>
+            <dl class="figures" id="statFig"></dl>
+            <div class="cal">
+              <header><h3 id="calTitle">—</h3><div><button class="round sm" id="calPrev" aria-label="Settimana prima"><svg viewBox="0 0 24 24"><path d="m15 18-6-6 6-6"/></svg></button><button class="round sm" id="calNext" aria-label="Settimana dopo"><svg viewBox="0 0 24 24"><path d="m9 18 6-6-6-6"/></svg></button></div></header>
+              <div class="days" id="calDays"></div>
+              <p class="cal-info" id="calInfo"></p>
+            </div>
+          </section>
         </aside>
       </div>
     </section>
@@ -189,7 +157,10 @@
         <span class="hint" id="pendingHint">Nessun allarme da gestire</span>
         <button id="ackAll" class="btn ghost small hidden" data-perm="events.bulk" disabled>Chiudi tutti</button>
       </div>
-      <ul id="pendingList" class="list"></ul>
+      <section class="panel">
+        <div class="evr-cols queue" aria-hidden="true"><span>Ora</span><span>Tipo</span><span>Evento</span><span>Impianto</span><span>Stato</span></div>
+        <ul id="pendingList" class="evlist queue"></ul>
+      </section>
       <h3 class="section-title" id="statusTitle">Stato impianti</h3>
       <div id="summary" class="tiles"></div>
     </section>
@@ -201,7 +172,10 @@
         <input id="logSearch" class="input grow" type="search" placeholder="Cerca evento, zona, partizione…">
         <label class="check small"><input type="checkbox" id="logAlarms"> Solo allarmi</label>
       </div>
-      <ul id="allList" class="list"></ul>
+      <section class="panel">
+        <div class="evr-cols log" aria-hidden="true"><span>Ora</span><span>Tipo</span><span>Evento</span><span>Impianto</span><span></span></div>
+        <ul id="allList" class="evlist log"></ul>
+      </section>
       <button id="more" class="btn ghost wide">Carica altri</button>
     </section>
 
@@ -242,7 +216,10 @@
         <article class="card"><h3>Allarmi per impianto</h3><table class="tbl" id="repSites"></table></article>
         <article class="card"><h3>Operatori</h3><table class="tbl" id="repOps"></table></article>
       </div>
-      <ul id="repList" class="list"></ul>
+      <section class="panel">
+        <div class="evr-cols log" aria-hidden="true"><span>Ora</span><span>Tipo</span><span>Evento</span><span>Impianto</span><span>Esito</span></div>
+        <ul id="repList" class="evlist log"></ul>
+      </section>
     </section>
 
     <!-- ================= gestione ================= -->
@@ -478,7 +455,7 @@
           </form>
           <div class="quick" id="incQuick"></div>
         </section>
-        <section class="card"><h3>Ultimi eventi dell'impianto</h3><ul id="incRecent" class="list compact"></ul></section>
+        <section class="card"><h3>Ultimi eventi dell'impianto</h3><ul id="incRecent" class="evlist log"></ul></section>
         <details class="card tech"><summary>Dati tecnici</summary><dl id="incTech"></dl></details>
       </div>
     </div>
@@ -598,7 +575,7 @@
 
     <fieldset id="custEventsBox">
       <legend>Ultimi eventi</legend>
-      <ul id="custEvents" class="list compact"></ul>
+      <ul id="custEvents" class="evlist log"></ul>
     </fieldset>
   </form>
 </div>
@@ -764,6 +741,6 @@
 <script src="static/demo-data.js"></script>
 <script src="static/demo-mock.js"></script>
 <script src="static/app.js"></script>
-<div id="demoBar" style="position:fixed;z-index:50;left:50%;transform:translateX(-50%);bottom:12px;background:#6cc9e0;color:#06222b;font:600 13px/1.3 system-ui,sans-serif;padding:8px 14px;border-radius:8px;box-shadow:0 6px 20px rgba(0,0,0,.4);max-width:94vw;text-align:center">Demo di Veglio con dati finti: prova a prendere in carico e chiudere gli allarmi. <a href="https://github.com/ca-rn/vegl-io" style="color:inherit">Installa Veglio</a></div><style>html.foto #demoBar { display: none; }</style>
+<div id="demoBar" style="position:fixed;z-index:50;left:50%;transform:translateX(-50%);bottom:12px;background:#6cc9e0;color:#06222b;font:600 13px/1.3 system-ui,sans-serif;padding:8px 14px;border-radius:8px;box-shadow:0 6px 20px rgba(0,0,0,.4);max-width:94vw;text-align:center">Demo di Vegl-IO con dati finti: prova a prendere in carico e chiudere gli allarmi. <a href="https://github.com/ca-rn/vegl-io" style="color:inherit">Installa Vegl-IO</a></div><style>html.foto #demoBar { display: none; }</style>
 </body>
 </html>

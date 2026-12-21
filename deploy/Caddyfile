@@ -1,4 +1,4 @@
-# Veglio: pagina web in HTTPS per l'accesso da remoto.
+# Vegl-IO: pagina web in HTTPS per l'accesso da remoto.
 # Il dominio arriva dalla variabile DOMAIN (file .env), es. allarmi.miodominio.it o un DDNS tipo allarmi.duckdns.org.
 # OLD_DOMAINS (facoltativo, separati da spazio): vecchi indirizzi che rimandano a DOMAIN, con il loro certificato.
 # Servono le porte 80 e 443 aperte verso questo server (80 solo per ottenere il certificato).

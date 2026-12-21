@@ -1,4 +1,4 @@
-/* Sinottico Veglio — quadro scuro da sala operativa, pensato anche per il monitor 7" 800x480 */
+/* Sinottico Vegl-IO — quadro scuro da sala operativa, pensato anche per il monitor 7" 800x480 */
 :root {
   --bg: #0e151c; --card: #151f29; --raised: #1b2733; --line: #243241;
   --ink: #edf2f6; --text: #d1dae2; --muted: #8796a5; --accent: #6cc9e0;
@@ -17,6 +17,7 @@ body { display: flex; flex-direction: column; height: 100dvh; overflow: hidden; 
 .top { flex: none; display: flex; align-items: center; gap: 10px; height: 50px; padding: 0 10px; border-bottom: 1px solid var(--line); }
 .brand { display: flex; align-items: center; gap: 8px; font-size: 19px; color: var(--ink); font-family: var(--display); }
 .brand b { font-weight: 600; letter-spacing: .3px; }
+.brand b span { color: var(--accent); font-weight: 700; letter-spacing: .6px; }
 .brand .sub { color: var(--muted); font-size: 15px; }
 .dot { width: 11px; height: 11px; border-radius: 2px; background: var(--alarm); flex: none; }
 .dot.ok { background: var(--ok); box-shadow: 0 0 8px rgba(52, 211, 153, .6); }

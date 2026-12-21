@@ -58,11 +58,11 @@ def settings_with_defaults(stored: dict) -> dict:
 
 
 def brand(settings: dict) -> str:
-    """Nome mostrato nei messaggi: quello della centrale, se impostato, altrimenti Veglio."""
-    return str(settings.get("center_name") or "").strip() or "Veglio"
+    """Nome mostrato nei messaggi: quello della centrale, se impostato, altrimenti Vegl-IO."""
+    return str(settings.get("center_name") or "").strip() or "Vegl-IO"
 
 
-def format_event(e: dict, cust: dict | None, page_url: str = "", name: str = "Veglio") -> tuple[str, str]:
+def format_event(e: dict, cust: dict | None, page_url: str = "", name: str = "Vegl-IO") -> tuple[str, str]:
     """(oggetto, testo) del messaggio."""
     cat = CATEGORY_LABEL.get(e.get("category"), e.get("category", ""))
     subject = f"{name} [{cat.upper()}] {e.get('site')} – {e.get('description')}"

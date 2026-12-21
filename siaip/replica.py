@@ -1,7 +1,7 @@
 """
 Nodo di riserva (ridondanza della centrale).
 
-Un secondo server Veglio con [replica] nel config.toml copia periodicamente l'intero database dal nodo
+Un secondo server Vegl-IO con [replica] nel config.toml copia periodicamente l'intero database dal nodo
 principale e resta in sola lettura. Se il principale non risponde per `takeover_after` secondi la riserva
 diventa attiva: riceve i messaggi dai ricevitori (che la usano come secondo indirizzo), notifica e permette
 di lavorare. Quando il principale torna, la riserva gli restituisce i messaggi ricevuti nel frattempo, con

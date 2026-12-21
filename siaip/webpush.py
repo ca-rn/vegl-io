@@ -1,4 +1,4 @@
-"""Notifiche push per l'app Veglio installata su iPhone, Android o PC (Web Push: RFC 8030, 8291, 8292).
+"""Notifiche push per l'app Vegl-IO installata su iPhone, Android o PC (Web Push: RFC 8030, 8291, 8292).
 
 Nessuna libreria aggiuntiva: cifratura aes128gcm e firma VAPID con `cryptography`, invio con aiohttp.
 Su iPhone funziona da iOS 16.4 in poi, con la pagina in HTTPS e aggiunta alla schermata Home.

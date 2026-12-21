@@ -1,4 +1,4 @@
-# Veglio — solo il ricevitore SIA DC-09, su un altro server (ricevitore di backup o in un'altra sede).
+# Vegl-IO — solo il ricevitore SIA DC-09, su un altro server (ricevitore di backup o in un'altra sede).
 # Lo installa install.sh con:  sudo bash install.sh ricevitore https://centrale.example.com CHIAVE
 # Le variabili stanno nel file rx.env (VEGLIO_URL, VEGLIO_TOKEN); porte e regole arrivano dalla centrale.
 services:

@@ -1,7 +1,7 @@
 {
   "id": "/",
-  "name": "Veglio",
-  "short_name": "Veglio",
+  "name": "Vegl-IO",
+  "short_name": "Vegl-IO",
   "description": "Centrale operativa: allarmi SIA DC-09 ed email con foto, impianti, interventi e report",
   "lang": "it",
   "dir": "ltr",
@@ -11,8 +11,8 @@
   "display_override": ["standalone", "minimal-ui"],
   "launch_handler": { "client_mode": ["focus-existing", "auto"] },
   "orientation": "any",
-  "background_color": "#0e151c",
-  "theme_color": "#0a1016",
+  "background_color": "#0b1117",
+  "theme_color": "#0b1117",
   "categories": ["security", "business", "utilities"],
   "icons": [
     { "src": "/static/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },

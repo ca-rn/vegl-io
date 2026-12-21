@@ -1,8 +1,8 @@
 """
-Ricevitore SIA DC-09 (SIA IP) di Veglio, separato dalla centrale.
+Ricevitore SIA DC-09 (SIA IP) di Vegl-IO, separato dalla centrale.
 
 Riceve i messaggi delle centrali d'allarme, li decifra, li salva in una coda locale su disco e solo allora
-risponde ACK; poi li consegna alla centrale Veglio (o al nodo di riserva, se la principale non risponde).
+risponde ACK; poi li consegna alla centrale Vegl-IO (o al nodo di riserva, se la principale non risponde).
 Se la centrale è ferma il ricevitore continua a ricevere: i messaggi restano in coda e arrivano dopo,
 con l'orario vero di ricezione. Porte, chiavi AES e impostazioni arrivano dalla centrale (Gestione →
 Ricevitori) e restano salvate anche senza collegamento.
@@ -595,7 +595,7 @@ async def main_async(st: dict):
             loop.add_signal_handler(sig, stop.set)
         except NotImplementedError:
             pass
-    log.info("ricevitore Veglio %s, nodo %s, centrale: %s", __version__, svc.spool.node, ", ".join(svc.urls))
+    log.info("ricevitore Vegl-IO %s, nodo %s, centrale: %s", __version__, svc.spool.node, ", ".join(svc.urls))
     if not svc.token():
         log.warning("manca la chiave del ricevitore: i messaggi restano in coda finché non c'è")
     await svc.run(stop)
@@ -603,7 +603,7 @@ async def main_async(st: dict):
 
 
 def main():
-    ap = argparse.ArgumentParser(description="Ricevitore SIA DC-09 di Veglio")
+    ap = argparse.ArgumentParser(description="Ricevitore SIA DC-09 di Vegl-IO")
     ap.add_argument("-c", "--config", default=None, help="file TOML con la sezione [receiver] (facoltativo)")
     ap.add_argument("-v", "--verbose", action="store_true")
     a = ap.parse_args()

@@ -1,5 +1,5 @@
 """
-Demo online di Veglio per GitHub Pages: la pagina vera, con i dati di una centrale dimostrativa.
+Demo online di Vegl-IO per GitHub Pages: la pagina vera, con i dati di una centrale dimostrativa.
 
 1. avvia la centrale dimostrativa:      python3 tools/demo.py /tmp/veglio-demo
 2. registra le sue risposte:            python3 tools/pages_demo.py record http://127.0.0.1:8099 demo PASSWORD snapshot.json
@@ -89,8 +89,8 @@ def record(base: str, user: str, password: str, out: str) -> None:
 BANNER = ('<div id="demoBar" style="position:fixed;z-index:50;left:50%;transform:translateX(-50%);bottom:12px;'
           'background:#6cc9e0;color:#06222b;font:600 13px/1.3 system-ui,sans-serif;padding:8px 14px;border-radius:8px;'
           'box-shadow:0 6px 20px rgba(0,0,0,.4);max-width:94vw;text-align:center">'
-          'Demo di Veglio con dati finti: prova a prendere in carico e chiudere gli allarmi. '
-          '<a href="https://github.com/ca-rn/vegl-io" style="color:inherit">Installa Veglio</a></div>'
+          'Demo di Vegl-IO con dati finti: prova a prendere in carico e chiudere gli allarmi. '
+          '<a href="https://github.com/ca-rn/vegl-io" style="color:inherit">Installa Vegl-IO</a></div>'
           '<style>html.foto #demoBar { display: none; }</style>')
 
 

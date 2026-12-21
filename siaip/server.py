@@ -1,5 +1,5 @@
 """
-Veglio: centrale operativa (interfaccia web, archivio, notifiche) che riceve gli allarmi dai ricevitori SIA IP.
+Vegl-IO: centrale operativa (interfaccia web, archivio, notifiche) che riceve gli allarmi dai ricevitori SIA IP.
 
 Avvio:  python3 -m siaip.server -c config.toml
 I ricevitori SIA DC-09 sono processi separati (python -m siaip.receiver) che consegnano i messaggi qui;
@@ -478,7 +478,7 @@ class Centrale:
         if code == "NODA":
             self.security_event("nodo-principale", "Nodo principale non raggiungibile: subentrata la riserva",
                                 "continuita", "alta", desc)
-        return self._synthetic(SYSTEM_ACCOUNT, code, desc, cat, site="Sistema Veglio")
+        return self._synthetic(SYSTEM_ACCOUNT, code, desc, cat, site="Sistema Vegl-IO")
 
     def security_event(self, source: str, title: str, category: str, severity: str, detail: str = "") -> dict:
         """Possibile incidente di sicurezza rilevato in automatico: finisce nel registro degli incidenti
@@ -1350,7 +1350,7 @@ def make_app(rx: Centrale, cfg: Config) -> web.Application:
 
     async def brand_info(_):
         """Pubblico: solo il nome della centrale, per la pagina di accesso."""
-        return web.json_response({"name": "Veglio", "center_name": rx.settings.get("center_name", ""),
+        return web.json_response({"name": "Vegl-IO", "center_name": rx.settings.get("center_name", ""),
                                   "banner": rx.settings.get("login_banner", ""),
                                   "password_min": int(rx.settings.get("password_min_length") or 12)})
 
@@ -2219,7 +2219,7 @@ def make_app(rx: Centrale, cfg: Config) -> web.Application:
 
     @need("settings")
     async def settings_test(request):
-        errs = await notify.dispatch(rx.settings, "Prova notifiche Veglio",
+        errs = await notify.dispatch(rx.settings, "Prova notifiche Vegl-IO",
                                      f"Messaggio di prova inviato da {who(request)}.", force=True)
         audit(request, "prova_notifiche", "; ".join(errs) or "ok")
         if errs:
@@ -2886,7 +2886,7 @@ def make_app(rx: Centrale, cfg: Config) -> web.Application:
         counts = {k: sum(1 for i in items if i["status"] == k) for k in ("ok", "warn", "bad", "todo")}
         return {"generated": now_iso(), "items": items, "counts": counts, "version": __version__,
                 "center": rx.settings.get("center_name", ""), "node": rx.node_info(),
-                "note": "Veglio fornisce le misure tecniche e le registrazioni; la conformità a NIS2 e la "
+                "note": "Vegl-IO fornisce le misure tecniche e le registrazioni; la conformità a NIS2 e la "
                         "certificazione ISO/IEC 27001 riguardano l'intera organizzazione (sistema di gestione, "
                         "analisi dei rischi, responsabilità della direzione)."}
 
@@ -3120,7 +3120,7 @@ async def main_async(cfg: Config):
     runner = web.AppRunner(make_app(rx, cfg), access_log=None)
     await runner.setup()
     await web.TCPSite(runner, cfg.web_host, cfg.web_port).start()
-    log.info("Veglio %s: interfaccia web su http://%s:%d", __version__, cfg.web_host, cfg.web_port)
+    log.info("Vegl-IO %s: interfaccia web su http://%s:%d", __version__, cfg.web_host, cfg.web_port)
     log.info("clienti registrati: %d", len(rx.customers))
     if store.count_users() == 0:
         log.warning("NESSUN UTENTE: crealo con  python -m siaip.admin add admin --group admin")
@@ -3139,7 +3139,7 @@ async def main_async(cfg: Config):
 
 
 def main():
-    ap = argparse.ArgumentParser(description="Veglio (SIA DC-09)")
+    ap = argparse.ArgumentParser(description="Vegl-IO (SIA DC-09)")
     ap.add_argument("-c", "--config", default="config.toml")
     ap.add_argument("-v", "--verbose", action="store_true")
     a = ap.parse_args()

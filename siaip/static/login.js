@@ -3,7 +3,7 @@ document.documentElement.dataset.theme = localStorage.getItem("theme") === "ligh
 const $ = (s) => document.querySelector(s);
 const err = $("#err");
 let ticket = "";
-let centerName = "Veglio";
+let centerName = "Vegl-IO";
 
 // nome della centrale e avviso all'accesso (impostati in Gestione)
 fetch("/api/brand").then((r) => r.json()).then((b) => {
@@ -92,9 +92,9 @@ function showSetup(s) {
   $("#secret").textContent = s.secret.replace(/(.{4})/g, "$1 ").trim();
   $("#openApp").href = s.uri;
   // nome con cui la voce compare nell'app (Centrale:utente)
-  try { $("#acctName").textContent = decodeURIComponent(s.uri.split("/totp/")[1].split("?")[0]); } catch { /* resta Veglio */ }
+  try { $("#acctName").textContent = decodeURIComponent(s.uri.split("/totp/")[1].split("?")[0]); } catch { /* resta Vegl-IO */ }
   const [title, help, keyTitle, open] = touch
-    ? ["Aggiungi Veglio all'app", "Tocca il pulsante qui sotto: l'app di autenticazione si apre e salva la voce. Se non succede nulla, inserisci la chiave a mano.",
+    ? ["Aggiungi Vegl-IO all'app", "Tocca il pulsante qui sotto: l'app di autenticazione si apre e salva la voce. Se non succede nulla, inserisci la chiave a mano.",
       "Inserisci la chiave a mano", false]
     : !s.qr
       ? ["Inserisci la chiave nell'app", "Nell'app scegli «Inserisci chiave» o «Inserisci un codice» e scrivi la chiave qui sotto.",

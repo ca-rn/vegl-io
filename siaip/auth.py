@@ -144,7 +144,7 @@ def totp_verify(secret: str, code: str, last_step: int = 0, at: float | None = N
     return 0
 
 
-def totp_uri(secret: str, username: str, issuer: str = "Veglio") -> str:
+def totp_uri(secret: str, username: str, issuer: str = "Vegl-IO") -> str:
     label = quote(f"{issuer}:{username}")
     return f"otpauth://totp/{label}?secret={secret}&issuer={quote(issuer)}&algorithm=SHA1&digits=6&period=30"
 

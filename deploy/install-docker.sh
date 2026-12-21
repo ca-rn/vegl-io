@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Veglio: avvio come container Docker.
+# Vegl-IO: avvio come container Docker.
 # Uso, dalla cartella del progetto sul server:
 #   sudo bash deploy/install-docker.sh [--trusted IP[,IP]] [--domain NOME] [--no-https]
 #   --trusted IP    IP che vedono la pagina senza login (es. il Raspberry col monitor)
@@ -73,17 +73,17 @@ elif [[ $NOHTTPS -eq 1 ]]; then
 fi
 DOMAIN=$(sed -n 's/^DOMAIN=//p' .env)
 
-echo "==> Costruisco e avvio Veglio"
+echo "==> Costruisco e avvio Vegl-IO"
 docker compose up -d --build --remove-orphans
 
 if command -v ufw >/dev/null && ufw status | grep -q "Status: active"; then
   echo "==> Firewall ufw"
-  ufw allow "${RX_PORT}/tcp" comment "Veglio SIA DC-09"
-  ufw allow "${RX_PORT}/udp" comment "Veglio SIA DC-09"
-  ufw allow "${WEB_PORT}/tcp" comment "Veglio web (rete locale)"
+  ufw allow "${RX_PORT}/tcp" comment "Vegl-IO SIA DC-09"
+  ufw allow "${RX_PORT}/udp" comment "Vegl-IO SIA DC-09"
+  ufw allow "${WEB_PORT}/tcp" comment "Vegl-IO web (rete locale)"
   if [[ -n "$DOMAIN" ]]; then
-    ufw allow 80/tcp comment "Veglio certificato HTTPS"
-    ufw allow 443/tcp comment "Veglio HTTPS"
+    ufw allow 80/tcp comment "Vegl-IO certificato HTTPS"
+    ufw allow 443/tcp comment "Vegl-IO HTTPS"
   fi
 fi
 
@@ -93,7 +93,7 @@ docker compose logs --tail 8 siaip
 
 IP=$(hostname -I | awk '{print $1}')
 echo
-echo "Fatto: Veglio"
+echo "Fatto: Vegl-IO"
 echo "  - Centrali in rete locale: ricevitore $IP porta $RX_PORT (TCP/UDP, SIA DC-09)"
 echo "  - Centrali da internet:    IP pubblico (o dominio) porta $RX_PORT, inoltrata dal router a $IP"
 echo "  - Pagina in rete locale:   http://$IP:$WEB_PORT"

@@ -36,7 +36,7 @@ const AUDIT_LABEL = {
 const QUICK_NOTES = ["Nessuna risposta", "Cliente avvisato", "Parola d'ordine corretta", "Falso allarme confermato dal cliente",
   "Inviata vigilanza", "Chiamato il 112"];
 const VIEW_INFO = {
-  home: ["Cruscotto", "Veglio · centrale operativa"],
+  home: ["Cruscotto", "Centrale operativa"],
   pending: ["Allarmi", "Da gestire, in ordine di gravità"],
   all: ["Registro eventi", "Tutto quello che arriva dalle centrali"],
   customers: ["Impianti", "Clienti, zone, partizioni e stato in tempo reale"],
@@ -119,7 +119,7 @@ function ago(iso) {
 }
 function minsSince(iso) {
   const m = Math.max(0, Math.floor((Date.now() - new Date(iso)) / 60000));
-  return m < 60 ? `${m} min` : `${Math.floor(m / 60)} h ${m % 60} min`;
+  return m < 1 ? "meno di 1 min" : m < 60 ? `${m} min` : `${Math.floor(m / 60)} h ${m % 60} min`;
 }
 function where(e) {
   const p = [e.site];
@@ -178,10 +178,6 @@ function countUp(el, to) {
   };
   requestAnimationFrame(step);
 }
-function setGrow(el, n) {
-  el.style.setProperty("flex-grow", String(n || 0));
-  el.classList.toggle("zero", !n);
-}
 
 function toast(msg) {
   const t = $("#toast");
@@ -209,23 +205,50 @@ async function api(path, { method = "GET", body } = {}) {
 function pills(e) {
   let p = "";
   const att = ATTENTION.has(e.category);
-  if (e.in_test) p += `<span class="pill test">TEST</span>`;
+  if (e.in_test) p += `<span class="pill test">Test</span>`;
   if (att && !e.acked_at && e.escalated_at) p += `<span class="pill late">Sollecito</span>`;
   if (att && !e.acked_at && e.restored_at) p += `<span class="pill rest">Ripristinata</span>`;
-  if (att && !e.acked_at && e.taken_by) p += `<span class="pill taken">${esc(e.taken_by)}</span>`;
-  if (att && e.acked_at && e.outcome) p += `<span class="pill closed">${esc(state.outcomes[e.outcome] || e.outcome)}</span>`;
+  if (e.media) p += `<span class="pill photo" title="Foto allegate">${IC.cam}${e.media}</span>`;
   return p;
 }
+// dettagli dell'evento (zona, partizione, utente, testo): ognuno nel suo pezzetto, senza lunghe catene di trattini
+function evDetail(e) {
+  const p = [];
+  if (e.zone) p.push(`Zona ${e.zone}${e.zone_name ? " " + e.zone_name : ""}`);
+  if (hasArea(e)) p.push(partLabel(e));
+  if (e.user) p.push(`Utente ${e.user}`);
+  if (e.text) {   // solo la prima riga: il testo completo è nella scheda dell'allarme
+    const t = e.text.split("\n")[0];
+    p.push(t.length > 110 ? t.slice(0, 108) + "…" : t);
+  }
+  return p.map((x) => `<span>${esc(x)}</span>`).join("");
+}
+// colonna "stato": da prendere, in gestione da chi, chiuso con quale esito
+function evState(e) {
+  if (!ATTENTION.has(e.category)) return "";
+  if (e.acked_at) return `<span class="st done">${esc(state.outcomes[e.outcome] || "Chiuso")}</span><small>${esc(e.acked_by || "")}</small>`;
+  if (e.in_test) return `<span class="st">In test</span>`;
+  if (e.taken_by) return `<span class="st taken">In gestione</span><small>${esc(e.taken_by)}</small>`;
+  return `<span class="st free">Da prendere</span><small>da ${esc(minsSince(e.received_at))}</small>`;
+}
 function evItem(e) {
-  const { t, d } = fmtTime(e.received_at);
+  const d = e.received_at ? new Date(e.received_at) : null;
+  const today = d && new Date().toDateString() === d.toDateString();
+  const hm = d ? d.toLocaleTimeString("it-IT", { hour: "2-digit", minute: "2-digit" }) : "";
+  const ss = d ? String(d.getSeconds()).padStart(2, "0") : "";
+  const day = !d ? "" : today ? "oggi" : d.toLocaleDateString("it-IT", { day: "2-digit", month: "2-digit", year: "2-digit" });
   const li = document.createElement("li");
-  li.className = `ev c-${e.category}` + (needsAck(e) ? " pending" : "") + (needsAck(e) && !e.taken_by ? " untaken" : "") +
+  li.className = `evr c-${e.category}` + (needsAck(e) ? " pending" : "") + (needsAck(e) && !e.taken_by ? " untaken" : "") +
     (e.acked_at ? " acked" : "") + (e.in_test ? " intest" : "");
+  li.tabIndex = 0;
   li.innerHTML = `
-    <div class="main"><span class="tag">${esc(CAT_LABEL[e.category] || e.category)}</span>${esc(e.description)}${pills(e)}${e.media ? `<span class="pill photo" title="Foto allegate">${IC.cam}${e.media}</span>` : ""}</div>
-    <div class="sub">${esc(where(e))}</div>
-    <div class="when"><strong>${t.slice(0, 5)}</strong>${d}</div>`;
+    <time class="when" datetime="${esc(e.received_at || "")}"><b>${hm}<span>:${ss}</span></b><small>${day}</small></time>
+    <span class="cat"><i></i>${esc(CAT_LABEL[e.category] || e.category)}</span>
+    <div class="what"><b>${esc(e.description)}</b>${pills(e)}<small class="det">${evDetail(e)}</small></div>
+    <div class="site"><b>${esc(e.site || "")}</b><small>${e.account ? "Account " + esc(e.account) : ""}</small></div>
+    <div class="state">${evState(e)}</div>`;
   li.addEventListener("click", () => openIncident(e.id));
+  li.addEventListener("keydown", (ev) => { if (ev.key === "Enter") openIncident(e.id); });
   return li;
 }
 
@@ -245,7 +268,7 @@ function renderPending() {
   $("#ackAll").disabled = n === 0;
   const untaken = items.filter((e) => !e.taken_by).length;
   $("#pendingHint").textContent = n ? `${n} ${n > 1 ? "allarmi aperti" : "allarme aperto"}${untaken ? ` · ${untaken} da prendere in carico` : ""}` : "Nessun allarme da gestire";
-  const title = state.centerName || "Veglio";
+  const title = state.centerName || "Vegl-IO";
   document.title = n ? `(${n}) ${title}` : title;
   if (navigator.setAppBadge) (n ? navigator.setAppBadge(n) : navigator.clearAppBadge()).catch(() => {});
   updateSound();
@@ -282,6 +305,7 @@ function renderAll() {
   $("#allList").replaceChildren(...list.map(evItem));
   if (!list.length) $("#allList").innerHTML = `<li class="empty">${state.all.length ? "Nessun evento con questi filtri" : "Nessun evento"}</li>`;
   if (state.feed === "events") renderFeed();
+  renderHomeLog();
 }
 
 async function loadLog() {
@@ -292,6 +316,14 @@ async function loadLog() {
 }
 
 /* ------------------------------------------------------------------ cruscotto */
+// una spia del quadro: numero, stato (alarm, warn, ok o spenta) e riga di spiegazione
+function setLamp(id, n, level, sub) {
+  const el = $(id);
+  el.classList.remove("alarm", "warn", "ok");
+  if (level) el.classList.add(level);
+  if (sub !== undefined) $(id + "Sub").textContent = sub;
+  if (n !== null) countUp($(id + "N"), n);
+}
 function renderHome() {
   if (state.view !== "home" || !state.me) return;
   const items = sortedPending();
@@ -300,104 +332,75 @@ function renderHome() {
   const on = regs.filter((a) => a.state === "online").length;
   const off = regs.filter((a) => a.state === "offline").length;
   const never = regs.length - on - off;
-
-  // riquadro verde scuro con il saluto
-  const h = new Date().getHours();
-  const greet = h < 13 ? "Buongiorno" : h < 18 ? "Buon pomeriggio" : "Buonasera";
-  const name = (state.me.full_name || state.me.username).split(" ")[0];
-  $("#heroTitle").innerHTML = `${greet}, <em>${esc(name)}</em>`;
-  $("#heroSub").innerHTML = items.length
-    ? `Ci sono <b>${items.length} ${items.length > 1 ? "allarmi aperti" : "allarme aperto"}</b>${untaken.length ? `, <b>${untaken.length}</b> da prendere in carico.` : ", tutti già in gestione."}`
-    : `Nessun allarme aperto. <b>${on}</b> impianti in linea su ${regs.length}${off ? `, <b>${off}</b> non in linea` : ""}.`;
-  $(".hero").classList.toggle("hot", untaken.length > 0);
-  $("#heroBtnTxt").textContent = untaken.length ? "Gestisci ora" : items.length ? "Vedi gli allarmi" : "Registro eventi";
-  const ops = state.operators;
-  const shown = ops.slice(0, 4).map((o) => avatarHtml(o.username, o.full_name)).join("");
-  $("#heroOps").innerHTML = shown + (ops.length > 4 ? `<span class="av more">+${ops.length - 4}</span>` : "");
-  $("#heroOpsTxt").textContent = `${ops.length} ${ops.length === 1 ? "operatore collegato" : "operatori collegati"}`;
-
-  // allarmi aperti
-  const taken = items.length - untaken.length;
-  countUp($("#kpiAlarmsN"), items.length);
-  const badge = $("#kpiAlarmsBadge");
-  badge.textContent = untaken.length ? `${untaken.length} da prendere` : items.length ? "in gestione" : "tutto ok";
-  badge.classList.toggle("hot", untaken.length > 0);
-  setGrow($("#kpiAlTaken"), items.length ? taken : 1);
-  setGrow($("#kpiAlFree"), untaken.length);
-  $("#kpiAlTakenN").textContent = taken;
-  $("#kpiAlFreeN").textContent = untaken.length;
-
-  // impianti in linea
-  countUp($("#kpiOnN"), on);
-  $("#kpiRegN").textContent = regs.length;
-  setGrow($("#kpiOnBar"), on); setGrow($("#kpiNeverBar"), never); setGrow($("#kpiOffBar"), off);
-  if (!regs.length) setGrow($("#kpiNeverBar"), 1);
-  const pct = (n) => (regs.length ? Math.round((n * 100) / regs.length) : 0) + "%";
-  $("#kpiOnP").textContent = pct(on); $("#kpiNeverP").textContent = pct(never); $("#kpiOffP").textContent = pct(off);
-
-  // inserimento
-  const armed = regs.filter((a) => a.arm_state === "armed").length;
-  const part = regs.filter((a) => a.arm_state === "partial").length;
+  const armed = regs.filter((a) => a.arm_state === "armed" || a.arm_state === "partial").length;
   const dis = regs.filter((a) => a.arm_state === "disarmed").length;
-  const max = Math.max(armed, part, dis, 1);
-  for (const [id, n] of [["Armed", armed], ["Part", part], ["Dis", dis]]) {
-    $(`#pb${id}N`).textContent = n;
-    $(`#pb${id}`).style.setProperty("height", `${12 + Math.round((88 * n) / max)}%`);
-  }
+  const today = (state.dash && state.dash.today) || {};
 
-  renderStats();
-  renderNext(items, untaken);
-  renderHomeDispatches();
+  const taken = items.length - untaken.length;
+  setLamp("#annOpen", items.length, untaken.length ? "alarm" : items.length ? "warn" : "ok",
+    items.length ? (taken ? `${taken} in gestione` : "nessuno in gestione") : "nessun allarme aperto");
+  const oldest = untaken.reduce((m, e) => (!m || e.received_at < m.received_at ? e : m), null);
+  setLamp("#annFree", untaken.length, untaken.length ? "alarm" : null,
+    oldest ? `il primo attende da ${minsSince(oldest.received_at)}` : items.length ? "tutti presi in carico" : "niente in attesa");
+  setLamp("#annLine", null, regs.length && on === regs.length ? "ok" : null,
+    !regs.length ? "nessun impianto registrato" : never ? `${never} mai collegati` : on === regs.length ? "tutti in linea" : `${Math.round((on * 100) / regs.length)}%`);
+  countUp($("#annOnN"), on);
+  $("#annRegN").textContent = regs.length;
+  setLamp("#annOff", off, off ? "alarm" : null, off ? "da controllare" : "nessuno");
+  setLamp("#annArm", armed, null, dis ? `${dis} disinseriti` : regs.length ? "nessuno disinserito" : "—");
+  setLamp("#annDay", today.events || 0, null, `${today.alarms || 0} allarmi, ${today.closed || 0} chiusi`);
+
+  $("#queueNote").textContent = items.length ? `${items.length} ${items.length > 1 ? "aperti" : "aperto"}, in ordine di gravità` : "";
   const hp = $("#homePending");
-  hp.replaceChildren(...items.slice(0, 5).map(evItem));
-  if (!items.length) hp.innerHTML = `<li class="empty">✓ Nessun allarme aperto</li>`;
-  else if (items.length > 5) hp.insertAdjacentHTML("beforeend", `<li class="empty-mini">…e altri ${items.length - 5}</li>`);
+  hp.replaceChildren(...items.slice(0, 8).map(evItem));
+  if (!items.length) hp.innerHTML = `<li class="empty">Nessun allarme da gestire. I nuovi compaiono qui e a tutto schermo.</li>`;
+  else if (items.length > 8) hp.insertAdjacentHTML("beforeend", `<li class="empty-mini">e altri ${items.length - 8} nella coda</li>`);
+
+  renderHomeLog();
+  renderOps();
+  renderStats();
+  renderHomeDispatches();
   renderNoticesStrip();
   renderFeed();
 }
+function renderHomeLog() {
+  if (state.view !== "home") return;
+  const ul = $("#homeLog");
+  ul.replaceChildren(...state.all.slice(0, 14).map(evItem));
+  if (!state.all.length) ul.innerHTML = `<li class="empty">Nessun evento ricevuto finora.</li>`;
+}
+// operatori collegati: piccole iniziali in alto, solo se ce ne sono
+function renderOps() {
+  const all = state.operators || [];
+  const ops = all.filter((o) => !state.me || o.username !== state.me.username);
+  const box = $("#topOps");
+  box.innerHTML = ops.slice(0, 4).map((o) => avatarHtml(o.username, o.full_name)).join("") +
+    (ops.length > 4 ? `<span class="av more">+${ops.length - 4}</span>` : "");
+  box.classList.toggle("hidden", !ops.length);
+  box.title = ops.length ? `Collegati: ${ops.map((o) => o.full_name || o.username).join(", ")}` : "";
+  const n = $("#opsNote");
+  if (n) n.textContent = all.length ? `${all.length} ${all.length === 1 ? "operatore collegato" : "operatori collegati"}` : "";
+}
 
 function renderStats() {
-  const ticks = 40;
-  let a = 0, b = 0, minis;
+  let rows;
   if (state.statRange === "today") {
     const t = (state.dash && state.dash.today) || {};
-    a = t.alarms || 0; b = t.events || 0;
-    $("#stLbl").textContent = "allarmi su eventi oggi";
-    minis = [[t.closed || 0, "Chiusi"], [t.avg_take_seconds != null ? fmtDur(t.avg_take_seconds) : "—", "Presa in carico media"],
-      [t.false || 0, "Falsi allarmi"]];
+    $("#statTitle").textContent = "Oggi";
+    rows = [["Eventi ricevuti", t.events || 0], ["Allarmi", t.alarms || 0], ["Allarmi chiusi", t.closed || 0],
+      ["Presa in carico media", t.avg_take_seconds != null ? fmtDur(t.avg_take_seconds) : "—"], ["Falsi allarmi", t.false || 0]];
   } else {
     const w = state.week || [];
-    a = w.reduce((n, d) => n + d.alarms, 0); b = w.reduce((n, d) => n + d.events, 0);
-    $("#stLbl").textContent = "allarmi su eventi in settimana";
+    const a = w.reduce((n, d) => n + d.alarms, 0), b = w.reduce((n, d) => n + d.events, 0);
     const today = isoDay(new Date());
     const past = w.filter((d) => d.date <= today).length || 1;
     const worst = w.reduce((m, d) => (d.alarms > (m ? m.alarms : 0) ? d : m), null);
-    minis = [[w.filter((d) => d.alarms > 0).length, "Giorni con allarmi"], [Math.round(b / past), "Eventi al giorno"],
-      [worst ? new Date(worst.date + "T12:00").toLocaleDateString("it-IT", { weekday: "short" }) : "—", "Giorno più pesante"]];
+    $("#statTitle").textContent = "Ultimi 7 giorni";
+    rows = [["Eventi ricevuti", b], ["Allarmi", a], ["Giorni con allarmi", w.filter((d) => d.alarms > 0).length],
+      ["Eventi al giorno", Math.round(b / past)],
+      ["Giorno più pesante", worst ? new Date(worst.date + "T12:00").toLocaleDateString("it-IT", { weekday: "long" }) : "—"]];
   }
-  countUp($("#stA"), a);
-  countUp($("#stB"), b);
-  const al = b ? Math.max(a ? 1 : 0, Math.round((ticks * a) / b)) : 0;
-  $("#stTicks").innerHTML = Array.from({ length: ticks }, (_, i) => `<i class="${!b ? "" : i < al ? "al" : "on"}"></i>`).join("");
-  ["#stClosed", "#stTake", "#stFalse"].forEach((id, i) => {
-    $(id).textContent = minis[i][0];
-    $(id).nextElementSibling.textContent = minis[i][1];
-  });
-}
-
-function renderNext(items, untaken) {
-  const e = untaken[0] || items[0];
-  state.nextId = e ? e.id : null;
-  $("#nextBox").classList.toggle("hot", untaken.length > 0);
-  $("#nextIc").innerHTML = e ? IC.bell : IC.check;
-  if (e) {
-    $("#nextTitle").textContent = `${CAT_LABEL[e.category] || e.category}: ${e.description}`;
-    $("#nextSub").textContent = `${e.site} · ${ago(e.received_at)}${e.taken_by ? " · in gestione: " + e.taken_by : ""}`;
-  } else {
-    const last = state.all[0];
-    $("#nextTitle").textContent = "Nessun allarme da gestire";
-    $("#nextSub").textContent = last ? `Ultimo evento alle ${hhmm(last.received_at)} · ${last.site}` : "Tutto tranquillo";
-  }
+  $("#statFig").innerHTML = rows.map(([k, v]) => `<dt>${esc(k)}</dt><dd>${esc(v)}</dd>`).join("");
 }
 
 function renderHomeDispatches() {
@@ -457,6 +460,7 @@ async function loadDashboard() {
     state.journal = d.journal;
     state.operators = d.operators;
   } catch { return; }
+  renderOps();
   renderHome();
   renderCustomers();
 }
@@ -1932,10 +1936,10 @@ async function pushSubscription() {
 async function renderPushBox() {
   const box = $("#pushBox");
   const install = isIOS()
-    ? `In Safari tocca <b>Condividi</b> (il quadrato con la freccia) → <b>Aggiungi alla schermata Home</b>, poi apri <b>Veglio</b> dalla Home.`
+    ? `In Safari tocca <b>Condividi</b> (il quadrato con la freccia) → <b>Aggiungi alla schermata Home</b>, poi apri <b>Vegl-IO</b> dalla Home.`
     : /Windows|Macintosh|Linux x86/.test(navigator.userAgent) && !/Android/.test(navigator.userAgent)
       ? `Sul PC apri la pagina con <b>Edge</b> o <b>Chrome</b> e premi <b>Installa app</b> in alto (oppure l'icona con il monitor nella barra dell'indirizzo). ` +
-        `Veglio diventa un'app con la sua finestra, l'icona nel menu Start e sulla barra delle applicazioni, il numero di allarmi sull'icona e le notifiche di Windows.`
+        `Vegl-IO diventa un'app con la sua finestra, l'icona nel menu Start e sulla barra delle applicazioni, il numero di allarmi sull'icona e le notifiche di Windows.`
       : `Dal menu del browser scegli <b>Installa app</b> o <b>Aggiungi a schermata Home</b>.`;
   if (!window.isSecureContext) {
     box.innerHTML = `<p><b>Per le notifiche sull'iPhone serve l'indirizzo sicuro https://</b> (un dominio con certificato).
@@ -1952,7 +1956,7 @@ async function renderPushBox() {
     return;
   }
   if (Notification.permission === "denied") {
-    box.innerHTML = `<p>Le notifiche sono bloccate su questo dispositivo. Riattivale da <b>Impostazioni → Notifiche → Veglio</b> (o dalle impostazioni del sito nel browser), poi riapri questa scheda.</p>`;
+    box.innerHTML = `<p>Le notifiche sono bloccate su questo dispositivo. Riattivale da <b>Impostazioni → Notifiche → Vegl-IO</b> (o dalle impostazioni del sito nel browser), poi riapri questa scheda.</p>`;
     return;
   }
   let key = null;
@@ -2166,7 +2170,7 @@ function connect() {
     else if (msg.type === "note") onNote(msg.note);
     else if (msg.type === "dispatch") onDispatch(msg.dispatch);
     else if (msg.type === "notices") onNotices(msg.account);
-    else if (msg.type === "presence") { state.operators = msg.operators || []; renderHome(); }
+    else if (msg.type === "presence") { state.operators = msg.operators || []; renderOps(); renderHome(); }
     else if (msg.type === "node") { renderNodeBar(msg.node); if (state.view === "admin") renderNodeInfo(msg.node); }
     else if (msg.type === "reload") location.reload();
     else if (msg.type === "incident") {
@@ -2220,12 +2224,6 @@ document.querySelectorAll(".subtab").forEach((b) => b.addEventListener("click", 
 document.querySelectorAll("[data-go]").forEach((el) => el.addEventListener("click", () => {
   if (el.dataset.filter !== undefined) goCustomers(el.dataset.filter); else showView(el.dataset.go);
 }));
-$("#heroBtn").addEventListener("click", () => {
-  const untaken = sortedPending().filter((e) => !e.taken_by);
-  if (untaken.length) openIncident(untaken[0].id);
-  else showView(state.pending.size ? "pending" : "all");
-});
-$("#nextGo").addEventListener("click", () => (state.nextId ? openIncident(state.nextId) : showView("all")));
 $("#homeDisp").addEventListener("click", (ev) => {
   const li = ev.target.closest("[data-ev]");
   if (li) openIncident(Number(li.dataset.ev));
@@ -2503,7 +2501,7 @@ setTheme(state.theme);
       CAT_LABEL = { ...CAT_LABEL, ...m.categories };
       if (Array.isArray(m.days) && m.days.length === 7) state.days = m.days;
       state.centerName = m.center_name || "";
-      if (state.centerName) VIEW_INFO.home[1] = `${state.centerName} · Veglio`;
+      if (state.centerName) VIEW_INFO.home[1] = state.centerName;
       setPatrols(m.patrols);
       state.meta = m;
     })]);

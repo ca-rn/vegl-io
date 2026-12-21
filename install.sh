@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Veglio — installazione veloce su un server Linux (Ubuntu, Debian, ecc.) con Docker.
+# Vegl-IO — installazione veloce su un server Linux (Ubuntu, Debian, ecc.) con Docker.
 # Copyright (c) 2026 CA-RN.COM - Software gratuito, vedi LICENSE.
 #
 #   curl -fsSL https://raw.githubusercontent.com/ca-rn/vegl-io/main/install.sh | sudo bash
@@ -60,11 +60,11 @@ systemctl enable --now docker >/dev/null 2>&1 || true
 
 # ------------------------------------------------------------------ codice
 if [[ -d "$DIR/.git" ]]; then
-  say "Aggiorno Veglio in $DIR"
+  say "Aggiorno Vegl-IO in $DIR"
   git -C "$DIR" fetch --depth 1 origin "$BRANCH"
   git -C "$DIR" reset --hard "origin/$BRANCH"
 else
-  say "Scarico Veglio in $DIR"
+  say "Scarico Vegl-IO in $DIR"
   git clone --depth 1 --branch "$BRANCH" "$REPO" "$DIR"
 fi
 cd "$DIR"
@@ -78,13 +78,13 @@ if [[ $MODE == ricevitore ]]; then
   say "Costruisco e avvio il ricevitore"
   docker compose -f docker-compose.rx.yml up -d --build --remove-orphans
   if command -v ufw >/dev/null && ufw status | grep -q "Status: active"; then
-    ufw allow 10001/tcp comment "Veglio SIA DC-09" >/dev/null
-    ufw allow 10001/udp comment "Veglio SIA DC-09" >/dev/null
+    ufw allow 10001/tcp comment "Vegl-IO SIA DC-09" >/dev/null
+    ufw allow 10001/udp comment "Vegl-IO SIA DC-09" >/dev/null
   fi
   sleep 5
   echo
   echo "================================================================"
-  echo " Ricevitore Veglio in funzione, collegato a $RX_URL"
+  echo " Ricevitore Vegl-IO in funzione, collegato a $RX_URL"
   echo "================================================================"
   echo " Lo stato compare nella centrale in Gestione → Ricevitori entro un minuto."
   echo " Porte: quelle impostate nella centrale per questo ricevitore (di solito 10001 TCP/UDP):"
@@ -131,7 +131,7 @@ for _ in $(seq 1 30); do
   curl -fs "http://127.0.0.1:$WEB_PORT/healthz" >/dev/null 2>&1 && break
   sleep 1
 done
-curl -fs "http://127.0.0.1:$WEB_PORT/healthz" >/dev/null 2>&1 || fail "Veglio non risponde: guarda 'docker compose logs siaip'"
+curl -fs "http://127.0.0.1:$WEB_PORT/healthz" >/dev/null 2>&1 || fail "Vegl-IO non risponde: guarda 'docker compose logs siaip'"
 
 # primo amministratore, con password casuale mostrata una sola volta
 ADMIN_MSG=""
@@ -143,24 +143,24 @@ fi
 # ------------------------------------------------------------------ firewall
 if command -v ufw >/dev/null && ufw status | grep -q "Status: active"; then
   say "Apro le porte nel firewall (ufw)"
-  ufw allow "$RX_PORT/tcp" comment "Veglio SIA DC-09" >/dev/null
-  ufw allow "$RX_PORT/udp" comment "Veglio SIA DC-09" >/dev/null
+  ufw allow "$RX_PORT/tcp" comment "Vegl-IO SIA DC-09" >/dev/null
+  ufw allow "$RX_PORT/udp" comment "Vegl-IO SIA DC-09" >/dev/null
   if [[ -n "$DOMAIN" ]]; then
-    ufw allow 80/tcp comment "Veglio certificato" >/dev/null
-    ufw allow 443/tcp comment "Veglio HTTPS" >/dev/null
+    ufw allow 80/tcp comment "Vegl-IO certificato" >/dev/null
+    ufw allow 443/tcp comment "Vegl-IO HTTPS" >/dev/null
   else
-    ufw allow "$WEB_PORT/tcp" comment "Veglio web" >/dev/null
+    ufw allow "$WEB_PORT/tcp" comment "Vegl-IO web" >/dev/null
   fi
   if [[ $EMAIL -eq 1 ]]; then
-    ufw allow 587/tcp comment "Veglio email" >/dev/null
-    ufw allow 465/tcp comment "Veglio email TLS" >/dev/null
+    ufw allow 587/tcp comment "Vegl-IO email" >/dev/null
+    ufw allow 465/tcp comment "Vegl-IO email TLS" >/dev/null
   fi
 fi
 
 IP=$(hostname -I 2>/dev/null | awk '{print $1}')
 echo
 echo "================================================================"
-echo " Veglio è in funzione"
+echo " Vegl-IO è in funzione"
 echo "================================================================"
 if [[ -n "$DOMAIN" ]]; then echo " Pagina:        https://$DOMAIN"; else echo " Pagina:        http://$IP:$WEB_PORT"; fi
 echo " Centrali:      ${DOMAIN:-$IP} porta $RX_PORT (TCP/UDP, SIA DC-09)"

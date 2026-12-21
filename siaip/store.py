@@ -1434,7 +1434,7 @@ class Store:
                 return info
             tables = {r[0] for r in con.execute("SELECT name FROM sqlite_master WHERE type='table'")}
             if not {"events", "customers", "web_users"} <= tables:
-                info["error"] = "non è un database di Veglio"
+                info["error"] = "non è un database di Vegl-IO"
                 return info
             info["events"], info["first"], info["last"] = con.execute(
                 "SELECT COUNT(*), MIN(received_at), MAX(received_at) FROM events").fetchone()

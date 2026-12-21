@@ -1,4 +1,4 @@
-"""Test di Veglio 1.2: gruppi, doppia verifica, monitor, ricevitori separati, backup e nodo di riserva."""
+"""Test di Vegl-IO 1.2: gruppi, doppia verifica, monitor, ricevitori separati, backup e nodo di riserva."""
 import tempfile
 import time
 from pathlib import Path

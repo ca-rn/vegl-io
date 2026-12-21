@@ -1,4 +1,4 @@
-/* Demo di Veglio senza server: risponde al posto della centrale con i dati registrati da tools/pages_demo.py.
+/* Demo di Vegl-IO senza server: risponde al posto della centrale con i dati registrati da tools/pages_demo.py.
    Gli allarmi si possono prendere in carico e chiudere, il diario funziona, ogni tanto arriva un allarme nuovo.
    Nulla viene salvato: ricaricando la pagina si riparte da capo. */
 (function () {
@@ -59,7 +59,7 @@
 
   /* --- risposte --- */
   const json = (data, status = 200) => Promise.resolve(new Response(JSON.stringify(data), { status, headers: { "Content-Type": "application/json" } }));
-  const deny = () => json({ error: "Nella demo questa modifica non si può salvare: installa Veglio per provarla davvero." }, 403);
+  const deny = () => json({ error: "Nella demo questa modifica non si può salvare: installa Vegl-IO per provarla davvero." }, 403);
   const ATT = new Set(["alarm", "fire", "panic", "tamper", "schedule", "fault"]);
   const sorted = () => [...events.values()].sort((a, b) => b.id - a.id);
   const pending = () => sorted().filter((e) => !e.acked_at && ATT.has(e.category) && !e.in_test);
@@ -74,6 +74,14 @@
     return s;
   }
 
+  // i numeri di oggi si contano sugli eventi della demo, così restano giusti a qualunque ora la si apra
+  function today() {
+    const t0 = new Date(); t0.setHours(0, 0, 0, 0);
+    const evs = [...events.values()].filter((e) => new Date(e.received_at) >= t0);
+    const al = evs.filter((e) => ATT.has(e.category) && !e.in_test);
+    const base = (G["/api/dashboard"] || {}).today || {};
+    return Object.assign({}, base, { events: evs.length, alarms: al.length, closed: al.filter((e) => e.acked_at).length });
+  }
   function addNote(id, kind, text) {
     const n = { id: nextNote++, event_id: id, at: now(), user: ME, kind, text };
     if (details[id]) details[id].notes = (details[id].notes || []).concat(n);
@@ -96,7 +104,7 @@
       if ((m = p.match(/^\/api\/customers\/(\d+)$/))) return customers[m[1]] ? json(customers[m[1]]) : json({ error: "Cliente non trovato" }, 404);
       if (p === "/api/synoptic") return json(synoptic());
       if (p === "/api/journal") return json(journal);
-      if (p === "/api/dashboard") return json(Object.assign({}, G["/api/dashboard"], { journal, now: now() }));
+      if (p === "/api/dashboard") return json(Object.assign({}, G["/api/dashboard"], { journal, today: today(), now: now() }));
       if (G[p] !== undefined) return json(G[p]);
       return json({ error: "Non disponibile nella demo" }, 404);
     }

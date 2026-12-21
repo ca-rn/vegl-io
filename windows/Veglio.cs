@@ -1,4 +1,4 @@
-﻿// Veglio per Windows: la centrale in una finestra sua (motore WebView2 di Windows, niente barre del browser),
+// Vegl-IO per Windows: la centrale in una finestra sua (motore WebView2 di Windows, niente barre del browser),
 // resta vicino all'orologio, si avvia con Windows e chiudendo la finestra continua a ricevere gli allarmi.
 // Si compila con il compilatore C# già presente in Windows: vedi windows\build.cmd.
 using System;
@@ -14,9 +14,9 @@ using Microsoft.Web.WebView2.Core;
 using Microsoft.Web.WebView2.WinForms;
 using Microsoft.Win32;
 
-[assembly: System.Reflection.AssemblyTitle("Veglio")]
-[assembly: System.Reflection.AssemblyProduct("Veglio")]
-[assembly: System.Reflection.AssemblyDescription("Veglio - centrale di ricezione allarmi")]
+[assembly: System.Reflection.AssemblyTitle("Vegl-IO")]
+[assembly: System.Reflection.AssemblyProduct("Vegl-IO")]
+[assembly: System.Reflection.AssemblyDescription("Vegl-IO - centrale di ricezione allarmi")]
 [assembly: System.Reflection.AssemblyCompany("CA-RN.COM")]
 [assembly: System.Reflection.AssemblyCopyright("Copyright (c) 2026 CA-RN.COM")]
 [assembly: System.Reflection.AssemblyVersion("1.1.0.0")]
@@ -26,7 +26,8 @@ namespace Veglio
 {
     static class Program
     {
-        public const string AppName = "Veglio";
+        public const string AppName = "Veglio";        // nome interno: cartelle, registro, collegamenti (non cambiarlo)
+        public const string DisplayName = "Vegl-IO";
         public const string Version = "1.1.0";
         const string RunKey = @"Software\Microsoft\Windows\CurrentVersion\Run";
         public static readonly string DataDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), AppName);
@@ -53,8 +54,8 @@ namespace Veglio
                 {
                     if (!first)
                     {
-                        MessageBox.Show("Chiudi prima Veglio (icona vicino all'orologio → Esci), poi ripeti la disinstallazione.",
-                            AppName, MessageBoxButtons.OK, MessageBoxIcon.Information);
+                        MessageBox.Show("Chiudi prima Vegl-IO (icona vicino all'orologio → Esci), poi ripeti la disinstallazione.",
+                            DisplayName, MessageBoxButtons.OK, MessageBoxIcon.Information);
                         return;
                     }
                     Uninstall();
@@ -104,7 +105,7 @@ namespace Veglio
         public static void MissingRuntime()
         {
             if (MessageBox.Show("Per mostrare la centrale serve Microsoft Edge WebView2, già presente in Windows 10 e 11 aggiornati.\n\n" +
-                    "Vuoi aprire la pagina di Microsoft per installarlo?", AppName, MessageBoxButtons.YesNo, MessageBoxIcon.Warning) == DialogResult.Yes)
+                    "Vuoi aprire la pagina di Microsoft per installarlo?", DisplayName, MessageBoxButtons.YesNo, MessageBoxIcon.Warning) == DialogResult.Yes)
                 OpenExternal("https://go.microsoft.com/fwlink/p/?LinkId=2124703");
             Quit();
         }
@@ -159,10 +160,10 @@ namespace Veglio
             string value = ServerUrl.Length > 0 ? ServerUrl : "https://";
             while (true)
             {
-                if (!InputBox("Veglio", "Indirizzo della centrale (quello che apri nel browser):", ref value)) return false;
+                if (!InputBox("Vegl-IO", "Indirizzo della centrale (quello che apri nel browser):", ref value)) return false;
                 string url = NormalizeUrl(value);
                 if (url.Length > 0) { ServerUrl = url; SaveConfig(); return true; }
-                MessageBox.Show("Indirizzo non valido. Esempio: https://allarmi.miodominio.it", AppName, MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                MessageBox.Show("Indirizzo non valido. Esempio: https://allarmi.miodominio.it", DisplayName, MessageBoxButtons.OK, MessageBoxIcon.Warning);
             }
         }
 
@@ -193,12 +194,12 @@ namespace Veglio
         {
             Tray = new NotifyIcon();
             try { Tray.Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath); } catch { Tray.Icon = SystemIcons.Shield; }
-            Tray.Text = "Veglio - centrale allarmi";
+            Tray.Text = "Vegl-IO - centrale allarmi";
             Tray.Visible = true;
             Tray.MouseClick += (s, e) => { if (e.Button == MouseButtons.Left) ShowMain(); };
 
             var menu = new ContextMenuStrip();
-            var open = new ToolStripMenuItem("Apri Veglio", null, (s, e) => ShowMain());
+            var open = new ToolStripMenuItem("Apri Vegl-IO", null, (s, e) => ShowMain());
             open.Font = new Font(open.Font, FontStyle.Bold);
             menu.Items.Add(open);
             menu.Items.Add("Sinottico a schermo intero", null, (s, e) => ShowSynoptic());
@@ -218,11 +219,11 @@ namespace Veglio
             {
                 if (AskServer() && MainWindow != null && !MainWindow.IsDisposed) { MainWindow.GoHome(); ShowMain(); }
             });
-            if (IsInstalled()) menu.Items.Add("Disinstalla Veglio…", null, (s, e) => Uninstall());
+            if (IsInstalled()) menu.Items.Add("Disinstalla Vegl-IO…", null, (s, e) => Uninstall());
             menu.Items.Add(new ToolStripSeparator());
             menu.Items.Add("Esci (gli allarmi non arrivano più qui)", null, (s, e) =>
             {
-                if (MessageBox.Show("Chiudendo Veglio questo PC non riceve più gli allarmi. Uscire?", AppName,
+                if (MessageBox.Show("Chiudendo Vegl-IO questo PC non riceve più gli allarmi. Uscire?", DisplayName,
                         MessageBoxButtons.YesNo, MessageBoxIcon.Warning) == DialogResult.Yes) Quit();
             });
             Tray.ContextMenuStrip = menu;
@@ -264,9 +265,9 @@ namespace Veglio
         static bool OfferInstall()
         {
             var r = MessageBox.Show(
-                "Installare Veglio su questo computer?\n\n" +
+                "Installare Vegl-IO su questo computer?\n\n" +
                 "• icona nel menu Start e sul desktop\n• avvio automatico con Windows\n• nessun permesso di amministratore\n\n" +
-                "Scegli No per usarla solo questa volta.", AppName, MessageBoxButtons.YesNo, MessageBoxIcon.Question);
+                "Scegli No per usarla solo questa volta.", DisplayName, MessageBoxButtons.YesNo, MessageBoxIcon.Question);
             if (r != DialogResult.Yes) return false;
             try
             {
@@ -288,7 +289,7 @@ namespace Veglio
             }
             catch (Exception ex)
             {
-                MessageBox.Show("Installazione non riuscita: " + ex.Message + "\nVeglio si apre lo stesso.", AppName,
+                MessageBox.Show("Installazione non riuscita: " + ex.Message + "\nVegl-IO si apre lo stesso.", DisplayName,
                     MessageBoxButtons.OK, MessageBoxIcon.Warning);
                 return false;
             }
@@ -301,7 +302,7 @@ namespace Veglio
             dynamic sc = shell.CreateShortcut(lnk);
             sc.TargetPath = target;
             sc.WorkingDirectory = Path.GetDirectoryName(target);
-            sc.Description = "Veglio - centrale di ricezione allarmi";
+            sc.Description = "Vegl-IO - centrale di ricezione allarmi";
             sc.IconLocation = target + ",0";
             sc.Save();
         }
@@ -312,7 +313,7 @@ namespace Veglio
         {
             using (var k = Registry.CurrentUser.CreateSubKey(UninstallKey))
             {
-                k.SetValue("DisplayName", "Veglio");
+                k.SetValue("DisplayName", "Vegl-IO");
                 k.SetValue("DisplayVersion", Version);
                 k.SetValue("Publisher", "CA-RN.COM");
                 k.SetValue("DisplayIcon", target + ",0");
@@ -325,7 +326,7 @@ namespace Veglio
 
         static void Uninstall()
         {
-            if (MessageBox.Show("Disinstallare Veglio da questo computer?", AppName, MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes)
+            if (MessageBox.Show("Disinstallare Vegl-IO da questo computer?", DisplayName, MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes)
                 return;
             quitting = true;
             if (MainWindow != null && !MainWindow.IsDisposed) MainWindow.Close();
@@ -381,7 +382,7 @@ namespace Veglio
         public PageForm(string path)
         {
             startPath = path;
-            Text = Program.AppName;
+            Text = Program.DisplayName;
             BackColor = Program.Night;
             try { Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath); } catch { }
             web.Dock = DockStyle.Fill;
@@ -408,7 +409,7 @@ namespace Veglio
             }
             catch (Exception ex)
             {
-                MessageBox.Show("Non riesco ad avviare la finestra della centrale: " + ex.Message, Program.AppName, MessageBoxButtons.OK, MessageBoxIcon.Error);
+                MessageBox.Show("Non riesco ad avviare la finestra della centrale: " + ex.Message, Program.DisplayName, MessageBoxButtons.OK, MessageBoxIcon.Error);
                 return;
             }
             var core = web.CoreWebView2;
@@ -462,7 +463,7 @@ namespace Veglio
             return "<!doctype html><html lang=it><meta charset=utf-8><body style=\"margin:0;height:100vh;display:grid;place-items:center;" +
                 "background:#0e151c;color:#d1dae2;font:15px 'Segoe UI',sans-serif\"><div style=\"text-align:center;max-width:460px\">" +
                 "<div style=\"font:600 26px Bahnschrift,'Segoe UI';color:#edf2f6;margin-bottom:8px\">Centrale non raggiungibile</div>" +
-                "<p>Controlla la connessione a Internet. Veglio riprova da solo ogni 10 secondi.</p>" +
+                "<p>Controlla la connessione a Internet. Vegl-IO riprova da solo ogni 10 secondi.</p>" +
                 "<p style=\"color:#8796a5;font-size:13px\">" + Program.ServerUrl + " · " + why + "</p></div></body></html>";
         }
     }
@@ -526,13 +527,13 @@ namespace Veglio
             base.OnKeyDown(e);
         }
 
-        // il titolo della pagina è "(3) Veglio" quando ci sono 3 allarmi aperti
+        // il titolo della pagina è "(3) Vegl-IO" quando ci sono 3 allarmi aperti
         protected override void OnTitle(string title)
         {
             var m = Regex.Match(title ?? "", @"^\((\d+)\)");
             int n = m.Success ? int.Parse(m.Groups[1].Value) : 0;
-            Text = n > 0 ? "(" + n + ") " + Program.AppName + " - allarmi aperti" : Program.AppName;
-            string tip = n > 0 ? "Veglio - " + n + (n == 1 ? " allarme aperto" : " allarmi aperti") : "Veglio - nessun allarme aperto";
+            Text = n > 0 ? "(" + n + ") " + Program.DisplayName + " - allarmi aperti" : Program.DisplayName;
+            string tip = n > 0 ? "Vegl-IO - " + n + (n == 1 ? " allarme aperto" : " allarmi aperti") : "Vegl-IO - nessun allarme aperto";
             Program.Tray.Text = tip.Length > 63 ? tip.Substring(0, 63) : tip;
             if (lastAlarms >= 0 && n > lastAlarms)
             {
@@ -562,8 +563,8 @@ namespace Veglio
                 if (!toldHidden)
                 {
                     toldHidden = true;
-                    Program.Tray.ShowBalloonTip(4000, Program.AppName,
-                        "Veglio resta attiva qui vicino all'orologio: al prossimo allarme la finestra si riapre da sola.", ToolTipIcon.Info);
+                    Program.Tray.ShowBalloonTip(4000, Program.DisplayName,
+                        "Vegl-IO resta attiva qui vicino all'orologio: al prossimo allarme la finestra si riapre da sola.", ToolTipIcon.Info);
                 }
                 return;
             }
@@ -576,7 +577,7 @@ namespace Veglio
     {
         public SynopticForm() : base("/sinottico")
         {
-            Text = "Sinottico - Veglio";
+            Text = "Sinottico - Vegl-IO";
             FormBorderStyle = FormBorderStyle.None;
             StartPosition = FormStartPosition.Manual;
             var scr = Program.MainWindow != null && !Program.MainWindow.IsDisposed ? Screen.FromControl(Program.MainWindow) : Screen.PrimaryScreen;
