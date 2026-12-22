@@ -25,7 +25,7 @@ UninstallDisplayIcon={app}\veglio.exe
 WizardStyle=modern
 Compression=lzma2
 SolidCompression=yes
-CloseApplications=yes
+CloseApplications=force
 
 [Languages]
 Name: "it"; MessagesFile: "compiler:Languages\Italian.isl"

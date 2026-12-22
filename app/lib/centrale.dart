@@ -7,6 +7,7 @@ import 'package:flutter/foundation.dart';
 import 'alerts.dart';
 import 'api.dart';
 import 'background.dart';
+import 'desktop.dart';
 import 'live.dart';
 import 'models.dart';
 import 'session.dart';
@@ -119,6 +120,8 @@ class Centrale extends ChangeNotifier {
   Future<void> logout() async {
     await _live?.stop();
     _live = null;
+    _offlineTimer?.cancel();
+    _offlineTimer = null;
     await AndroidService.stop();
     try {
       await api?.logout();
@@ -170,11 +173,43 @@ class Centrale extends ChangeNotifier {
   void _onState(LinkState s, String detail) {
     link = s;
     linkDetail = detail;
+    if (notifyHere) _watchLink(s);
     if (s == LinkState.ended) {
       unawaited(_ended(detail));
       return;
     }
     notifyListeners();
+  }
+
+  // PC e Mac: la finestra può essere nascosta vicino all'orologio, quindi un collegamento perso
+  // o una sessione finita vanno segnalati con un avviso del sistema, non solo nella finestra.
+  // (Su Android lo fa il servizio in background.)
+  static const offlineAlertAfter = Duration(minutes: 3);
+  Timer? _offlineTimer;
+  bool _offlineWarned = false;
+
+  void _watchLink(LinkState s) {
+    switch (s) {
+      case LinkState.online:
+        _offlineTimer?.cancel();
+        _offlineTimer = null;
+        if (_offlineWarned) unawaited(Alerts.instance.clearProblem());
+        _offlineWarned = false;
+      case LinkState.offline:
+        _offlineTimer ??= Timer(offlineAlertAfter, () {
+          if (link != LinkState.offline) return;
+          _offlineWarned = true;
+          unawaited(Alerts.instance.problem('Vegl-IO NON riceve gli allarmi',
+              'Collegamento con la centrale perso da ${offlineAlertAfter.inMinutes} minuti. Riprovo da solo.'));
+        });
+      case LinkState.ended:
+        _offlineTimer?.cancel();
+        _offlineTimer = null;
+        unawaited(Alerts.instance.problem('Vegl-IO NON riceve gli allarmi', 'Sessione terminata: accedi di nuovo.'));
+        unawaited(Desktop.instance.bringToFront());
+      case LinkState.connecting:
+        break;
+    }
   }
 
   void _onMessage(Map<String, dynamic> m) {

@@ -55,6 +55,17 @@ class Alerts {
     _ready = true;
   }
 
+  /// Se l'app è stata aperta toccando una notifica di allarme, restituisce l'evento.
+  Future<int?> launchEventId() async {
+    try {
+      final d = await _plugin.getNotificationAppLaunchDetails();
+      if (d != null && d.didNotificationLaunchApp) return int.tryParse(d.notificationResponse?.payload ?? '');
+    } catch (e) {
+      debugPrint('apertura da notifica non leggibile: $e');
+    }
+    return null;
+  }
+
   /// Chiede il permesso di mostrare le notifiche (Android 13+, iPhone, Mac).
   Future<void> askPermission() async {
     if (Platform.isAndroid) {

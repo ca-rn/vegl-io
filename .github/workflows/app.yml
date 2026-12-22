@@ -5,10 +5,10 @@ name: App
 on:
   push:
     branches: [main]
-    paths: ['app/**', '.github/workflows/app.yml']
+    paths: ['app/**', '.github/workflows/app.yml', '.github/scripts/**']
     tags: ['app-v*']
   pull_request:
-    paths: ['app/**', '.github/workflows/app.yml']
+    paths: ['app/**', '.github/workflows/app.yml', '.github/scripts/**']
   workflow_dispatch:
 
 permissions:
@@ -73,12 +73,30 @@ jobs:
             printf 'storeFile=veglio.p12\nstorePassword=%s\nkeyAlias=%s\nkeyPassword=%s\n' \
               "$KEYSTORE_PASSWORD" "$KEY_ALIAS" "$KEYSTORE_PASSWORD" > app/android/key.properties
             echo "Firma: chiave del progetto"
+          elif [[ "$GITHUB_REF" == refs/tags/app-v* ]]; then
+            echo "::error::Release senza chiave di firma: l'APK non si potrebbe aggiornare"; exit 1
           else
             echo "::warning::Nessuna chiave di firma nei segreti: APK firmato con la chiave di prova (non aggiornabile)"
           fi
       - name: Compila APK
         run: cd app && flutter build apk --release
       - run: cp app/build/app/outputs/flutter-apk/app-release.apk Veglio-Android.apk
+      - name: Abilita l'emulatore
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: Prova di avvio su Android 14 (emulatore)
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 34
+          arch: x86_64
+          target: google_apis
+          disable-animations: true
+          script: bash .github/scripts/android-avvio.sh Veglio-Android.apk
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: Android-prova-avvio, path: "android-avvio.png\nlogcat.txt", if-no-files-found: ignore }
       - uses: actions/upload-artifact@v4
         with: { name: Veglio-Android, path: Veglio-Android.apk, if-no-files-found: error }
 
@@ -98,6 +116,18 @@ jobs:
           foreach ($d in 'msvcp140.dll','vcruntime140.dll','vcruntime140_1.dll') {
             Copy-Item "$env:WINDIR\System32\$d" app/build/windows/x64/runner/Release/
           }
+      - name: Prova di avvio
+        shell: pwsh
+        run: |
+          $p = Start-Process app/build/windows/x64/runner/Release/veglio.exe -PassThru
+          Start-Sleep -Seconds 20
+          if ($p.HasExited) { Write-Error "L'app si è chiusa da sola (codice $($p.ExitCode))"; exit 1 }
+          # seconda copia: deve chiudersi subito lasciando aperta la prima
+          $q = Start-Process app/build/windows/x64/runner/Release/veglio.exe -PassThru
+          if (-not $q.WaitForExit(10000)) { Write-Error "Seconda copia rimasta aperta"; exit 1 }
+          if ($p.HasExited) { Write-Error "La prima copia si è chiusa"; exit 1 }
+          Stop-Process -Id $p.Id -Force
+          Write-Output "App avviata, una sola copia"
       - name: Programma di installazione
         shell: pwsh
         run: |
