@@ -2283,7 +2283,9 @@ function renderGuards() {
 function whenShort(iso) { const f = fmtTime(iso); return f.d === "oggi" ? `oggi alle ${f.t.slice(0, 5)}` : `${f.d} ${f.t.slice(0, 5)}`; }
 function roundWhen(r) {
   const parts = [];
-  parts.push(r.every_minutes ? `ogni ${r.every_minutes >= 60 && r.every_minutes % 60 === 0 ? r.every_minutes / 60 + " ore" : r.every_minutes + " min"}` : "quando serve");
+  const h = r.every_minutes / 60;
+  parts.push(!r.every_minutes ? "quando serve" : r.every_minutes === 60 ? "ogni ora"
+    : Number.isInteger(h) ? `ogni ${h} ore` : `ogni ${r.every_minutes} min`);
   if (r.from_time) parts.push(`dalle ${r.from_time} alle ${r.to_time}`);
   if (r.days && r.days.length < 7) parts.push([...r.days].map((d) => DAY_SHORT[d - 1]).join(" "));
   return parts.join(", ");
