@@ -1,0 +1,38 @@
+# Uso una tantum: genera le cartelle di Android, iPhone, Mac e Windows dell'app
+# e controlla il codice. Le cartelle si scaricano dall'artefatto e si salvano nel progetto.
+name: App - prepara le piattaforme
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  piattaforme:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: app
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+      - run: flutter --version
+      - run: flutter create --platforms=android,ios,macos,windows --org com.carn --project-name veglio .
+      - run: flutter pub get
+      - run: dart run flutter_launcher_icons
+      - run: flutter analyze
+      - run: flutter test test
+      - uses: actions/upload-artifact@v4
+        with:
+          name: piattaforme
+          path: |
+            app/android
+            app/ios
+            app/macos
+            app/windows
+            app/pubspec.lock
+          if-no-files-found: error

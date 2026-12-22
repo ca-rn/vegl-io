@@ -1,0 +1,16 @@
+.dart_tool/
+.packages
+build/
+.flutter-plugins
+.flutter-plugins-dependencies
+*.iml
+.idea/
+android/key.properties
+android/app/*.jks
+android/app/*.p12
+android/local.properties
+ios/Flutter/Generated.xcconfig
+ios/Pods/
+macos/Flutter/ephemeral/
+macos/Pods/
+windows/flutter/ephemeral/
