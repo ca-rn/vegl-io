@@ -1,4 +1,4 @@
-// Servizio del turno (Android): parte quando la guardia tocca «Inizia servizio» e si ferma a
+// Servizio del turno (Android e iPhone): parte quando la guardia tocca «Inizia servizio» e si ferma a
 // «Fine servizio». Finché è attivo, anche con l'app chiusa e lo schermo spento:
 //  - prende la posizione ogni N secondi (N lo decide la centrale, più spesso durante un intervento)
 //    e la manda subito: la sala la vede in tempo reale; senza rete resta in coda e parte dopo;
@@ -6,6 +6,7 @@
 //    messaggi della sala; manda messaggi e foto della guardia.
 // Non riparte da solo dopo un riavvio del telefono: la guardia riapre l'app e lo riprende.
 import 'dart:async';
+import 'dart:io' show Platform;
 
 import 'package:battery_plus/battery_plus.dart';
 import 'package:flutter/widgets.dart';
@@ -150,14 +151,24 @@ class ShiftTask extends TaskHandler {
     }
     _gpsProblem = '';
     _gps = Geolocator.getPositionStream(
-      locationSettings: AndroidSettings(
-        accuracy: LocationAccuracy.high,
-        distanceFilter: 0,
-        intervalDuration: Duration(seconds: _every),
-        forceLocationManager: manager,
-      ),
+      locationSettings: Platform.isIOS
+          ? AppleSettings(
+              accuracy: LocationAccuracy.high,
+              distanceFilter: 0,
+              activityType: ActivityType.otherNavigation,
+              // iOS tiene viva l'app finché arrivano posizioni: non le deve sospendere da solo
+              pauseLocationUpdatesAutomatically: false,
+              allowBackgroundLocationUpdates: true,
+              showBackgroundLocationIndicator: true,
+            )
+          : AndroidSettings(
+              accuracy: LocationAccuracy.high,
+              distanceFilter: 0,
+              intervalDuration: Duration(seconds: _every),
+              forceLocationManager: manager,
+            ),
     ).listen(_onFix, onError: (Object e) {
-      if (!manager) {
+      if (!manager && Platform.isAndroid) {
         debugPrint('GPS con i servizi Google non disponibile ($e): uso quello di Android');
         _startGps(manager: true);
         return;

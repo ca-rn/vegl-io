@@ -25,7 +25,12 @@ class Notify {
   Future<void> init() async {
     if (_ready) return;
     await _plugin.initialize(
-      settings: const InitializationSettings(android: AndroidInitializationSettings('@mipmap/ic_launcher')),
+      settings: const InitializationSettings(
+        android: AndroidInitializationSettings('@mipmap/ic_launcher'),
+        // su iPhone il permesso si chiede a «Inizia servizio», non all'apertura
+        iOS: DarwinInitializationSettings(
+            requestAlertPermission: false, requestBadgePermission: false, requestSoundPermission: false),
+      ),
       onDidReceiveNotificationResponse: (r) {
         final p = r.payload ?? '';
         if (p.isNotEmpty) onOpen?.call(p);
@@ -62,6 +67,9 @@ class Notify {
     await _plugin
         .resolvePlatformSpecificImplementation<AndroidFlutterLocalNotificationsPlugin>()
         ?.requestNotificationsPermission();
+    await _plugin
+        .resolvePlatformSpecificImplementation<IOSFlutterLocalNotificationsPlugin>()
+        ?.requestPermissions(alert: true, badge: true, sound: true);
   }
 
   Future<String?> launchPayload() async {
@@ -90,6 +98,8 @@ class Notify {
           fullScreenIntent: false,
           ticker: 'Nuovo intervento',
         ),
+        iOS: DarwinNotificationDetails(
+            presentAlert: true, presentSound: true, presentBanner: true),
       ),
       payload: '${j.id}',
     );
@@ -112,6 +122,7 @@ class Notify {
       notificationDetails: const NotificationDetails(
         android: AndroidNotificationDetails(_problemChannel, 'Problemi del servizio',
             importance: Importance.high, priority: Priority.high),
+        iOS: DarwinNotificationDetails(presentAlert: true, presentBanner: true),
       ),
     );
   }
@@ -131,6 +142,7 @@ class Notify {
             priority: Priority.high,
             category: AndroidNotificationCategory.message,
             styleInformation: BigTextStyleInformation(text)),
+        iOS: const DarwinNotificationDetails(presentAlert: true, presentSound: true, presentBanner: true),
       ),
       payload: chatPayload,
     );

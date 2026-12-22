@@ -1,6 +1,7 @@
 // Stato dell'app mostrato dalle schermate. Ogni azione della guardia va prima nella coda sul
 // telefono (così vale anche senza rete) e poi parte verso la centrale.
 import 'dart:async';
+import 'dart:io' show Platform;
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter_foreground_task/flutter_foreground_task.dart';
@@ -207,8 +208,16 @@ class Guard extends ChangeNotifier {
     var p = await Geolocator.checkPermission();
     if (p == LocationPermission.denied) p = await Geolocator.requestPermission();
     if (p == LocationPermission.deniedForever) {
-      return 'Il permesso della posizione è negato: apri Impostazioni → App → Vegl-IO Guardie → Autorizzazioni '
-          '→ Posizione e scegli «Consenti solo mentre l\'app è in uso».';
+      return Platform.isIOS
+          ? 'Il permesso della posizione è negato: apri Impostazioni → Vegl-IO Guardie → Posizione e scegli '
+              '«Sempre» (o almeno «Mentre usi l\'app»).'
+          : 'Il permesso della posizione è negato: apri Impostazioni → App → Vegl-IO Guardie → Autorizzazioni '
+              '→ Posizione e scegli «Consenti solo mentre l\'app è in uso».';
+    }
+    // su iPhone con «Sempre» la posizione continua anche se l'app viene chiusa dal sistema
+    if (Platform.isIOS && p == LocationPermission.whileInUse) {
+      p = await Geolocator.requestPermission();
+      if (p == LocationPermission.denied || p == LocationPermission.deniedForever) p = LocationPermission.whileInUse;
     }
     if (p != LocationPermission.whileInUse && p != LocationPermission.always) {
       return 'Senza il permesso della posizione non si può iniziare il servizio.';
@@ -220,10 +229,10 @@ class Guard extends ChangeNotifier {
     final err = await _locationReady();
     if (err != null) return err;
     await Notify.instance.askPermission();
-    if (!await FlutterForegroundTask.isIgnoringBatteryOptimizations) {
+    if (Platform.isAndroid && !await FlutterForegroundTask.isIgnoringBatteryOptimizations) {
       await FlutterForegroundTask.requestIgnoreBatteryOptimization();
     }
-    if (view?.onDuty != true) await _do(Actions.shiftStart('Android'));
+    if (view?.onDuty != true) await _do(Actions.shiftStart(Platform.isIOS ? 'iPhone' : 'Android'));
     return _startService();
   }
 

@@ -125,6 +125,25 @@ jobs:
       - uses: actions/upload-artifact@v4
         with: { name: Veglio-Guardie, path: "Veglio-Guardie.apk\nVeglio-Guardie-arm64.apk", if-no-files-found: error }
 
+  ios:
+    name: iPhone (compilazione, senza firma)
+    needs: prove
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with: { channel: stable, cache: true }
+      - name: Progetto iPhone (posizione in sottofondo, fotocamera, icona)
+        run: bash .github/scripts/ios_guardie.sh
+      - name: Compila senza firma
+        run: cd guard && flutter build ios --release --no-codesign
+      - name: Controlla permessi e identificativo
+        run: |
+          APP=guard/build/ios/iphoneos/Runner.app
+          /usr/libexec/PlistBuddy -c "Print :CFBundleIdentifier" $APP/Info.plist
+          /usr/libexec/PlistBuddy -c "Print :UIBackgroundModes" $APP/Info.plist
+          /usr/libexec/PlistBuddy -c "Print :NSLocationAlwaysAndWhenInUseUsageDescription" $APP/Info.plist
+
   release:
     name: Pubblica la release
     if: startsWith(github.ref, 'refs/tags/guardie-v')
