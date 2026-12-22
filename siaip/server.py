@@ -1064,9 +1064,12 @@ def make_app(rx: Centrale, cfg: Config) -> web.Application:
     def same_secret(given: str, expected: str) -> bool:
         return bool(expected) and hmac.compare_digest(given.encode(), expected.encode())
 
-    def monitor_user(name: str, mid: int | None) -> dict:
+    def monitor_user(name: str, mid: int | None, m: dict | None = None) -> dict:
+        # servizi e guardie solo per un monitor abbinato a cui sono stati attivati (mai per l'indirizzo fidato)
         return {"id": 0, "username": "monitor", "full_name": name, "role": "monitor", "perms": MONITOR_PERMS,
-                "accounts": [], "group": {"name": "Monitor"}, "monitor_id": mid}
+                "accounts": [], "group": {"name": "Monitor"}, "monitor_id": mid,
+                "show_services": bool(m and mid and m.get("show_services")),
+                "show_guards": bool(m and mid and m.get("show_guards"))}
 
     def who(request) -> str:
         return request[USER_KEY]["username"]
@@ -1127,7 +1130,7 @@ def make_app(rx: Centrale, cfg: Config) -> web.Application:
             if mtok:
                 m = store.monitor_by_token(auth.token_hash(mtok), client_ip(request))
                 if m:
-                    user = monitor_user(m["name"], m["id"])
+                    user = monitor_user(m["name"], m["id"], m)
                     if request.query.get("k") or request.query.get("pair"):   # niente chiavi nell'indirizzo
                         raise web.HTTPFound(path)
         if user is None:
@@ -1276,7 +1279,49 @@ def make_app(rx: Centrale, cfg: Config) -> web.Application:
                   for e in store.list_events(limit=12, accounts=sc)]
         u = request[USER_KEY]
         viewer = {"monitor": u["role"] == "monitor", "name": u.get("full_name") or u["username"]}
-        return web.json_response({"generated": now_iso(), "items": items, "recent": recent, "viewer": viewer})
+        out = {"generated": now_iso(), "items": items, "recent": recent, "viewer": viewer}
+        if u["role"] == "monitor" and u.get("monitor_id"):
+            if u.get("show_services"):
+                out["services"] = monitor_services()
+            if u.get("show_guards"):
+                out["guards"] = monitor_guards()
+        return web.json_response(out)
+
+    def monitor_services() -> dict:
+        """Stato dei servizi per il monitor: solo nomi e stati, niente indirizzi, porte o chiavi."""
+        receivers = [{"name": r["name"], "state": r["state"], "age": round(r["age"]) if r["age"] is not None else None}
+                     for r in (rx_out(x) for x in store.list_receivers()) if r["kind"] != "replica"]
+        node = rx.node_info()
+        backup = None
+        files = backup_files()
+        if files:
+            info = catalog(files[0])
+            backup = {"at": datetime.fromtimestamp(files[0].stat().st_mtime, timezone.utc).isoformat(timespec="seconds"),
+                      "ok": bool(info.get("ok"))}
+        return {"receivers": receivers, "backup": backup, "version": node.get("version"),
+                "node": {"role": node.get("role"), "state": node.get("state"), "writable": node.get("writable"),
+                         "replicas": [{"name": r["name"], "last_seen": r["last_seen"]}
+                                      for r in node.get("replicas", []) if r.get("enabled")]},
+                "operators": len(rx.presence_info())}
+
+    def monitor_guards() -> list[dict]:
+        """Guardie in servizio per il monitor: nome, ultima posizione e intervento in corso. Niente altro."""
+        jobs = {}
+        for d in store.list_dispatches(open_only=True):
+            if d.get("guard_id"):
+                jobs.setdefault(d["guard_id"], d)
+        out = []
+        for g in store.guard_users():
+            if not store.open_shift(g["id"]):
+                continue
+            p = store.last_position(g["id"])
+            j = jobs.get(g["id"])
+            out.append({"name": g["full_name"] or g["username"],
+                        "position": {k: p[k] for k in ("at", "lat", "lon", "acc")} if p else None,
+                        "job": {"site": j.get("site") or j.get("account") or "", "sent_at": j["sent_at"],
+                                "accepted": bool(j.get("accepted_at")), "arrived": bool(j.get("arrived_at"))}
+                        if j else None})
+        return out
 
     async def login_page(request):
         if request[USER_KEY] and request[USER_KEY]["role"] != "monitor":
@@ -2943,9 +2988,16 @@ def make_app(rx: Centrale, cfg: Config) -> web.Application:
             f["name"] = str(d["name"]).strip()[:60] or m["name"]
         if "enabled" in d:
             f["enabled"] = 1 if d["enabled"] else 0
+        if "show_services" in d:
+            f["show_services"] = 1 if d["show_services"] else 0
+        if "show_guards" in d:
+            # le posizioni delle guardie le può mostrare solo chi le può già vedere
+            if d["show_guards"] and not (has(request, "guards.manage") and scope(request) is None):
+                return bad("Solo chi gestisce le guardie e segue tutti gli impianti può mostrarle su un monitor", 403)
+            f["show_guards"] = 1 if d["show_guards"] else 0
         store.update_monitor(mid, **f)
         audit(request, "monitor_modificato", f"{m['name']} " + ",".join(f))
-        if f.get("enabled") == 0:
+        if f.get("enabled") == 0 or ("show_guards" in f and not f["show_guards"]):
             rx.broadcast({"type": "reload"})
         return web.json_response(store.get_monitor(mid))
 

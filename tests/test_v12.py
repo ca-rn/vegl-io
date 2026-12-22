@@ -194,6 +194,99 @@ class V12Test(AioHTTPTestCase):
         r = await self.client.get("/api/synoptic", headers={"Cookie": f"siaip_monitor={mcookie}"})
         self.assertEqual(r.status, 401)
 
+    async def test_monitor_services_and_guards_only_when_enabled(self):
+        gid = self.store.get_group(key="guard")["id"]
+        anna = self.store.create_user("anna", auth.hash_password("password-anna"), gid, "Anna Rossi")
+        self.store.create_user("bruno", auth.hash_password("password-bruno"), gid, "Bruno Bianchi")
+        self.store.shift_start(anna, "telefono")
+        self.store.add_positions(anna, [{"at": self.store_now(), "lat": 44.06, "lon": 12.56, "acc": 8,
+                                         "battery": 77, "speed": 3}])
+        await self.login("capo", "password-capo")
+        r = await (await self.client.post("/api/monitors", json={"name": "Schermo 7"}, headers=H)).json()
+        code, mid = r["link"].split("pair=")[1], r["monitor"]["id"]
+        self.assertEqual((r["monitor"]["show_services"], r["monitor"]["show_guards"]), (0, 0))
+        await self.logout()
+        p = await self.client.get(f"/sinottico?pair={code}", allow_redirects=False)
+        mon = {"Cookie": f"siaip_monitor={p.cookies['siaip_monitor'].value}"}
+        self.client.session.cookie_jar.clear()
+
+        # di serie il monitor vede solo gli impianti
+        syn = await (await self.client.get("/api/synoptic", headers=mon)).json()
+        self.assertNotIn("services", syn)
+        self.assertNotIn("guards", syn)
+
+        await self.login("capo", "password-capo")
+        r = await self.client.put(f"/api/monitors/{mid}", json={"show_services": True, "show_guards": True},
+                                  headers=H)
+        self.assertEqual(r.status, 200)
+        self.assertEqual(((await r.json())["show_services"], (await r.json())["show_guards"]), (1, 1))
+        self.assertTrue(any(a["action"] == "monitor_modificato" for a in self.store.list_audit(limit=5)))
+        await self.logout()
+
+        syn = await (await self.client.get("/api/synoptic", headers=mon)).json()
+        self.assertIn("receivers", syn["services"])
+        self.assertIn("operators", syn["services"])
+        for rcv in syn["services"]["receivers"]:
+            self.assertEqual(set(rcv), {"name", "state", "age"})             # niente indirizzi, porte o chiavi
+        # solo le guardie in servizio, e solo nome, posizione e intervento
+        self.assertEqual([g["name"] for g in syn["guards"]], ["Anna Rossi"])
+        self.assertEqual(set(syn["guards"][0]), {"name", "position", "job"})
+        self.assertEqual(set(syn["guards"][0]["position"]), {"at", "lat", "lon", "acc"})
+
+        # spento di nuovo: le guardie spariscono subito
+        await self.login("capo", "password-capo")
+        await self.client.put(f"/api/monitors/{mid}", json={"show_guards": False}, headers=H)
+        await self.logout()
+        syn = await (await self.client.get("/api/synoptic", headers=mon)).json()
+        self.assertNotIn("guards", syn)
+        self.assertIn("services", syn)
+
+        # revocato: niente di niente
+        await self.login("capo", "password-capo")
+        await self.client.delete(f"/api/monitors/{mid}", headers=H)
+        await self.logout()
+        self.assertEqual((await self.client.get("/api/synoptic", headers=mon)).status, 401)
+
+    async def test_monitor_guards_need_guard_permission(self):
+        vid = (await self.make_group("Solo utenti", ["users"]))
+        self.store.create_user("gestore", auth.hash_password("password-gestore"), vid, "Gestore")
+        await self.login("capo", "password-capo")
+        mid = (await (await self.client.post("/api/monitors", json={"name": "M"}, headers=H)).json())["monitor"]["id"]
+        await self.logout()
+        await self.login("gestore", "password-gestore")
+        r = await self.client.put(f"/api/monitors/{mid}", json={"show_guards": True}, headers=H)
+        self.assertEqual(r.status, 403)
+        self.assertEqual(self.store.get_monitor(mid)["show_guards"], 0)
+        r = await self.client.put(f"/api/monitors/{mid}", json={"show_services": True}, headers=H)
+        self.assertEqual(r.status, 200)
+
+    def store_now(self) -> str:
+        from datetime import datetime, timezone
+        return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+    async def make_group(self, name: str, perms: list[str]) -> int:
+        await self.login("capo", "password-capo")
+        r = await self.client.post("/api/groups", json={"name": name, "perms": perms}, headers=H)
+        await self.logout()
+        return (await r.json())["id"]
+
+    def test_monitor_options_added_to_old_database(self):
+        import sqlite3
+        db = Path(self.tmp.name) / "vecchio.db"
+        con = sqlite3.connect(db)
+        con.execute("CREATE TABLE monitors (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, token_hash TEXT, "
+                    "pair_hash TEXT, pair_expires TEXT, enabled INTEGER NOT NULL DEFAULT 1, created_by TEXT, "
+                    "created_at TEXT, last_seen TEXT, last_ip TEXT, user_agent TEXT)")
+        con.execute("INSERT INTO monitors(name, token_hash, created_at) VALUES('Vecchio', 'x', '2026-01-01')")
+        con.commit()
+        con.close()
+        s = Store(str(db))
+        try:
+            m = s.list_monitors()[0]
+            self.assertEqual((m["name"], m["show_services"], m["show_guards"]), ("Vecchio", 0, 0))
+        finally:
+            s.close()
+
     # ------------------------------------------------------------------ ricevitori separati
     async def test_receivers_api_and_dedup(self):
         await self.login("capo", "password-capo")

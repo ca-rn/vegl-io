@@ -1733,7 +1733,10 @@ async function loadMonitors() {
   $("#monList").innerHTML = listOr(d.monitors.map((m) => `<li class="ev ${m.enabled ? (m.paired ? "c-arm" : "c-test") : "c-test acked"}">
       <div class="main">${esc(m.name)} ${m.paired ? "" : `<span class="pill late">in attesa di abbinamento</span>`}${m.enabled ? "" : ` <span class="pill">sospeso</span>`}</div>
       <div class="sub">${m.paired ? `ultimo collegamento ${m.last_seen ? ago(m.last_seen) : "mai"}${m.last_ip ? " da " + esc(m.last_ip) : ""}` : `link valido fino alle ${hhmm(m.pair_expires)}`} · creato da ${esc(m.created_by || "")}</div>
-      <div class="when"><span class="row-act">${m.paired ? `<button class="chip-btn" data-mtoggle="${m.id}" data-en="${m.enabled ? 0 : 1}">${m.enabled ? "Sospendi" : "Riattiva"}</button>` : ""}
+      ${m.paired ? `<div class="sub">Mostra anche: stato dei servizi <b>${m.show_services ? "sì" : "no"}</b> · guardie in servizio e posizioni <b>${m.show_guards ? "sì" : "no"}</b></div>` : ""}
+      <div class="when"><span class="row-act">${m.paired ? `<button class="chip-btn" data-mopt="show_services" data-mid="${m.id}" data-on="${m.show_services ? 0 : 1}">${m.show_services ? "Nascondi servizi" : "Mostra servizi"}</button>
+        <button class="chip-btn" data-mopt="show_guards" data-mid="${m.id}" data-on="${m.show_guards ? 0 : 1}">${m.show_guards ? "Nascondi guardie" : "Mostra guardie"}</button>
+        <button class="chip-btn" data-mtoggle="${m.id}" data-en="${m.enabled ? 0 : 1}">${m.enabled ? "Sospendi" : "Riattiva"}</button>` : ""}
         <button class="chip-btn" data-mdel="${m.id}">Revoca</button></span></div></li>`), "Nessun monitor abbinato");
   $("#monList").querySelectorAll("[data-mdel]").forEach((b) => b.addEventListener("click", async () => {
     if (!confirm("Revocare il monitor? Lo schermo torna alla pagina di accesso.")) return;
@@ -1741,6 +1744,12 @@ async function loadMonitors() {
   }));
   $("#monList").querySelectorAll("[data-mtoggle]").forEach((b) => b.addEventListener("click", async () => {
     try { await api(`/api/monitors/${b.dataset.mtoggle}`, { method: "PUT", body: { enabled: b.dataset.en === "1" } }); loadMonitors(); } catch (err) { toast(err.message); }
+  }));
+  $("#monList").querySelectorAll("[data-mopt]").forEach((b) => b.addEventListener("click", async () => {
+    const on = b.dataset.on === "1";
+    if (on && b.dataset.mopt === "show_guards" &&
+        !confirm("Il monitor mostrerà nomi e posizioni delle guardie in servizio a chiunque lo veda. Attivare?")) return;
+    try { await api(`/api/monitors/${b.dataset.mid}`, { method: "PUT", body: { [b.dataset.mopt]: on } }); loadMonitors(); } catch (err) { toast(err.message); }
   }));
   $("#monHelp").textContent = (d.trusted.length ? `Attenzione: questi indirizzi vedono il sinottico senza abbinamento (config.toml, [web] trusted): ${d.trusted.join(", ")}. ` : "") +
     (d.legacy_key ? "È ancora attiva la vecchia chiave del monitor nel config.toml: ogni schermo che la usa compare qui e si può revocare; meglio toglierla e abbinare i monitor con il link." : "");

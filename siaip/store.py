@@ -421,6 +421,8 @@ MIGRATIONS = [
     ("dispatches", "arrive_lon", "REAL"),
     ("customers", "lat", "REAL"),                     # posizione dell'impianto, per le guardie e la mappa
     ("customers", "lon", "REAL"),
+    ("monitors", "show_services", "INTEGER NOT NULL DEFAULT 0"),   # il monitor vede anche lo stato dei servizi
+    ("monitors", "show_guards", "INTEGER NOT NULL DEFAULT 0"),     # ... e le guardie in servizio (mai di serie)
 ]
 USER_PUBLIC = "u.id,u.username,u.full_name,u.role,u.enabled,u.created_at,u.last_login,u.group_id,u.totp_enabled"
 
@@ -1595,13 +1597,13 @@ class Store:
         return self.get_monitor(mid)
 
     def get_monitor(self, mid: int) -> dict | None:
-        r = self.db.execute("SELECT id,name,enabled,created_by,created_at,last_seen,last_ip,user_agent,pair_expires,"
-                            "token_hash IS NOT NULL paired FROM monitors WHERE id=?", (mid,)).fetchone()
+        r = self.db.execute("SELECT id,name,enabled,created_by,created_at,last_seen,last_ip,user_agent,pair_expires,show_services,"
+                            "show_guards,token_hash IS NOT NULL paired FROM monitors WHERE id=?", (mid,)).fetchone()
         return dict(r) if r else None
 
     def list_monitors(self) -> list[dict]:
-        return self._rows("SELECT id,name,enabled,created_by,created_at,last_seen,last_ip,user_agent,pair_expires,"
-                          "token_hash IS NOT NULL paired FROM monitors WHERE token_hash IS NOT NULL OR pair_expires > ? "
+        return self._rows("SELECT id,name,enabled,created_by,created_at,last_seen,last_ip,user_agent,pair_expires,show_services,"
+                          "show_guards,token_hash IS NOT NULL paired FROM monitors WHERE token_hash IS NOT NULL OR pair_expires > ? "
                           "ORDER BY id", (now_iso(),))
 
     def pair_monitor(self, pair_hash: str, token_hash: str, ip: str, ua: str) -> dict | None:
@@ -1616,7 +1618,8 @@ class Store:
         return self.get_monitor(r[0])
 
     def monitor_by_token(self, token_hash: str, ip: str = "") -> dict | None:
-        r = self.db.execute("SELECT id, name, last_seen FROM monitors WHERE token_hash=? AND enabled=1",
+        r = self.db.execute("SELECT id, name, last_seen, show_services, show_guards FROM monitors "
+                            "WHERE token_hash=? AND enabled=1",
                             (token_hash,)).fetchone()
         if not r:
             return None
@@ -1628,7 +1631,7 @@ class Store:
         return d
 
     def update_monitor(self, mid: int, **f) -> None:
-        f = {k: v for k, v in f.items() if k in ("name", "enabled")}
+        f = {k: v for k, v in f.items() if k in ("name", "enabled", "show_services", "show_guards")}
         if f:
             with self.lock, self.db:
                 self.db.execute(f"UPDATE monitors SET {','.join(k + '=?' for k in f)} WHERE id=?", (*f.values(), mid))
