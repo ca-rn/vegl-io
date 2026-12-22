@@ -55,11 +55,11 @@ void main() {
       await t.pumpWidget(MaterialApp(
         theme: buildTheme(),
         home: Scaffold(
-          body: ListView(children: [
+          body: SingleChildScrollView(child: Column(children: [
             const Section('Intervento sul posto'),
             DispatchCard(d: dispatch, canAct: true, onArrive: () {}, onEnd: () {}),
             ...contactLines(customer),
-          ]),
+          ])),
         ),
       ));
       expect(find.text('Segna arrivata'), findsOneWidget);

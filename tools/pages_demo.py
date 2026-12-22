@@ -48,7 +48,8 @@ def record(base: str, user: str, password: str, out: str) -> None:
     for p in ["/api/me", "/api/meta", "/api/brand", "/api/dashboard", "/api/stats/days", "/api/accounts",
               "/api/customers", "/api/users", "/api/settings", "/api/audit?limit=500", "/api/backups",
               "/api/receivers", "/api/monitors", "/api/smtp", "/api/synoptic", "/api/journal",
-              "/api/security/compliance", "/api/security/incidents", "/api/security/access"]:
+              "/api/security/compliance", "/api/security/incidents", "/api/security/access",
+              "/api/guards", "/api/rounds", "/api/runs?limit=60"]:
         try:
             g[p.split("?")[0]] = get(p)
         except Exception as e:                       # noqa: BLE001 - alcune voci possono mancare
