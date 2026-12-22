@@ -39,7 +39,7 @@ try:
 except ModuleNotFoundError:
     import tomli as tomllib             # Python 3.10: pacchetto python3-tomli
 
-from . import __version__, auth, codes, notify, schedule, smtp, webpush
+from . import __version__, auth, codes, notify, rounds, schedule, smtp, webpush
 from . import receiver as rxmod
 from .replica import Replica
 from .store import ATTENTION, OUTCOMES, Store, norm_num, now_iso
@@ -54,6 +54,7 @@ MONITOR_COOKIE = "siaip_monitor"
 REVALIDATE_PATHS = ("/api/logout", "/api/me/", "/api/users", "/api/groups", "/api/monitors", "/api/restore",
                     "/api/backups")
 ACCOUNT_RE = re.compile(r"^[0-9A-F]{1,16}$")
+GUARD_API = 1                         # versione delle funzioni per l'app delle guardie (l'app la controlla)
 SYSTEM_ACCOUNT = "SISTEMA"            # eventi della centrale stessa: ricevitori, nodo di riserva
 ZONE_TYPES = ("", "furto", "perimetrale", "volumetrica", "24h", "incendio", "gas", "allagamento",
               "panico", "tecnica", "manomissione", "altro")
@@ -663,23 +664,54 @@ class Centrale:
                     continue        # già segnalato come disinserimento fuori orario
                 self._synthetic(acc, code, desc, "schedule")
 
+    def setting_int(self, key: str, default: int) -> int:
+        """Impostazione numerica: lo zero scritto dall'amministratore vale zero (non il valore predefinito)."""
+        v = self.settings.get(key)
+        try:
+            return default if v is None or v == "" else int(v)
+        except (TypeError, ValueError):
+            return default
+
+    def _round_place(self, r: dict) -> tuple[str, str | None]:
+        """Impianto a cui legare l'avviso di un giro (o la centrale stessa, se il giro non è di un impianto)."""
+        acc = (r.get("account") or "").upper()
+        if acc in self.customers:
+            return acc, None
+        return SYSTEM_ACCOUNT, f"Giri ronda · {r.get('name') or r.get('round_name', '')}"
+
+    def round_due(self, r: dict, last: dict | None) -> datetime | None:
+        """Quando doveva partire il prossimo passaggio (ora locale), o None se adesso il giro non è dovuto."""
+        ref = parse_iso(last["started_at"] if last else r.get("created_at"))
+        return rounds.due_at(r, ref.astimezone(self.tz) if ref else None, self.now_local())
+
+    def round_incomplete(self, run: dict):
+        """Giro finito senza leggere tutti i punti: avviso in centrale con i punti saltati."""
+        missing = self.store.missing_points(run)
+        if not missing:
+            return
+        r = self.store.get_round(run["round_id"]) or {"name": run["round_name"]}
+        acc, site = self._round_place(r)
+        names = ", ".join(missing)
+        if len(names) > 300:
+            names = names[:297] + "…"
+        self._synthetic(acc, f"GI{run['id']}", f"Giro ronda «{run['round_name']}» di {run['guard_name']} finito "
+                        f"senza {len(missing)} punti su {run['points']}: {names}", "schedule", site=site)
+
     def check_rounds(self):
         """Giri ronda: avviso in centrale (come un allarme da gestire) se un giro non parte entro l'intervallo
-        previsto più la tolleranza, o se uno iniziato non finisce entro il tempo massimo. Una volta per scadenza."""
-        tol = int(self.settings.get("round_late_minutes") or 15)
-        now = datetime.now(timezone.utc)
+        previsto più la tolleranza, dentro la sua fascia oraria, o se uno iniziato non finisce entro il tempo
+        massimo. Una volta per scadenza."""
+        tol = self.setting_int("round_late_minutes", 15)
+        now = self.now_local()
         for r in self.store.list_rounds(enabled_only=True):
-            acc = r["account"] if r["account"] in self.customers else SYSTEM_ACCOUNT
-            site = None if acc != SYSTEM_ACCOUNT else "Giri ronda"
+            acc, site = self._round_place(r)
             last = self.store.last_run_of(r["id"])
-            if r["every_minutes"]:
-                ref = parse_iso(last["started_at"] if last else r["created_at"])
-                due = ref + timedelta(minutes=r["every_minutes"]) if ref else None
-                if due and now > due + timedelta(minutes=tol):
-                    code = f"GR{r['id']}"
-                    if not self.store.event_since(acc, code, due.isoformat(timespec="seconds")):
-                        self._synthetic(acc, code, f"Giro ronda «{r['name']}» non eseguito: previsto alle "
-                                        f"{due.astimezone(self.tz):%H:%M}", "schedule", site=site)
+            due = self.round_due(r, last)
+            if due and now > due + timedelta(minutes=tol):
+                code = f"GR{r['id']}"
+                if not self.store.event_since(acc, code, due.astimezone(timezone.utc).isoformat(timespec="seconds")):
+                    self._synthetic(acc, code, f"Giro ronda «{r['name']}» non eseguito: doveva partire alle "
+                                    f"{due:%H:%M}", "schedule", site=site)
             if r["max_minutes"] and last and not last["ended_at"]:
                 start = parse_iso(last["started_at"])
                 if start and now > start + timedelta(minutes=r["max_minutes"]):
@@ -849,6 +881,10 @@ class Centrale:
         if t == "dispatch":
             return msg if msg["dispatch"].get("account") in sc else None
         if t in ("notices", "note"):
+            return msg if msg.get("account") in sc else None
+        if t in ("guard_pos", "guards"):
+            return None                    # dove sono le guardie: solo per chi segue tutti gli impianti
+        if t == "round_run":
             return msg if msg.get("account") in sc else None
         return msg
 
@@ -1990,6 +2026,8 @@ def make_app(rx: Centrale, cfg: Config) -> web.Application:
         return web.json_response(d)
 
     # ---- guardie: app delle guardie (permesso «guard»: solo i propri interventi e giri)
+    # Il telefono lavora anche senza rete: ogni azione porta l'ora in cui è stata fatta («at») e, dove
+    # serve, un identificativo scelto dal telefono («client_id»), così il reinvio non duplica niente.
     def me_user(request) -> dict:
         return request[USER_KEY]
 
@@ -2002,6 +2040,25 @@ def make_app(rx: Centrale, cfg: Config) -> web.Application:
         except (TypeError, ValueError):
             return None
         return x if lo <= x <= hi else None
+
+    def when(v, floor: str | None = None) -> str | None:
+        """Ora di un'azione fatta sul telefono: mai nel futuro, mai prima di `floor` (es. l'invio)."""
+        t = store_parse_ts(v)
+        if t is None:
+            return None
+        t = min(t, datetime.now(timezone.utc))
+        f = parse_iso(floor)
+        if f and t < f:
+            t = f
+        return t.isoformat(timespec="seconds")
+
+    def client_key(b: dict) -> tuple[str | None, str | None]:
+        cid = str(b.get("client_id") or "").strip()[:80]
+        if not cid:
+            return None, None
+        if len(cid) < 8:
+            return None, "Identificativo non valido"
+        return cid, None
 
     def guard_job(d: dict) -> dict:
         """Quello che serve alla guardia per l'intervento: dove andare, cosa è successo, chi chiamare.
@@ -2024,27 +2081,38 @@ def make_app(rx: Centrale, cfg: Config) -> web.Application:
     def push_guards():
         rx.broadcast({"type": "guards"})
 
+    def push_run(run: dict):
+        r = store.get_round(run["round_id"]) or {}
+        rx.broadcast({"type": "round_run", "run": run, "account": r.get("account") or ""})
+
     def own_dispatch(request) -> dict | None:
         d = store.get_dispatch(int(request.match_info["id"]))
         return d if d and d.get("guard_id") == me_user(request)["id"] else None
 
+    def point_check(code: str) -> str:
+        """Impronta del codice di un punto: il telefono riconosce il QR giusto anche senza rete,
+        senza conoscere i codici (che sono solo nei QR attaccati sul posto)."""
+        return hashlib.sha256(code.encode()).hexdigest()
+
     def round_for_guard(r: dict) -> dict:
-        """Il giro come lo vede la guardia: i codici dei punti no (sono nei QR da leggere sul posto)."""
         return {"id": r["id"], "name": r["name"], "account": r["account"], "notes": r["notes"],
-                "max_minutes": r["max_minutes"],
-                "points": [{k: p[k] for k in ("id", "position", "name", "lat", "lon", "radius", "notes")}
-                           for p in r["points"]]}
+                "every_minutes": r["every_minutes"], "max_minutes": r["max_minutes"],
+                "from_time": r.get("from_time") or "", "to_time": r.get("to_time") or "", "days": r.get("days") or "",
+                "points": [dict({k: p[k] for k in ("id", "position", "name", "lat", "lon", "radius", "notes")},
+                                qr_hash=point_check(p["code"])) for p in r["points"]]}
 
     @need("guard")
     async def guard_state(request):
+        """Tutto lo stato della guardia: l'app lo rilegge a ogni avvio e a ogni ricollegamento."""
         u = me_user(request)
         return web.json_response({
+            "api": GUARD_API,
             "user": {"id": u["id"], "username": u["username"], "full_name": guard_name(u)},
             "shift": store.open_shift(u["id"]),
             "jobs": [guard_job(d) for d in store.guard_dispatches(u["id"])],
             "rounds": [round_for_guard(r) for r in store.list_rounds(enabled_only=True)],
             "run": store.open_run(u["id"]),
-            "position_seconds": int(rx.settings.get("guard_position_seconds") or 30),
+            "position_seconds": rx.setting_int("guard_position_seconds", 30),
             "center_name": rx.settings.get("center_name", ""),
         })
 
@@ -2053,20 +2121,28 @@ def make_app(rx: Centrale, cfg: Config) -> web.Application:
         u = me_user(request)
         d = await body(request)
         had = store.open_shift(u["id"])
-        s = store.shift_start(u["id"], str(d.get("device", "")))
+        s = store.shift_start(u["id"], str(d.get("device", "")), when(d.get("at")))
         if not had:
             audit(request, "servizio_iniziato", guard_name(u))
             push_guards()
         return web.json_response(s)
 
+    def close_run(run: dict, note: str, at: str | None) -> dict:
+        run, closed = store.run_end(run["id"], note, at)
+        if closed:
+            push_run(run)
+            rx.round_incomplete(run)
+        return run
+
     @need("guard")
     async def guard_shift_end(request):
         u = me_user(request)
+        d = await body(request)
+        at = when(d.get("at"))
         run = store.open_run(u["id"])
         if run:
-            store.run_end(run["id"], "Giro chiuso a fine servizio")
-            rx.broadcast({"type": "round_run", "run": store.get_run(run["id"])})
-        s = store.shift_end(u["id"])
+            close_run(run, "Giro chiuso a fine servizio", when(d.get("at"), run["started_at"]))
+        s = store.shift_end(u["id"], at)
         if s:
             audit(request, "servizio_finito", guard_name(u))
             push_guards()
@@ -2075,10 +2151,6 @@ def make_app(rx: Centrale, cfg: Config) -> web.Application:
     @need("guard")
     async def guard_positions(request):
         u = me_user(request)
-        s = store.open_shift(u["id"])
-        if not s:
-            # fuori servizio la posizione non si registra (e il telefono smette di mandarla)
-            return web.json_response({"ok": False, "off_duty": True})
         d = await body(request)
         pts = []
         for p in (d.get("points") or [])[:500]:
@@ -2091,20 +2163,24 @@ def make_app(rx: Centrale, cfg: Config) -> web.Application:
                         "acc": num(p.get("acc"), 0, 100000), "speed": num(p.get("speed"), 0, 500),
                         "battery": int(p["battery"]) if isinstance(p.get("battery"), int) and 0 <= p["battery"] <= 100
                         else None})
-        last = store.add_positions(u["id"], s["id"], pts) if pts else None
+        # si salvano solo i punti presi durante un servizio (anche se arrivano dopo, a servizio finito)
+        last = store.add_positions(u["id"], pts) if pts else None
         if last:
             rx.broadcast({"type": "guard_pos", "user_id": u["id"], "name": guard_name(u), "pos": last})
-        return web.json_response({"ok": True, "saved": bool(last)})
+        return web.json_response({"ok": True, "saved": bool(last), "off_duty": store.open_shift(u["id"]) is None})
 
     @need("guard")
     async def guard_job_accept(request):
         d = own_dispatch(request)
         if not d:
             return bad("Intervento non trovato", 404)
-        d = store.dispatch_accept(d["id"], who(request))
-        audit(request, "intervento_accettato", f"{d['site']}: {d['patrol']}")
-        push_dispatch(d)
-        push_guard_job(d)
+        b = await body(request)
+        first = not d.get("accepted_at")
+        d = store.dispatch_accept(d["id"], who(request), when(b.get("at"), d["sent_at"]))
+        if first and d.get("accepted_at"):
+            audit(request, "intervento_accettato", f"{d['site']}: {d['patrol']}")
+            push_dispatch(d)
+            push_guard_job(d)
         return web.json_response(guard_job(d))
 
     @need("guard")
@@ -2113,16 +2189,19 @@ def make_app(rx: Centrale, cfg: Config) -> web.Application:
         if not d:
             return bad("Intervento non trovato", 404)
         b = await body(request)
+        at = when(b.get("at"), d["sent_at"])
         lat, lon = num(b.get("lat"), -90, 90), num(b.get("lon"), -180, 180)
+        first = not d.get("arrived_at")
         if not d.get("accepted_at"):
-            store.dispatch_accept(d["id"], who(request))
-        d = store.dispatch_arrived_at(d["id"], who(request), lat, lon)
-        if lat is not None and lon is not None and store.set_customer_position(d["account"], lat, lon):
-            audit(request, "posizione_impianto", f"{d['site']}: presa dalla guardia all'arrivo")
-            rx.reload_customers()
-        audit(request, "pattuglia_arrivata", f"{d['site']}: {d['patrol']}")
-        push_dispatch(d)
-        push_guard_job(d)
+            store.dispatch_accept(d["id"], who(request), at)
+        d = store.dispatch_arrived_at(d["id"], who(request), lat, lon, at)
+        if first and d.get("arrived_at"):
+            if lat is not None and lon is not None and store.set_customer_position(d["account"], lat, lon):
+                audit(request, "posizione_impianto", f"{d['site']}: presa dalla guardia all'arrivo")
+                rx.reload_customers()
+            audit(request, "pattuglia_arrivata", f"{d['site']}: {d['patrol']}")
+            push_dispatch(d)
+            push_guard_job(d)
         return web.json_response(guard_job(d))
 
     @need("guard")
@@ -2130,10 +2209,13 @@ def make_app(rx: Centrale, cfg: Config) -> web.Application:
         d = own_dispatch(request)
         if not d:
             return bad("Intervento non trovato", 404)
-        report_text = str((await body(request)).get("report", "")).strip()[:2000]
+        b = await body(request)
+        if d.get("ended_at"):
+            return web.json_response(guard_job(d))        # già chiuso (reinvio, o chiuso dalla centrale)
+        report_text = str(b.get("report", "")).strip()[:2000]
         if not report_text:
             return bad("Scrivi il rapporto: cosa hai trovato e cosa hai fatto")
-        d = store.dispatch_end(d["id"], who(request), report_text)
+        d = store.dispatch_end(d["id"], who(request), report_text, when(b.get("at"), d["sent_at"]))
         audit(request, "intervento_concluso", f"{d['site']}: {d['patrol']} {report_text}")
         push_dispatch(d)
         push_guard_job(d)
@@ -2142,20 +2224,34 @@ def make_app(rx: Centrale, cfg: Config) -> web.Application:
     @need("guard")
     async def guard_round_start(request):
         u = me_user(request)
+        b = await body(request)
+        cid, err = client_key(b)
+        if err:
+            return bad(err)
+        if cid:
+            old = store.run_by_client(u["id"], cid)
+            if old:
+                return web.json_response(old)              # reinvio dopo un buco di rete
         r = store.get_round(int(request.match_info["id"]))
         if not r or not r["enabled"]:
             return bad("Giro non trovato", 404)
         if store.open_run(u["id"]):
             return bad("Hai già un giro in corso: finiscilo prima di iniziarne un altro", 409)
-        s = store.open_shift(u["id"]) or store.shift_start(u["id"])
-        run = store.run_start(r, u, s["id"])
+        at = when(b.get("at"))
+        s = store.open_shift(u["id"]) or store.shift_start(u["id"], at=at)
+        run, _ = store.run_start(r, u, s["id"], cid, at)
         audit(request, "giro_iniziato", f"{r['name']}: {guard_name(u)}")
-        rx.broadcast({"type": "round_run", "run": run})
+        push_run(run)
         return web.json_response(run)
 
     def own_run(request) -> dict | None:
-        run = store.get_run(int(request.match_info["id"]))
-        return run if run and run["user_id"] == me_user(request)["id"] else None
+        """Il giro si indica con il numero del server o con l'identificativo scelto dal telefono
+        (quando è stato iniziato senza rete e il numero non si conosce ancora)."""
+        key, uid = request.match_info["id"], me_user(request)["id"]
+        if key.isdigit():
+            run = store.get_run(int(key))
+            return run if run and run["user_id"] == uid else None
+        return store.run_by_client(uid, key[:80])
 
     @need("guard")
     async def guard_run_scan(request):
@@ -2163,18 +2259,20 @@ def make_app(rx: Centrale, cfg: Config) -> web.Application:
         if not run:
             return bad("Giro non trovato", 404)
         b = await body(request)
-        client_id = str(b.get("client_id", "")).strip()[:80]
-        if len(client_id) < 8:
-            return bad("Lettura senza identificativo")
+        client_id, err = client_key(b)
+        if err or not client_id:
+            return bad(err or "Lettura senza identificativo")
         point = store.point_by_code(str(b.get("code", "")).strip()[:80])
         if not point or point["round_id"] != run["round_id"]:
             return bad("Questo QR non è un punto di questo giro", 422)
-        at = store_parse_ts(b.get("at")) or datetime.now(timezone.utc)
-        scan, new = store.run_scan(run, point, client_id, at.isoformat(timespec="seconds"),
-                                   num(b.get("lat"), -90, 90), num(b.get("lon"), -180, 180),
-                                   num(b.get("acc"), 0, 100000))
+        at = when(b.get("at"), run["started_at"]) or now_iso()
+        end = parse_iso(run["ended_at"])
+        if end and parse_iso(at) > end + timedelta(minutes=2):
+            return bad("Il giro era già finito quando hai letto questo QR", 409)
+        scan, new = store.run_scan(run, point, client_id, at, num(b.get("lat"), -90, 90),
+                                   num(b.get("lon"), -180, 180), num(b.get("acc"), 0, 100000))
         if new:
-            rx.broadcast({"type": "round_run", "run": store.get_run(run["id"])})
+            push_run(store.get_run(run["id"]))
         return web.json_response({"scan": dict(scan, point_name=point["name"]), "new": new})
 
     @need("guard")
@@ -2183,51 +2281,59 @@ def make_app(rx: Centrale, cfg: Config) -> web.Application:
         if not run:
             return bad("Giro non trovato", 404)
         b = await body(request)
-        at = store_parse_ts(b.get("at"))
-        run = store.run_end(run["id"], str(b.get("note", "")).strip()[:1000],
-                            at.isoformat(timespec="seconds") if at else None)
-        audit(request, "giro_finito", f"{run['round_name']}: {run['done']}/{run['points']} punti")
-        rx.broadcast({"type": "round_run", "run": run})
+        was_open = not run["ended_at"]
+        run = close_run(run, str(b.get("note", "")).strip()[:1000], when(b.get("at"), run["started_at"]))
+        if was_open:
+            audit(request, "giro_finito", f"{run['round_name']}: {run['done']}/{run['points']} punti")
         return web.json_response(run)
 
     # ---- guardie: per chi le segue dalla centrale (permesso «guards.manage»)
+    # Chi è limitato ad alcuni impianti vede le guardie (per mandarle) ma non dove sono,
+    # e solo i giri dei propri impianti.
+    def round_visible(request, r: dict | None) -> bool:
+        sc = scope(request)
+        return bool(r) and (sc is None or (r.get("account") or "") in sc)
+
     @need("guards.manage")
     async def guards_list(request):
+        full = scope(request) is None
         open_disp = {}
         for d in store.list_dispatches(open_only=True):
-            if d.get("guard_id"):
+            if d.get("guard_id") and sees(request, d["account"]):
                 open_disp.setdefault(d["guard_id"], []).append(d)
         out = []
         for g in store.guard_users():
-            run = store.open_run(g["id"])
             out.append(dict(g, name=g["full_name"] or g["username"], shift=store.open_shift(g["id"]),
-                            position=store.last_position(g["id"]), jobs=open_disp.get(g["id"], []),
-                            run=run, connected=any(i.get("uid") == g["id"] for i in rx.clients.values())))
-        return web.json_response({"guards": out, "position_seconds": int(rx.settings.get("guard_position_seconds") or 30)})
+                            position=store.last_position(g["id"]) if full else None, jobs=open_disp.get(g["id"], []),
+                            run=store.open_run(g["id"]) if full else None,
+                            connected=any(i.get("uid") == g["id"] for i in rx.clients.values())))
+        return web.json_response({"guards": out, "position_seconds": rx.setting_int("guard_position_seconds", 30),
+                                  "positions": full})
 
     @need("guards.manage")
     async def guard_track(request):
+        if scope(request) is not None:
+            return bad("Le posizioni delle guardie sono visibili solo a chi segue tutti gli impianti", 403)
         uid = int(request.match_info["id"])
         since = request.query.get("since") or (datetime.now(timezone.utc) - timedelta(hours=12)).isoformat(
             timespec="seconds")
         return web.json_response({"points": store.track(uid, since, request.query.get("until") or None)})
 
     def round_status(r: dict) -> dict:
-        """Ultimo passaggio e ritardo rispetto all'intervallo previsto."""
+        """Ultimo passaggio e ritardo rispetto all'intervallo e alla fascia oraria."""
         last = store.last_run_of(r["id"])
+        due = rx.round_due(r, last)
         late = None
-        if r["enabled"] and r["every_minutes"]:
-            ref = parse_iso(last["started_at"]) if last else parse_iso(r["created_at"])
-            if ref:
-                over = (datetime.now(timezone.utc) - ref).total_seconds() / 60 - r["every_minutes"]
-                late = round(over) if over > int(rx.settings.get("round_late_minutes") or 15) else None
-        return dict(r, last_run=last, late_minutes=late)
+        if due:
+            over = (rx.now_local() - due).total_seconds() / 60
+            late = round(over) if over > rx.setting_int("round_late_minutes", 15) else None
+        return dict(r, last_run=last, late_minutes=late, due_at=due.isoformat(timespec="minutes") if due else None)
 
     @need("guards.manage")
     async def rounds_list(request):
-        return web.json_response({"rounds": [round_status(r) for r in store.list_rounds()]})
+        return web.json_response({"rounds": [round_status(r) for r in store.list_rounds() if round_visible(request, r)]})
 
-    def round_data(d: dict) -> tuple[dict | None, str | None]:
+    def round_data(request, d: dict) -> tuple[dict | None, str | None]:
         if not str(d.get("name", "")).strip():
             return None, "Dai un nome al giro"
         pts = d.get("points") or []
@@ -2239,11 +2345,22 @@ def make_app(rx: Centrale, cfg: Config) -> web.Application:
             int(d.get("every_minutes") or 0), int(d.get("max_minutes") or 0)
         except (TypeError, ValueError):
             return None, "Intervallo non valido"
+        for k in ("from_time", "to_time"):
+            if d.get(k) and not rounds.parse_hhmm(d[k]):
+                return None, "Orario non valido: scrivilo come 22:00"
+        if bool(d.get("from_time")) != bool(d.get("to_time")):
+            return None, "Per la fascia oraria servono sia l'inizio sia la fine"
+        acc = str(d.get("account") or "").strip().upper()
+        if acc and not store.customer_by_account(acc):
+            return None, "Impianto non trovato"
+        sc = scope(request)
+        if sc is not None and acc not in sc:
+            return None, "Scegli uno dei tuoi impianti"
         return d, None
 
     @need("guards.manage")
     async def round_create(request):
-        d, err = round_data(await body(request))
+        d, err = round_data(request, await body(request))
         if err:
             return bad(err)
         rid = store.save_round(d)
@@ -2253,9 +2370,9 @@ def make_app(rx: Centrale, cfg: Config) -> web.Application:
     @need("guards.manage")
     async def round_update(request):
         rid = int(request.match_info["id"])
-        if not store.get_round(rid):
+        if not round_visible(request, store.get_round(rid)):
             return bad("Giro non trovato", 404)
-        d, err = round_data(await body(request))
+        d, err = round_data(request, await body(request))
         if err:
             return bad(err)
         store.save_round(d, rid)
@@ -2265,7 +2382,7 @@ def make_app(rx: Centrale, cfg: Config) -> web.Application:
     @need("guards.manage")
     async def round_delete(request):
         r = store.get_round(int(request.match_info["id"]))
-        if not r:
+        if not round_visible(request, r):
             return bad("Giro non trovato", 404)
         store.delete_round(r["id"])
         audit(request, "giro_eliminato", r["name"])
@@ -2275,7 +2392,7 @@ def make_app(rx: Centrale, cfg: Config) -> web.Application:
     async def round_qr(request):
         """Pagina da stampare con un QR per punto, da attaccare sul posto."""
         r = store.get_round(int(request.match_info["id"]))
-        if not r:
+        if not round_visible(request, r):
             return bad("Giro non trovato", 404)
         return web.json_response({"round": r["name"], "points": [
             {"name": p["name"], "position": p["position"] + 1, "code": p["code"], "qr": auth.qr_image(p["code"])}
@@ -2289,14 +2406,19 @@ def make_app(rx: Centrale, cfg: Config) -> web.Application:
             uid = int(q["guard"]) if q.get("guard") else None
         except ValueError:
             return bad("Parametri non validi")
+        visible = {r["id"] for r in store.list_rounds() if round_visible(request, r)}
         runs = store.list_runs(since=q.get("from") or None, until=q.get("to") or None, round_id=rid, user_id=uid,
                                limit=qint(request, "limit", 200, 1, 1000))
+        if scope(request) is not None:
+            runs = [x for x in runs if x["round_id"] in visible]
         return web.json_response({"runs": runs})
 
     @need("guards.manage")
     async def run_get(request):
         run = store.get_run(int(request.match_info["id"]))
-        return web.json_response(run) if run else bad("Giro non trovato", 404)
+        if not run or (scope(request) is not None and not round_visible(request, store.get_round(run["round_id"]))):
+            return bad("Giro non trovato", 404)
+        return web.json_response(run)
 
     # ---- diario di centrale (consegne tra turni)
     @need("events.view")
@@ -3511,8 +3633,8 @@ def make_app(rx: Centrale, cfg: Config) -> web.Application:
         web.post("/api/guard/jobs/{id:\\d+}/arrive", guard_job_arrive),
         web.post("/api/guard/jobs/{id:\\d+}/end", guard_job_end),
         web.post("/api/guard/rounds/{id:\\d+}/start", guard_round_start),
-        web.post("/api/guard/runs/{id:\\d+}/scan", guard_run_scan),
-        web.post("/api/guard/runs/{id:\\d+}/end", guard_run_end),
+        web.post("/api/guard/runs/{id:[A-Za-z0-9_.-]+}/scan", guard_run_scan),
+        web.post("/api/guard/runs/{id:[A-Za-z0-9_.-]+}/end", guard_run_end),
         web.get("/api/guards", guards_list),
         web.get("/api/guards/{id:\\d+}/track", guard_track),
         web.get("/api/rounds", rounds_list),

@@ -24,4 +24,5 @@ jobs:
       - name: Controllo della sintassi
         run: python -m compileall -q siaip tools
       - name: Prove
-        run: PYTHONPATH=. python -m unittest discover -s tests -v 2>&1 | tail -n 150
+        shell: bash
+        run: set -o pipefail; PYTHONPATH=. python -m unittest discover -s tests -v 2>&1 | tail -n 150

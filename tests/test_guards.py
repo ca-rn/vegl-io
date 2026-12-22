@@ -2,11 +2,13 @@
 import asyncio
 import json
 import tempfile
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 from aiohttp.test_utils import AioHTTPTestCase
 
-from siaip import auth
+from siaip import auth, rounds
 from siaip.server import Centrale, Config, make_app
 from siaip.store import Store
 
@@ -126,20 +128,118 @@ class GuardsTest(AioHTTPTestCase):
             await ws.close()
 
     async def test_positions_only_on_duty(self):
+        def ago(s):
+            return (datetime.now(timezone.utc) - timedelta(seconds=s)).isoformat(timespec="seconds")
         await self.as_user("anna")
-        pts = {"points": [{"at": "2026-01-01T10:00:00Z", "lat": 44.0, "lon": 12.5, "acc": 8}]}
+        pts = {"points": [{"at": ago(5), "lat": 44.0, "lon": 12.5, "acc": 8}]}
         r = await (await self.client.post("/api/guard/positions", json=pts, headers=H)).json()
         self.assertTrue(r["off_duty"])
         self.assertIsNone(self.store.last_position(self.uid("anna")))
-        await self.client.post("/api/guard/shift/start", json={"device": "prova"}, headers=H)
-        many = {"points": [{"at": f"2026-01-01T10:00:{s:02d}Z", "lat": 44.0, "lon": 12.5} for s in range(0, 60, 2)]
-                + [{"at": "bad", "lat": 1, "lon": 1}, {"at": "2026-01-01T10:02:00Z", "lat": 99, "lon": 1}]}
+        # servizio iniziato senza rete 10 minuti fa: l'inizio arriva dopo, con l'ora vera
+        await self.client.post("/api/guard/shift/start", json={"device": "prova", "at": ago(600)}, headers=H)
+        many = {"points": [{"at": ago(500 - s), "lat": 44.0, "lon": 12.5} for s in range(0, 60, 2)]
+                + [{"at": "bad", "lat": 1, "lon": 1}, {"at": ago(30), "lat": 99, "lon": 1},
+                   {"at": "2026-01-01T10:00:00Z", "lat": 44.1, "lon": 12.6}]}    # di mesi prima: fuori servizio
         r = await (await self.client.post("/api/guard/positions", json=many, headers=H)).json()
         self.assertTrue(r["saved"])
-        track = self.store.track(self.uid("anna"), "2026-01-01T00:00:00")
+        self.assertFalse(r["off_duty"])
+        track = self.store.track(self.uid("anna"), "2000-01-01T00:00:00")
         self.assertEqual(len(track), 6)                   # un punto ogni 10 secondi, quelli non validi scartati
-        await self.client.post("/api/guard/shift/end", headers=H)
+        await self.client.post("/api/guard/shift/end", json={"at": ago(60)}, headers=H)
         self.assertIsNone(self.store.open_shift(self.uid("anna")))
+        # punti arrivati in ritardo: quello di prima della fine si salva, quello dopo no
+        late = {"points": [{"at": ago(400), "lat": 44.2, "lon": 12.5}, {"at": ago(1), "lat": 44.3, "lon": 12.5}]}
+        await self.client.post("/api/guard/positions", json=late, headers=H)
+        lats = [p["lat"] for p in self.store.track(self.uid("anna"), "2000-01-01T00:00:00")]
+        self.assertIn(44.2, lats)
+        self.assertNotIn(44.3, lats)
+
+    async def test_offline_round_replay_and_incomplete_alarm(self):
+        await self.as_user("sala")
+        rnd = await (await self.client.post("/api/rounds", json={"name": "Giro sera", "points": [
+            {"name": "Cancello"}, {"name": "Retro"}, {"name": "Garage"}]}, headers=H)).json()
+        codes = [p["code"] for p in rnd["points"]]
+        await self.as_user("anna")
+        st = await (await self.client.get("/api/guard/state")).json()
+        self.assertEqual(st["api"], 1)
+        import hashlib
+        self.assertEqual(st["rounds"][0]["points"][0]["qr_hash"], hashlib.sha256(codes[0].encode()).hexdigest())
+        # tutto fatto senza rete: il telefono manda la coda in ordine, poi la rimanda (risposta persa)
+        start = {"client_id": "giro-telefono-0001", "at": "2020-01-01T00:00:00Z"}
+        queue = [("/api/guard/rounds/%d/start" % rnd["id"], start),
+                 ("/api/guard/runs/giro-telefono-0001/scan", {"code": codes[0], "client_id": "lettura-0001"}),
+                 ("/api/guard/runs/giro-telefono-0001/end", {"note": "fatto"})]
+        for _ in range(2):
+            for path, data in queue:
+                r = await self.client.post(path, json=data, headers=H)
+                self.assertEqual(r.status, 200, f"{path} {await r.text()}")
+        runs = self.store.list_runs()
+        self.assertEqual(len(runs), 1)
+        self.assertEqual(runs[0]["done"], 1)
+        alarms = [e for e in self.store.list_events(limit=50) if (e["code"] or "").startswith("GI")]
+        self.assertEqual(len(alarms), 1)                  # avviso una volta sola, con i punti saltati
+        self.assertIn("Retro, Garage", alarms[0]["description"])
+        # lettura arrivata con un'ora molto dopo la fine del giro: rifiutata (non blocca il resto della coda)
+        run = runs[0]
+        later = (datetime.now(timezone.utc) + timedelta(hours=1)).isoformat()
+        self.store.db.execute("UPDATE round_runs SET ended_at=? WHERE id=?",
+                              ((datetime.now(timezone.utc) - timedelta(hours=1)).isoformat(timespec="seconds"),
+                               run["id"]))
+        self.store.db.commit()
+        r = await self.client.post(f"/api/guard/runs/{run['id']}/scan",
+                                   json={"code": codes[1], "client_id": "lettura-0002", "at": later}, headers=H)
+        self.assertEqual(r.status, 409)
+
+    async def test_job_times_from_phone_are_clamped(self):
+        await self.as_user("sala")
+        disp = await (await self.client.post(f"/api/events/{self.ev['id']}/dispatch",
+                                             json={"guard_id": self.uid("anna")}, headers=H)).json()
+        await self.as_user("anna")
+        j = await (await self.client.post(f"/api/guard/jobs/{disp['id']}/accept", json={"at": "2001-01-01T00:00:00Z"},
+                                          headers=H)).json()
+        self.assertEqual(j["accepted_at"], disp["sent_at"])  # mai prima dell'invio
+        j2 = await (await self.client.post(f"/api/guard/jobs/{disp['id']}/accept", json={}, headers=H)).json()
+        self.assertEqual(j2["accepted_at"], j["accepted_at"])  # il reinvio non cambia niente
+        future = (datetime.now(timezone.utc) + timedelta(days=1)).isoformat()
+        j = await (await self.client.post(f"/api/guard/jobs/{disp['id']}/arrive", json={"at": future}, headers=H)).json()
+        self.assertLessEqual(j["arrived_at"], datetime.now(timezone.utc).isoformat())   # mai nel futuro
+        for _ in range(2):
+            r = await self.client.post(f"/api/guard/jobs/{disp['id']}/end", json={"report": "ok"}, headers=H)
+            self.assertEqual(r.status, 200)
+
+    async def test_operator_limited_to_some_plants(self):
+        self.store.save_customer({"account": "CD34", "name": "Magazzino", "zones": [], "users": []})
+        gid = self.store.save_group({"name": "Solo Nord", "perms": ["events.view", "guards.manage"], "accounts": ["AB12"]})
+        self.store.create_user("nord", auth.hash_password("password-nord"), gid, "Nord")
+        self.store.save_round({"name": "Giro AB", "account": "AB12", "points": [{"name": "A"}]})
+        self.store.save_round({"name": "Giro CD", "account": "CD34", "points": [{"name": "C"}]})
+        await self.as_user("nord")
+        names = [r["name"] for r in (await (await self.client.get("/api/rounds")).json())["rounds"]]
+        self.assertEqual(names, ["Giro AB"])
+        g = await (await self.client.get("/api/guards")).json()
+        self.assertFalse(g["positions"])
+        self.assertTrue(all(x["position"] is None for x in g["guards"]))
+        self.assertEqual((await self.client.get(f"/api/guards/{self.uid('anna')}/track")).status, 403)
+        r = await self.client.post("/api/rounds", json={"name": "X", "account": "CD34", "points": [{"name": "1"}]},
+                                   headers=H)
+        self.assertEqual(r.status, 400)
+
+    def test_round_window(self):
+        tz = ZoneInfo("Europe/Rome")
+        night = {"every_minutes": 60, "from_time": "22:00", "to_time": "06:00", "enabled": True}
+        noon = datetime(2026, 3, 4, 12, 0, tzinfo=tz)
+        self.assertIsNone(rounds.due_at(night, None, noon))                     # di giorno non è dovuto
+        at23 = datetime(2026, 3, 4, 23, 30, tzinfo=tz)
+        self.assertEqual(rounds.due_at(night, None, at23), datetime(2026, 3, 4, 23, 0, tzinfo=tz))
+        at2 = datetime(2026, 3, 5, 2, 0, tzinfo=tz)                            # dopo mezzanotte: fascia di ieri sera
+        self.assertEqual(rounds.due_at(night, datetime(2026, 3, 5, 0, 30, tzinfo=tz), at2),
+                         datetime(2026, 3, 5, 1, 30, tzinfo=tz))
+        weekdays = dict(night, days="12345")                                   # solo dal lunedì al venerdì
+        sat = datetime(2026, 3, 7, 23, 30, tzinfo=tz)
+        self.assertIsNone(rounds.due_at(weekdays, None, sat))
+        self.store.set_settings({"round_late_minutes": 0})
+        self.rx.reload_settings()
+        self.assertEqual(self.rx.setting_int("round_late_minutes", 15), 0)    # zero vale zero
 
     async def test_rounds_scan_once_and_wrong_code(self):
         await self.as_user("sala")

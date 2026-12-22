@@ -12,6 +12,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from . import auth
+from .rounds import clean_days, parse_hhmm
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS events (
@@ -299,6 +300,9 @@ CREATE TABLE IF NOT EXISTS rounds (
     notes         TEXT DEFAULT '',
     every_minutes INTEGER NOT NULL DEFAULT 0,
     max_minutes   INTEGER NOT NULL DEFAULT 0,
+    from_time     TEXT DEFAULT '',
+    to_time       TEXT DEFAULT '',
+    days          TEXT DEFAULT '',
     enabled       INTEGER NOT NULL DEFAULT 1,
     created_at    TEXT,
     updated_at    TEXT
@@ -325,7 +329,8 @@ CREATE TABLE IF NOT EXISTS round_runs (
     ended_at    TEXT,
     points      INTEGER NOT NULL DEFAULT 0,
     done        INTEGER NOT NULL DEFAULT 0,
-    note        TEXT DEFAULT ''
+    note        TEXT DEFAULT '',
+    client_id   TEXT
 );
 CREATE TABLE IF NOT EXISTS round_scans (
     id          INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -357,6 +362,7 @@ CREATE INDEX IF NOT EXISTS ix_gshift_user ON guard_shifts(user_id, ended_at);
 CREATE INDEX IF NOT EXISTS ix_disp_guard ON dispatches(guard_id, ended_at);
 CREATE INDEX IF NOT EXISTS ix_runs_round ON round_runs(round_id, started_at);
 CREATE INDEX IF NOT EXISTS ix_runs_user ON round_runs(user_id, ended_at);
+CREATE UNIQUE INDEX IF NOT EXISTS ix_runs_client ON round_runs(user_id, client_id) WHERE client_id IS NOT NULL;
 """
 
 # colonne aggiunte dopo la prima versione: (tabella, colonna, definizione)
@@ -946,19 +952,19 @@ class Store:
         r = self.db.execute("SELECT * FROM dispatches WHERE id=?", (did,)).fetchone()
         return dict(r) if r else None
 
-    def dispatch_arrived(self, did: int, by: str) -> dict | None:
+    def dispatch_arrived(self, did: int, by: str, at: str | None = None) -> dict | None:
         with self.lock, self.db:
             cur = self.db.execute("UPDATE dispatches SET arrived_at=? WHERE id=? AND arrived_at IS NULL "
-                                  "AND ended_at IS NULL", (now_iso(), did))
+                                  "AND ended_at IS NULL", (at or now_iso(), did))
             d = self.get_dispatch(did)
             if cur.rowcount and d:
                 self._note(d["event_id"], by, "dispatch", f"{d['patrol']} arrivata sul posto")
         return d
 
-    def dispatch_end(self, did: int, by: str, report: str) -> dict | None:
+    def dispatch_end(self, did: int, by: str, report: str, at: str | None = None) -> dict | None:
         with self.lock, self.db:
             cur = self.db.execute("UPDATE dispatches SET ended_at=?, ended_by=?, report=? WHERE id=? AND ended_at IS NULL",
-                                  (now_iso(), by, report, did))
+                                  (at or now_iso(), by, report, did))
             d = self.get_dispatch(did)
             if cur.rowcount and d:
                 self._note(d["event_id"], by, "dispatch",
@@ -989,17 +995,17 @@ class Store:
             self._note(ev["id"], by, "dispatch", f"Intervento assegnato a {name}")
         return self.get_dispatch(cur.lastrowid)
 
-    def dispatch_accept(self, did: int, by: str) -> dict | None:
+    def dispatch_accept(self, did: int, by: str, at: str | None = None) -> dict | None:
         with self.lock, self.db:
             cur = self.db.execute("UPDATE dispatches SET accepted_at=? WHERE id=? AND accepted_at IS NULL "
-                                  "AND ended_at IS NULL", (now_iso(), did))
+                                  "AND ended_at IS NULL", (at or now_iso(), did))
             d = self.get_dispatch(did)
             if cur.rowcount and d:
                 self._note(d["event_id"], by, "dispatch", f"{d['patrol']} ha accettato l'intervento ed è in viaggio")
         return d
 
-    def dispatch_arrived_at(self, did: int, by: str, lat, lon) -> dict | None:
-        d = self.dispatch_arrived(did, by)
+    def dispatch_arrived_at(self, did: int, by: str, lat, lon, at: str | None = None) -> dict | None:
+        d = self.dispatch_arrived(did, by, at)
         if d and lat is not None and lon is not None:
             with self.lock, self.db:
                 self.db.execute("UPDATE dispatches SET arrive_lat=?, arrive_lon=? WHERE id=? AND arrive_lat IS NULL",
@@ -1032,42 +1038,55 @@ class Store:
                             (user_id,)).fetchone()
         return dict(r) if r else None
 
-    def shift_start(self, user_id: int, device: str = "") -> dict:
+    def shift_start(self, user_id: int, device: str = "", at: str | None = None) -> dict:
         with self.lock, self.db:
             s = self.open_shift(user_id)
             if s:
                 return s
             sid = self.db.execute("INSERT INTO guard_shifts(user_id,started_at,device) VALUES(?,?,?)",
-                                  (user_id, now_iso(), device[:120])).lastrowid
+                                  (user_id, at or now_iso(), device[:120])).lastrowid
         return dict(self.db.execute("SELECT * FROM guard_shifts WHERE id=?", (sid,)).fetchone())
 
-    def shift_end(self, user_id: int) -> dict | None:
+    def shift_end(self, user_id: int, at: str | None = None) -> dict | None:
         with self.lock, self.db:
             s = self.open_shift(user_id)
             if not s:
                 return None
-            self.db.execute("UPDATE guard_shifts SET ended_at=? WHERE id=?", (now_iso(), s["id"]))
+            self.db.execute("UPDATE guard_shifts SET ended_at=? WHERE id=?", (max(at or now_iso(), s["started_at"]), s["id"]))
         return dict(self.db.execute("SELECT * FROM guard_shifts WHERE id=?", (s["id"],)).fetchone())
 
-    def add_positions(self, user_id: int, shift_id: int, points: list[dict], min_gap: int = 10) -> dict | None:
-        """Posizioni mandate dal telefono (anche in blocco, dopo un buco di rete). Si tiene un punto ogni
-        `min_gap` secondi per non riempire il database. Restituisce l'ultima posizione salvata."""
+    def add_positions(self, user_id: int, points: list[dict], min_gap: int = 10, tolerance: int = 120) -> dict | None:
+        """Posizioni mandate dal telefono (anche in blocco, dopo un buco di rete). Si salva solo un punto
+        preso DURANTE un servizio della guardia (con `tolerance` secondi di margine): fuori servizio la
+        posizione non si registra, anche se arriva dopo. Un punto ogni `min_gap` secondi.
+        Restituisce l'ultima posizione salvata."""
+        now = datetime.now(timezone.utc)
+        shifts = []
+        for s in self._rows("SELECT id, started_at, ended_at FROM guard_shifts WHERE user_id=? AND "
+                            "(ended_at IS NULL OR ended_at >= ?) ORDER BY started_at",
+                            (user_id, (now - timedelta(days=7)).isoformat(timespec="seconds"))):
+            a, b = parse_ts(s["started_at"]), parse_ts(s["ended_at"]) if s["ended_at"] else now
+            if a and b:
+                shifts.append((s["id"], a - timedelta(seconds=tolerance), b + timedelta(seconds=tolerance)))
         last = self.db.execute("SELECT at FROM guard_positions WHERE user_id=? ORDER BY at DESC LIMIT 1",
                                (user_id,)).fetchone()
         last_at = parse_ts(last[0]) if last else None
         saved = None
+        timed = [(parse_ts(p["at"]), p) for p in points]
         with self.lock, self.db:
-            for p in sorted(points, key=lambda p: p["at"]):
-                t = parse_ts(p["at"])
-                if t is not None and t > datetime.now(timezone.utc) + timedelta(minutes=2):
-                    t = datetime.now(timezone.utc)          # orologio del telefono avanti: vale l'ora del server
-                if t is None or (last_at and (t - last_at).total_seconds() < min_gap):
+            for t, p in sorted(((t, p) for t, p in timed if t is not None), key=lambda x: x[0]):
+                if t > now + timedelta(minutes=2):
+                    t = now                                 # orologio del telefono avanti: vale l'ora del server
+                sid = next((i for i, a, b in shifts if a <= t <= b), None)
+                if sid is None or (last_at and abs((t - last_at).total_seconds()) < min_gap):
                     continue
                 self.db.execute("INSERT INTO guard_positions(user_id,shift_id,at,lat,lon,acc,speed,battery) "
                                 "VALUES(?,?,?,?,?,?,?,?)",
-                                (user_id, shift_id, t.isoformat(timespec="seconds"), p["lat"], p["lon"],
+                                (user_id, sid, t.isoformat(timespec="seconds"), p["lat"], p["lon"],
                                  p.get("acc"), p.get("speed"), p.get("battery")))
-                last_at, saved = t, dict(p, at=t.isoformat(timespec="seconds"), user_id=user_id)
+                if last_at is None or t > last_at:
+                    last_at = t
+                saved = dict(p, at=t.isoformat(timespec="seconds"), user_id=user_id)
         return saved
 
     def last_position(self, user_id: int) -> dict | None:
@@ -1107,6 +1126,9 @@ class Store:
              "notes": str(data.get("notes") or "").strip()[:2000],
              "every_minutes": max(0, min(int(data.get("every_minutes") or 0), 10080)),
              "max_minutes": max(0, min(int(data.get("max_minutes") or 0), 1440)),
+             "from_time": data.get("from_time") if parse_hhmm(data.get("from_time")) else "",
+             "to_time": data.get("to_time") if parse_hhmm(data.get("to_time")) else "",
+             "days": clean_days(data.get("days")),
              "enabled": 0 if data.get("enabled") is False else 1, "updated_at": now_iso()}
         with self.lock, self.db:
             if rid is None:
@@ -1158,13 +1180,24 @@ class Store:
                             (user_id,)).fetchone()
         return self.get_run(r[0]) if r else None
 
-    def run_start(self, rnd: dict, user: dict, shift_id: int | None) -> dict:
+    def run_by_client(self, user_id: int, client_id: str) -> dict | None:
+        r = self.db.execute("SELECT id FROM round_runs WHERE user_id=? AND client_id=?", (user_id, client_id)).fetchone()
+        return self.get_run(r[0]) if r else None
+
+    def run_start(self, rnd: dict, user: dict, shift_id: int | None, client_id: str | None = None,
+                  at: str | None = None) -> tuple[dict, bool]:
+        """Inizio di un giro. Con `client_id` (scelto dal telefono, anche senza rete) il reinvio restituisce
+        lo stesso giro invece di crearne un altro. Restituisce (giro, nuovo)."""
         with self.lock, self.db:
+            if client_id:
+                old = self.run_by_client(user["id"], client_id)
+                if old:
+                    return old, False
             rid = self.db.execute(
-                "INSERT INTO round_runs(round_id,round_name,user_id,guard_name,shift_id,started_at,points) "
-                "VALUES(?,?,?,?,?,?,?)", (rnd["id"], rnd["name"], user["id"], user.get("full_name") or user["username"],
-                                          shift_id, now_iso(), len(rnd["points"]))).lastrowid
-        return self.get_run(rid)
+                "INSERT INTO round_runs(round_id,round_name,user_id,guard_name,shift_id,started_at,points,client_id) "
+                "VALUES(?,?,?,?,?,?,?,?)", (rnd["id"], rnd["name"], user["id"], user.get("full_name") or user["username"],
+                                            shift_id, at or now_iso(), len(rnd["points"]), client_id)).lastrowid
+        return self.get_run(rid), True
 
     def run_scan(self, run: dict, point: dict, client_id: str, scanned_at: str, lat, lon, acc) -> tuple[dict, bool]:
         """Passaggio a un punto. `client_id` (scelto dal telefono) rende innocuo il reinvio della stessa lettura
@@ -1183,11 +1216,18 @@ class Store:
                             "WHERE run_id=?) WHERE id=?", (run["id"], run["id"]))
         return dict(self.db.execute("SELECT * FROM round_scans WHERE id=?", (sid,)).fetchone()), True
 
-    def run_end(self, run_id: int, note: str = "", at: str | None = None) -> dict | None:
+    def run_end(self, run_id: int, note: str = "", at: str | None = None) -> tuple[dict | None, bool]:
+        """Fine del giro. Restituisce (giro, appena chiuso): la seconda chiusura non cambia niente."""
         with self.lock, self.db:
-            self.db.execute("UPDATE round_runs SET ended_at=?, note=? WHERE id=? AND ended_at IS NULL",
-                            (at or now_iso(), note, run_id))
-        return self.get_run(run_id)
+            n = self.db.execute("UPDATE round_runs SET ended_at=?, note=? WHERE id=? AND ended_at IS NULL",
+                                (at or now_iso(), note, run_id)).rowcount
+        return self.get_run(run_id), n > 0
+
+    def missing_points(self, run: dict) -> list[str]:
+        """Punti del giro non letti in questo passaggio."""
+        return [r[0] for r in self.db.execute(
+            "SELECT name FROM round_points WHERE round_id=? AND id NOT IN "
+            "(SELECT point_id FROM round_scans WHERE run_id=?) ORDER BY position, id", (run["round_id"], run["id"]))]
 
     def list_runs(self, since: str | None = None, until: str | None = None, round_id: int | None = None,
                   user_id: int | None = None, limit: int = 200) -> list[dict]:
