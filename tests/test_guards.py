@@ -145,9 +145,9 @@ class GuardsTest(AioHTTPTestCase):
         self.assertFalse(r["off_duty"])
         track = self.store.track(self.uid("anna"), "2000-01-01T00:00:00")
         self.assertEqual(len(track), 6)                   # un punto ogni 10 secondi, quelli non validi scartati
-        await self.client.post("/api/guard/shift/end", json={"at": ago(60)}, headers=H)
+        await self.client.post("/api/guard/shift/end", json={"at": ago(300)}, headers=H)
         self.assertIsNone(self.store.open_shift(self.uid("anna")))
-        # punti arrivati in ritardo: quello di prima della fine si salva, quello dopo no
+        # punti arrivati in ritardo: quello di prima della fine si salva, quello di 5 minuti dopo no
         late = {"points": [{"at": ago(400), "lat": 44.2, "lon": 12.5}, {"at": ago(1), "lat": 44.3, "lon": 12.5}]}
         await self.client.post("/api/guard/positions", json=late, headers=H)
         lats = [p["lat"] for p in self.store.track(self.uid("anna"), "2000-01-01T00:00:00")]
