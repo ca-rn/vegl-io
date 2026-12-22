@@ -48,8 +48,10 @@ DEFAULTS = {
     "push_enabled": True,          # notifiche push all'app (iPhone, Android, PC)
     "timezone": "Europe/Rome",     # per gli orari di apertura degli impianti
     # guardie
-    "guard_position_seconds": 30,  # ogni quanti secondi il telefono della guardia in servizio manda la posizione
+    "guard_position_seconds": 10,  # ogni quanti secondi il telefono della guardia in servizio manda la posizione
+    "guard_position_seconds_job": 5,  # ... e durante un intervento non concluso (la sala la segue mentre va)
     "guard_positions_days": 30,    # per quanti giorni si conservano le posizioni (poi si cancellano)
+    "guard_chat_days": 180,        # per quanti giorni si conserva la chat con le guardie (le foto restano negli eventi)
     "round_late_minutes": 15,      # giro ronda in ritardo oltre l'intervallo previsto: avviso in centrale
 }
 SECRET_KEYS = ("telegram_token", "smtp_password")

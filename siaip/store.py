@@ -293,6 +293,20 @@ CREATE TABLE IF NOT EXISTS guard_positions (
     speed       REAL,
     battery     INTEGER
 );
+CREATE TABLE IF NOT EXISTS guard_chat (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    guard_id    INTEGER NOT NULL,                -- una conversazione per guardia, condivisa dalla sala
+    from_guard  INTEGER NOT NULL DEFAULT 0,      -- 1 = scritto dalla guardia, 0 = dalla sala
+    author_id   INTEGER,
+    author      TEXT DEFAULT '',
+    text        TEXT DEFAULT '',
+    dispatch_id INTEGER,                         -- intervento a cui si riferisce (facoltativo)
+    media_id    INTEGER,                         -- foto (in event_media, con l'evento dell'intervento)
+    client_id   TEXT,                            -- scelto dal telefono: un invio ripetuto non raddoppia
+    at          TEXT NOT NULL,                   -- quando è stato scritto (sul telefono, anche senza rete)
+    created_at  TEXT NOT NULL,                   -- quando è arrivato alla centrale
+    read_at     TEXT                             -- letto dall'altra parte
+);
 CREATE TABLE IF NOT EXISTS rounds (
     id            INTEGER PRIMARY KEY AUTOINCREMENT,
     name          TEXT NOT NULL,
@@ -363,6 +377,8 @@ CREATE INDEX IF NOT EXISTS ix_disp_guard ON dispatches(guard_id, ended_at);
 CREATE INDEX IF NOT EXISTS ix_runs_round ON round_runs(round_id, started_at);
 CREATE INDEX IF NOT EXISTS ix_runs_user ON round_runs(user_id, ended_at);
 CREATE UNIQUE INDEX IF NOT EXISTS ix_runs_client ON round_runs(user_id, client_id) WHERE client_id IS NOT NULL;
+CREATE INDEX IF NOT EXISTS ix_chat_guard ON guard_chat(guard_id, id);
+CREATE UNIQUE INDEX IF NOT EXISTS ix_chat_client ON guard_chat(guard_id, client_id) WHERE client_id IS NOT NULL;
 """
 
 # colonne aggiunte dopo la prima versione: (tabella, colonna, definizione)
@@ -697,6 +713,15 @@ class Store:
             n = self.db.execute("SELECT COUNT(*) FROM event_media WHERE event_id=?", (event_id,)).fetchone()[0]
             self.db.execute("UPDATE events SET media=? WHERE id=?", (n, event_id))
         return n
+
+    def add_media_item(self, event_id: int, m: dict) -> int:
+        """Una sola immagine (es. la foto della guardia): restituisce il suo numero."""
+        with self.lock, self.db:
+            cur = self.db.execute("INSERT INTO event_media(event_id,name,mime,size,path,created_at) VALUES(?,?,?,?,?,?)",
+                                  (event_id, m["name"], m["mime"], m["size"], m["path"], now_iso()))
+            n = self.db.execute("SELECT COUNT(*) FROM event_media WHERE event_id=?", (event_id,)).fetchone()[0]
+            self.db.execute("UPDATE events SET media=? WHERE id=?", (n, event_id))
+        return cur.lastrowid
 
     def list_media(self, event_id: int) -> list[dict]:
         return self._rows("SELECT id,event_id,name,mime,size,created_at FROM event_media WHERE event_id=? ORDER BY id",
@@ -1055,7 +1080,7 @@ class Store:
             self.db.execute("UPDATE guard_shifts SET ended_at=? WHERE id=?", (max(at or now_iso(), s["started_at"]), s["id"]))
         return dict(self.db.execute("SELECT * FROM guard_shifts WHERE id=?", (s["id"],)).fetchone())
 
-    def add_positions(self, user_id: int, points: list[dict], min_gap: int = 10, tolerance: int = 120) -> dict | None:
+    def add_positions(self, user_id: int, points: list[dict], min_gap: int = 2, tolerance: int = 120) -> dict | None:
         """Posizioni mandate dal telefono (anche in blocco, dopo un buco di rete). Si salva solo un punto
         preso DURANTE un servizio della guardia (con `tolerance` secondi di margine): fuori servizio la
         posizione non si registra, anche se arriva dopo. Un punto ogni `min_gap` secondi.
@@ -1103,6 +1128,58 @@ class Store:
     def purge_positions(self, days: int) -> int:
         with self.lock, self.db:
             return self.db.execute("DELETE FROM guard_positions WHERE at < strftime('%Y-%m-%dT%H:%M:%S', 'now', ?)",
+                                   (f"-{max(1, int(days))} days",)).rowcount
+
+    # ------------------------------------------------------------------ chat guardia - sala
+    def chat_add(self, guard_id: int, from_guard: bool, text: str, author_id: int | None = None, author: str = "",
+                 dispatch_id: int | None = None, media_id: int | None = None, client_id: str | None = None,
+                 at: str | None = None) -> tuple[dict, bool]:
+        """Nuovo messaggio. Con lo stesso client_id restituisce quello già salvato (il telefono può
+        rimandare lo stesso messaggio): il secondo valore dice se è nuovo."""
+        with self.lock, self.db:
+            if client_id:
+                r = self.db.execute("SELECT * FROM guard_chat WHERE guard_id=? AND client_id=?",
+                                    (guard_id, client_id)).fetchone()
+                if r:
+                    return dict(r), False
+            cur = self.db.execute(
+                "INSERT INTO guard_chat(guard_id,from_guard,author_id,author,text,dispatch_id,media_id,client_id,at,"
+                "created_at) VALUES(?,?,?,?,?,?,?,?,?,?)",
+                (guard_id, 1 if from_guard else 0, author_id, author, text, dispatch_id, media_id, client_id or None,
+                 at or now_iso(), now_iso()))
+            return dict(self.db.execute("SELECT * FROM guard_chat WHERE id=?", (cur.lastrowid,)).fetchone()), True
+
+    def chat_list(self, guard_id: int, after: int = 0, limit: int = 100) -> list[dict]:
+        """Gli ultimi `limit` messaggi (dopo `after`), dal più vecchio al più nuovo."""
+        rows = self._rows("SELECT * FROM guard_chat WHERE guard_id=? AND id>? ORDER BY id DESC LIMIT ?",
+                          (guard_id, max(0, after), max(1, min(limit, 500))))
+        return rows[::-1]
+
+    def chat_by_client(self, guard_id: int, client_id: str) -> dict | None:
+        r = self.db.execute("SELECT * FROM guard_chat WHERE guard_id=? AND client_id=?", (guard_id, client_id)).fetchone()
+        return dict(r) if r else None
+
+    def chat_get(self, mid: int) -> dict | None:
+        r = self.db.execute("SELECT * FROM guard_chat WHERE id=?", (mid,)).fetchone()
+        return dict(r) if r else None
+
+    def chat_read(self, guard_id: int, by_guard: bool) -> int:
+        """Segna letti i messaggi dell'altra parte. Restituisce quanti."""
+        with self.lock, self.db:
+            return self.db.execute("UPDATE guard_chat SET read_at=? WHERE guard_id=? AND from_guard=? AND read_at IS NULL",
+                                   (now_iso(), guard_id, 0 if by_guard else 1)).rowcount
+
+    def chat_unread(self, by_guard: bool, guard_id: int | None = None) -> dict[int, int]:
+        """Messaggi non letti per guardia: quelli della guardia non letti dalla sala, o viceversa."""
+        q, a = "SELECT guard_id, COUNT(*) FROM guard_chat WHERE from_guard=? AND read_at IS NULL", [0 if by_guard else 1]
+        if guard_id is not None:
+            q += " AND guard_id=?"; a.append(guard_id)
+        return {r[0]: r[1] for r in self.db.execute(q + " GROUP BY guard_id", a).fetchall()}
+
+    def purge_chat(self, days: int) -> int:
+        """I messaggi più vecchi di `days` giorni (le foto restano con il loro evento)."""
+        with self.lock, self.db:
+            return self.db.execute("DELETE FROM guard_chat WHERE created_at < strftime('%Y-%m-%dT%H:%M:%S', 'now', ?)",
                                    (f"-{max(1, int(days))} days",)).rowcount
 
     # ------------------------------------------------------------------ giri ronda

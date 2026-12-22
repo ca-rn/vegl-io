@@ -54,7 +54,7 @@ MONITOR_COOKIE = "siaip_monitor"
 REVALIDATE_PATHS = ("/api/logout", "/api/me/", "/api/users", "/api/groups", "/api/monitors", "/api/restore",
                     "/api/backups")
 ACCOUNT_RE = re.compile(r"^[0-9A-F]{1,16}$")
-GUARD_API = 1                         # versione delle funzioni per l'app delle guardie (l'app la controlla)
+GUARD_API = 2                         # versione delle funzioni per l'app delle guardie (l'app la controlla)
 SYSTEM_ACCOUNT = "SISTEMA"            # eventi della centrale stessa: ricevitori, nodo di riserva
 ZONE_TYPES = ("", "furto", "perimetrale", "volumetrica", "24h", "incendio", "gas", "allagamento",
               "panico", "tecnica", "manomissione", "altro")
@@ -845,6 +845,7 @@ class Centrale:
                 log.info("eliminati %d eventi più vecchi di %d giorni", n, self.cfg.keep_days)
             try:
                 self.store.purge_positions(int(self.settings.get("guard_positions_days") or 30))
+                self.store.purge_chat(int(self.settings.get("guard_chat_days") or 180))
             except sqlite3.Error as e:
                 log.error("pulizia delle posizioni: %s", e)
             m = self.smtp.delete_orphans()
@@ -882,15 +883,15 @@ class Centrale:
             return msg if msg["dispatch"].get("account") in sc else None
         if t in ("notices", "note"):
             return msg if msg.get("account") in sc else None
-        if t in ("guard_pos", "guards"):
-            return None                    # dove sono le guardie: solo per chi segue tutti gli impianti
+        if t in ("guard_pos", "guards", "chat"):
+            return None                    # dove sono le guardie e la chat: solo per chi segue tutti gli impianti
         if t == "round_run":
             return msg if msg.get("account") in sc else None
         return msg
 
     EVENT_MSGS = ("event", "update", "note", "dispatch", "notices", "journal", "journal_deleted")
     # posizioni e giri delle guardie: solo per chi le segue (mai al sinottico senza accesso)
-    GUARD_MSGS = ("guard_pos", "guards", "round_run")
+    GUARD_MSGS = ("guard_pos", "guards", "round_run", "chat")
 
     def revalidate_clients(self):
         """Ricontrolla le connessioni aperte: chi è uscito, è stato disattivato o ha perso i permessi viene
@@ -2113,7 +2114,10 @@ def make_app(rx: Centrale, cfg: Config) -> web.Application:
             "jobs": [guard_job(d) for d in store.guard_dispatches(u["id"])],
             "rounds": [round_for_guard(r) for r in store.list_rounds(enabled_only=True)],
             "run": store.open_run(u["id"]),
-            "position_seconds": rx.setting_int("guard_position_seconds", 30),
+            "position_seconds": rx.setting_int("guard_position_seconds", 10),
+            "position_seconds_job": rx.setting_int("guard_position_seconds_job", 5),
+            "chat": [chat_out(m, True) for m in store.chat_list(u["id"], limit=30)],
+            "chat_unread": store.chat_unread(True, u["id"]).get(u["id"], 0),
             "center_name": rx.settings.get("center_name", ""),
         })
 
@@ -2222,6 +2226,176 @@ def make_app(rx: Centrale, cfg: Config) -> web.Application:
         push_guard_job(d)
         return web.json_response(guard_job(d))
 
+    # ---- chat guardia - sala e foto dal posto
+    # Una conversazione per guardia, condivisa da chi in sala segue le guardie (permesso guards.manage
+    # e tutti gli impianti, come per le posizioni). Le foto vanno nell'evento dell'intervento.
+    PHOTO_MAX = 3 * 1024 * 1024
+
+    def photo_ext(data: bytes) -> str | None:
+        """Tipo vero della foto, dai primi byte (non da quello dichiarato dal telefono)."""
+        if data[:3] == b"\xff\xd8\xff":
+            return "jpg"
+        if data[:8] == b"\x89PNG\r\n\x1a\n":
+            return "png"
+        return None
+
+    def chat_out(m: dict, for_guard: bool) -> dict:
+        d = store.get_dispatch(m["dispatch_id"]) if m.get("dispatch_id") else None
+        photo = None
+        if m.get("media_id"):
+            photo = f"/api/guard/chat/{m['id']}/photo" if for_guard else f"/api/media/{m['media_id']}"
+        return {"id": m["id"], "guard_id": m["guard_id"], "from_guard": bool(m["from_guard"]),
+                "author": m.get("author") or "", "text": m.get("text") or "", "dispatch_id": m.get("dispatch_id"),
+                "site": (d or {}).get("site", ""), "photo": photo, "at": m["at"], "created_at": m["created_at"],
+                "read_at": m.get("read_at")}
+
+    def push_chat(m: dict):
+        # alla sala (solo chi segue le guardie) e, con un tipo personale, al telefono della guardia
+        rx.broadcast({"type": "chat", "guard_id": m["guard_id"], "message": chat_out(m, False)})
+        rx.broadcast({"type": "guard_chat", "to": m["guard_id"], "message": chat_out(m, True)})
+
+    def chat_after(request) -> int:
+        try:
+            return max(0, int(request.query.get("after", 0)))
+        except ValueError:
+            return 0
+
+    @need("guard")
+    async def guard_chat_list(request):
+        u = me_user(request)
+        return web.json_response({"messages": [chat_out(m, True) for m in store.chat_list(u["id"], chat_after(request))],
+                                  "unread": store.chat_unread(True, u["id"]).get(u["id"], 0)})
+
+    @need("guard")
+    async def guard_chat_send(request):
+        u = me_user(request)
+        b = await body(request)
+        cid, err = client_key(b)
+        if err:
+            return bad(err)
+        text = str(b.get("text", "")).strip()[:2000]
+        if not text:
+            return bad("Scrivi il messaggio")
+        disp = None
+        if b.get("dispatch_id") not in (None, ""):
+            try:
+                disp = store.get_dispatch(int(b["dispatch_id"]))
+            except (TypeError, ValueError):
+                disp = None
+            if not disp or disp.get("guard_id") != u["id"]:
+                return bad("Intervento non trovato", 404)
+        m, new = store.chat_add(u["id"], True, text, author_id=u["id"], author=guard_name(u),
+                                dispatch_id=disp["id"] if disp else None, client_id=cid, at=when(b.get("at")))
+        if new:
+            push_chat(m)
+        return web.json_response(chat_out(m, True))
+
+    @need("guard")
+    async def guard_chat_read(request):
+        u = me_user(request)
+        if store.chat_read(u["id"], by_guard=True):
+            rx.broadcast({"type": "chat", "guard_id": u["id"], "read": True})
+        return web.json_response({"ok": True})
+
+    @need("guard")
+    async def guard_chat_photo(request):
+        """Una foto della propria conversazione (la guardia non vede le immagini degli allarmi)."""
+        u = me_user(request)
+        m = store.chat_get(int(request.match_info["id"]))
+        media = store.get_media(m["media_id"]) if m and m.get("media_id") and m["guard_id"] == u["id"] else None
+        root = rx.smtp.media_dir.resolve()
+        path = (root / media["path"]).resolve() if media else None
+        if not media or root not in path.parents or not path.is_file():
+            return bad("Foto non trovata", 404)
+        return web.FileResponse(path, headers={"Content-Type": media["mime"], "Cache-Control": "private, max-age=86400"})
+
+    @need("guard")
+    async def guard_job_photo(request):
+        """Foto dal posto: corpo = i byte della foto; client_id, at e note nell'indirizzo."""
+        d = own_dispatch(request)
+        if not d:
+            return bad("Intervento non trovato", 404)
+        u = me_user(request)
+        cid, err = client_key(dict(request.query))
+        if err or not cid:
+            return bad(err or "Manca l'identificativo della foto")
+        old = store.chat_by_client(u["id"], cid)
+        if old:
+            return web.json_response(chat_out(old, True))           # già arrivata (reinvio)
+        data = await request.read()
+        if len(data) > PHOTO_MAX:
+            return bad("Foto troppo grande (al massimo 3 MB)", 413)
+        ext = photo_ext(data)
+        if not ext:
+            return bad("Il file non è una foto JPEG o PNG", 415)
+        media_dir = rx.smtp.media_dir
+        folder = media_dir / datetime.now(timezone.utc).strftime("%Y-%m")
+        folder.mkdir(parents=True, exist_ok=True)
+        path = folder / f"guardia-{d['id']}-{secrets.token_hex(6)}.{ext}"
+        path.write_bytes(data)
+        mid = store.add_media_item(d["event_id"], {"name": f"Foto {guard_name(u)}.{ext}",
+                                                   "mime": "image/jpeg" if ext == "jpg" else "image/png",
+                                                   "size": len(data), "path": str(path.relative_to(media_dir))})
+        note = str(request.query.get("note", "")).strip()[:500]
+        m, new = store.chat_add(u["id"], True, note, author_id=u["id"], author=guard_name(u), dispatch_id=d["id"],
+                                media_id=mid, client_id=cid, at=when(request.query.get("at"), d["sent_at"]))
+        if new:
+            audit(request, "foto_intervento", f"{d['site']}: {guard_name(u)}")
+            push_chat(m)
+            ev = store.get_event(d["event_id"])
+            if ev:
+                rx.broadcast({"type": "update", "events": [ev]})
+            push_dispatch(d)
+        return web.json_response(chat_out(m, True))
+
+    def chat_guard(request) -> tuple[dict | None, web.Response | None]:
+        if scope(request) is not None:
+            return None, bad("La chat con le guardie è solo per chi segue tutti gli impianti", 403)
+        gid = int(request.match_info["id"])
+        g = next((x for x in store.guard_users() if x["id"] == gid), None)
+        return (g, None) if g else (None, bad("Guardia non trovata", 404))
+
+    @need("guards.manage")
+    async def guards_chat_list(request):
+        g, err = chat_guard(request)
+        if err:
+            return err
+        return web.json_response({"guard": {"id": g["id"], "name": g["full_name"] or g["username"]},
+                                  "messages": [chat_out(m, False) for m in store.chat_list(g["id"], chat_after(request))]})
+
+    @need("guards.manage")
+    async def guards_chat_send(request):
+        g, err = chat_guard(request)
+        if err:
+            return err
+        b = await body(request)
+        text = str(b.get("text", "")).strip()[:2000]
+        if not text:
+            return bad("Scrivi il messaggio")
+        disp = None
+        if b.get("dispatch_id") not in (None, ""):
+            try:
+                disp = store.get_dispatch(int(b["dispatch_id"]))
+            except (TypeError, ValueError):
+                disp = None
+            if not disp or disp.get("guard_id") != g["id"]:
+                return bad("Intervento non trovato", 404)
+        u = me_user(request)
+        m, _ = store.chat_add(g["id"], False, text, author_id=u["id"], author=u.get("full_name") or u["username"],
+                              dispatch_id=disp["id"] if disp else None)
+        store.chat_read(g["id"], by_guard=False)          # chi risponde ha letto
+        push_chat(m)
+        return web.json_response(chat_out(m, False))
+
+    @need("guards.manage")
+    async def guards_chat_read(request):
+        g, err = chat_guard(request)
+        if err:
+            return err
+        if store.chat_read(g["id"], by_guard=False):
+            rx.broadcast({"type": "chat", "guard_id": g["id"], "read": True})
+        return web.json_response({"ok": True})
+
     @need("guard")
     async def guard_round_start(request):
         u = me_user(request)
@@ -2303,12 +2477,14 @@ def make_app(rx: Centrale, cfg: Config) -> web.Application:
             if d.get("guard_id") and sees(request, d["account"]):
                 open_disp.setdefault(d["guard_id"], []).append(d)
         out = []
+        unread = store.chat_unread(False) if full else {}
         for g in store.guard_users():
             out.append(dict(g, name=g["full_name"] or g["username"], shift=store.open_shift(g["id"]),
+                            unread=unread.get(g["id"], 0),
                             position=store.last_position(g["id"]) if full else None, jobs=open_disp.get(g["id"], []),
                             run=store.open_run(g["id"]) if full else None,
                             connected=any(i.get("uid") == g["id"] for i in rx.clients.values())))
-        return web.json_response({"guards": out, "position_seconds": rx.setting_int("guard_position_seconds", 30),
+        return web.json_response({"guards": out, "position_seconds": rx.setting_int("guard_position_seconds", 10),
                                   "positions": full})
 
     @need("guards.manage")
@@ -2831,8 +3007,10 @@ def make_app(rx: Centrale, cfg: Config) -> web.Application:
                                  ("session_idle_minutes", 0, 1440, "Chiusura della sessione inattiva (minuti)"),
                                  ("inactive_days", 0, 730, "Disattivazione degli utenti inattivi (giorni)"),
                                  ("audit_keep_days", 365, 3650, "Conservazione del registro attività (giorni)"),
-                                 ("guard_position_seconds", 5, 600, "Invio della posizione delle guardie (secondi)"),
+                                 ("guard_position_seconds", 3, 600, "Invio della posizione delle guardie (secondi)"),
+                                 ("guard_position_seconds_job", 3, 600, "Invio della posizione durante un intervento (secondi)"),
                                  ("guard_positions_days", 1, 365, "Conservazione delle posizioni delle guardie (giorni)"),
+                                 ("guard_chat_days", 7, 3650, "Conservazione della chat con le guardie (giorni)"),
                                  ("round_late_minutes", 0, 240, "Tolleranza per i giri ronda in ritardo (minuti)")):
             if k in vals and not lo <= vals[k] <= hi:
                 return bad(f"{label}: da {lo} a {hi}")
@@ -3640,11 +3818,19 @@ def make_app(rx: Centrale, cfg: Config) -> web.Application:
         web.post("/api/guard/jobs/{id:\\d+}/accept", guard_job_accept),
         web.post("/api/guard/jobs/{id:\\d+}/arrive", guard_job_arrive),
         web.post("/api/guard/jobs/{id:\\d+}/end", guard_job_end),
+        web.post("/api/guard/jobs/{id:\\d+}/photo", guard_job_photo),
+        web.get("/api/guard/chat", guard_chat_list),
+        web.post("/api/guard/chat", guard_chat_send),
+        web.post("/api/guard/chat/read", guard_chat_read),
+        web.get("/api/guard/chat/{id:\\d+}/photo", guard_chat_photo),
         web.post("/api/guard/rounds/{id:\\d+}/start", guard_round_start),
         web.post("/api/guard/runs/{id:[A-Za-z0-9_.-]+}/scan", guard_run_scan),
         web.post("/api/guard/runs/{id:[A-Za-z0-9_.-]+}/end", guard_run_end),
         web.get("/api/guards", guards_list),
         web.get("/api/guards/{id:\\d+}/track", guard_track),
+        web.get("/api/guards/{id:\\d+}/chat", guards_chat_list),
+        web.post("/api/guards/{id:\\d+}/chat", guards_chat_send),
+        web.post("/api/guards/{id:\\d+}/chat/read", guards_chat_read),
         web.get("/api/rounds", rounds_list),
         web.post("/api/rounds", round_create),
         web.put("/api/rounds/{id:\\d+}", round_update),

@@ -2233,7 +2233,7 @@ async function loadGuards() {
   const d = await api("/api/guards");
   state.guards = d.guards || [];
   state.guardPositions = !!d.positions;
-  state.guardEvery = d.position_seconds || 30;
+  state.guardEvery = d.position_seconds || 10;
   renderGuards();
   if (state.incident) renderIncidentDispatches();
 }
@@ -2260,7 +2260,7 @@ function posLine(g) {
   const p = g.position;
   if (!g.shift) return p ? `<span class="muted">Ultima posizione ${esc(ago(p.at))}</span>` : "";
   if (!p) return `<span class="warn-txt">Posizione non ancora arrivata</span>`;
-  const late = (Date.now() - new Date(p.at)) / 1000 > Math.max(180, state.guardEvery * 4);
+  const late = (Date.now() - new Date(p.at)) / 1000 > Math.max(60, state.guardEvery * 4);
   const map = `https://www.openstreetmap.org/?mlat=${p.lat}&mlon=${p.lon}#map=17/${p.lat}/${p.lon}`;
   return `<span class="${late ? "warn-txt" : "muted"}">Posizione ${esc(ago(p.at))}${p.acc ? ` · ±${Math.round(p.acc)} m` : ""}</span>
     <a class="link" href="${esc(map)}" target="_blank" rel="noopener noreferrer">Mappa</a>`;

@@ -1,7 +1,7 @@
 // Servizio del turno (Android): parte quando la guardia tocca «Inizia servizio» e si ferma a
 // «Fine servizio». Finché è attivo, anche con l'app chiusa e lo schermo spento:
-//  - prende la posizione ogni N secondi (N lo decide la centrale) e la mette in coda;
-//  - manda la coda alla centrale appena c'è rete;
+//  - prende la posizione ogni N secondi (N lo decide la centrale, più spesso durante un intervento)
+//    e la manda subito: la sala la vede in tempo reale; senza rete resta in coda e parte dopo;
 //  - resta collegato in tempo reale e fa suonare i nuovi interventi finché non si accettano.
 // Non riparte da solo dopo un riavvio del telefono: la guardia riapre l'app e lo riprende.
 import 'dart:async';
@@ -19,6 +19,17 @@ import 'core/view.dart';
 import 'db.dart';
 import 'notify.dart';
 import 'session.dart';
+
+/// Ogni quanti secondi leggere la posizione: quello deciso dalla centrale, più spesso durante un
+/// intervento non ancora concluso (la sala segue la guardia mentre va sul posto).
+int gpsSeconds(Map<String, dynamic>? state) {
+  int pick(Object? v, int base) => v is int && v >= 3 ? v : base;
+  final every = pick(state?['position_seconds'], 10);
+  final job = pick(state?['position_seconds_job'], 5);
+  final jobs = state?['jobs'];
+  final busy = jobs is List && jobs.any((j) => j is Map && j['ended_at'] == null);
+  return busy && job < every ? job : every;
+}
 
 /// Messaggi dall'app al servizio.
 const msgFlush = 'manda';
@@ -89,7 +100,7 @@ class ShiftTask extends TaskHandler {
   LiveLink? _link;
   StreamSubscription<Position>? _gps;
   final _battery = Battery();
-  int _every = 30;
+  int _every = 10;
   DateTime? _lastFix;
   DateTime? _lastSent;
   DateTime _lastRefresh = DateTime.fromMillisecondsSinceEpoch(0);
@@ -124,8 +135,7 @@ class ShiftTask extends TaskHandler {
     _q = SqlQueue(await openDb(), saved.scope);
     _api = saved.api();
     final state = await _q!.lastState();
-    final every = state?['position_seconds'];
-    if (every is int && every >= 5) _every = every;
+    _every = gpsSeconds(state);
     await _startGps();
     if (saved.cookie != null) {
       _link = LiveLink(_api!, onMessage: _onLive, onState: _onLink)..start();
@@ -184,6 +194,8 @@ class ShiftTask extends TaskHandler {
       speed: p.speed >= 0 ? p.speed : null,
       battery: battery != null && battery >= 0 && battery <= 100 ? battery : null,
     ));
+    // subito alla centrale, senza aspettare il giro dei 15 secondi
+    unawaited(_tick());
   }
 
   void _onLive(Map<String, dynamic> m) {
@@ -253,8 +265,8 @@ class ShiftTask extends TaskHandler {
       await q.saveState(state);
       _lastRefresh = DateTime.now();
       FlutterForegroundTask.sendDataToMain(msgState);
-      final every = state['position_seconds'];
-      if (every is int && every >= 5 && every != _every) {
+      final every = gpsSeconds(state);
+      if (every != _every) {
         _every = every;
         await _startGps();
       }

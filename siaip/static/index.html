@@ -263,8 +263,10 @@
           <legend>Centrale operativa</legend>
           <label class="span2">Nome della centrale (compare in alto, nella pagina di accesso e nelle notifiche)<input name="center_name" class="input" maxlength="80" placeholder="es. Vigilanza Rossi – Centrale operativa"></label>
           <label>Avvisa tutti se un allarme non è preso in carico entro (minuti, 0 = mai)<input name="escalation_minutes" class="input" type="number" min="0" max="120"></label>
-          <label>Posizione delle guardie in servizio: invio ogni (secondi)<input name="guard_position_seconds" class="input" type="number" min="5" max="600"></label>
+          <label>Posizione delle guardie in servizio: invio ogni (secondi)<input name="guard_position_seconds" class="input" type="number" min="3" max="600"></label>
+          <label>Durante un intervento: invio ogni (secondi)<input name="guard_position_seconds_job" class="input" type="number" min="3" max="600"></label>
           <label>Posizioni delle guardie: conservale per (giorni)<input name="guard_positions_days" class="input" type="number" min="1" max="365"></label>
+          <label>Chat con le guardie: conservala per (giorni)<input name="guard_chat_days" class="input" type="number" min="7" max="3650"></label>
           <label>Giro ronda in ritardo: avvisa dopo (minuti di tolleranza)<input name="round_late_minutes" class="input" type="number" min="0" max="240"></label>
           <label>Fuso orario (per gli orari degli impianti)<input name="timezone" class="input" placeholder="Europe/Rome"></label>
           <label class="span2">Pattuglie senza app da inviare (una per riga; le guardie con l'app si scelgono dall'elenco)<textarea name="patrols" class="input" rows="3" placeholder="Pattuglia 1&#10;Pattuglia 2&#10;Guardia giurata Rossi"></textarea></label>

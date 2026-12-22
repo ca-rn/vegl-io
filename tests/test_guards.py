@@ -127,6 +127,95 @@ class GuardsTest(AioHTTPTestCase):
         for ws in (ws_a, ws_b, ws_s):
             await ws.close()
 
+    async def test_chat_and_photos(self):
+        vid = self.store.get_group(key="viewer")["id"]
+        self.store.create_user("vedo", auth.hash_password("password-vedo"), vid, "Solo vista")
+        gid = self.store.save_group({"name": "Solo Nord", "perms": ["events.view", "guards.manage"], "accounts": ["AB12"]})
+        self.store.create_user("nord", auth.hash_password("password-nord"), gid, "Nord")
+        anna = self.uid("anna")
+
+        async def drain(ws, seconds=0.6):
+            out = []
+            try:
+                while True:
+                    out.append(await ws.receive_json(timeout=seconds))
+            except (asyncio.TimeoutError, TypeError):
+                return out
+
+        conns = {}
+        for name in ("anna", "bruno", "vedo", "nord", "sala"):
+            await self.as_user(name)
+            conns[name] = await self.client.ws_connect("/ws")
+        for ws in conns.values():
+            await drain(ws, 0.3)
+
+        # la sala scrive ad Anna: lo ricevono solo Anna (personale) e chi segue tutte le guardie
+        r = await self.client.post(f"/api/guards/{anna}/chat", json={"text": "Dove sei?"}, headers=H)
+        self.assertEqual(r.status, 200, await r.text())
+        got = {n: await drain(ws) for n, ws in conns.items()}
+        self.assertEqual([m["type"] for m in got["anna"]], ["guard_chat"])
+        self.assertEqual(got["anna"][0]["message"]["text"], "Dove sei?")
+        self.assertIn("chat", [m["type"] for m in got["sala"]])
+        for n in ("bruno", "vedo", "nord"):
+            self.assertEqual([m for m in got[n] if "chat" in m["type"]], [], n)
+        self.assertEqual((await (await self.client.get("/api/guards")).json())["guards"][0]["unread"], 0)
+
+        # chi vede solo alcuni impianti o solo gli allarmi non entra nella chat
+        await self.as_user("nord")
+        self.assertEqual((await self.client.get(f"/api/guards/{anna}/chat")).status, 403)
+        await self.as_user("vedo")
+        self.assertEqual((await self.client.get(f"/api/guards/{anna}/chat")).status, 403)
+
+        # Bruno non legge né scrive la chat di Anna: ha solo la sua
+        await self.as_user("bruno")
+        self.assertEqual((await self.client.get(f"/api/guards/{anna}/chat")).status, 403)
+        self.assertEqual((await (await self.client.get("/api/guard/chat")).json())["messages"], [])
+
+        # Anna risponde due volte con lo stesso identificativo (reinvio senza rete): un solo messaggio
+        await self.as_user("anna")
+        st = await (await self.client.get("/api/guard/state")).json()
+        self.assertEqual(st["chat_unread"], 1)
+        self.assertEqual(st["chat"][-1]["text"], "Dove sei?")
+        for _ in range(2):
+            r = await self.client.post("/api/guard/chat", json={"client_id": "msg-anna-0001", "text": "Arrivo"}, headers=H)
+            self.assertEqual(r.status, 200, await r.text())
+        msgs = (await (await self.client.get("/api/guard/chat")).json())["messages"]
+        self.assertEqual([m["text"] for m in msgs], ["Dove sei?", "Arrivo"])
+        await self.client.post("/api/guard/chat/read", headers=H)
+        self.assertEqual((await (await self.client.get("/api/guard/state")).json())["chat_unread"], 0)
+
+        # foto: solo per un proprio intervento, solo JPEG o PNG veri, mai doppia
+        await self.as_user("sala")
+        disp = await (await self.client.post(f"/api/events/{self.ev['id']}/dispatch", json={"guard_id": anna},
+                                             headers=H)).json()
+        self.assertEqual((await (await self.client.get("/api/guards")).json())["guards"][0]["unread"], 1)
+        jpeg = b"\xff\xd8\xff\xe0" + b"0" * 2000 + b"\xff\xd9"
+        await self.as_user("bruno")
+        r = await self.client.post(f"/api/guard/jobs/{disp['id']}/photo?client_id=foto-bruno-01", data=jpeg,
+                                   headers=dict(H, **{"Content-Type": "image/jpeg"}))
+        self.assertEqual(r.status, 404)
+        await self.as_user("anna")
+        r = await self.client.post(f"/api/guard/jobs/{disp['id']}/photo?client_id=foto-anna-001", data=b"<html>",
+                                   headers=dict(H, **{"Content-Type": "image/jpeg"}))
+        self.assertEqual(r.status, 415)
+        for _ in range(2):
+            r = await self.client.post(f"/api/guard/jobs/{disp['id']}/photo?client_id=foto-anna-001&note=Porta+aperta",
+                                       data=jpeg, headers=dict(H, **{"Content-Type": "image/jpeg"}))
+            self.assertEqual(r.status, 200, await r.text())
+        photo = await r.json()
+        self.assertEqual(photo["text"], "Porta aperta")
+        self.assertEqual(len(self.store.list_media(self.ev["id"])), 1)        # nell'evento dell'allarme, una volta
+        self.assertEqual(await (await self.client.get(photo["photo"])).read(), jpeg)
+        await self.as_user("bruno")
+        self.assertEqual((await self.client.get(photo["photo"])).status, 404)  # la foto di Anna non è sua
+        await self.as_user("sala")
+        msgs = (await (await self.client.get(f"/api/guards/{anna}/chat")).json())["messages"]
+        self.assertEqual(msgs[-1]["site"], "Villa Nord")
+        r = await self.client.get(msgs[-1]["photo"])
+        self.assertEqual((r.status, await r.read()), (200, jpeg))
+        for ws in conns.values():
+            await ws.close()
+
     async def test_positions_only_on_duty(self):
         def ago(s):
             return (datetime.now(timezone.utc) - timedelta(seconds=s)).isoformat(timespec="seconds")
@@ -137,14 +226,14 @@ class GuardsTest(AioHTTPTestCase):
         self.assertIsNone(self.store.last_position(self.uid("anna")))
         # servizio iniziato senza rete 10 minuti fa: l'inizio arriva dopo, con l'ora vera
         await self.client.post("/api/guard/shift/start", json={"device": "prova", "at": ago(600)}, headers=H)
-        many = {"points": [{"at": ago(500 - s), "lat": 44.0, "lon": 12.5} for s in range(0, 60, 2)]
+        many = {"points": [{"at": ago(500 - s), "lat": 44.0, "lon": 12.5} for s in range(0, 60)]
                 + [{"at": "bad", "lat": 1, "lon": 1}, {"at": ago(30), "lat": 99, "lon": 1},
                    {"at": "2026-01-01T10:00:00Z", "lat": 44.1, "lon": 12.6}]}    # di mesi prima: fuori servizio
         r = await (await self.client.post("/api/guard/positions", json=many, headers=H)).json()
         self.assertTrue(r["saved"])
         self.assertFalse(r["off_duty"])
         track = self.store.track(self.uid("anna"), "2000-01-01T00:00:00")
-        self.assertEqual(len(track), 6)                   # un punto ogni 10 secondi, quelli non validi scartati
+        self.assertEqual(len(track), 30)                  # al massimo un punto ogni 2 secondi, quelli non validi scartati
         await self.client.post("/api/guard/shift/end", json={"at": ago(300)}, headers=H)
         self.assertIsNone(self.store.open_shift(self.uid("anna")))
         # punti arrivati in ritardo: quello di prima della fine si salva, quello di 5 minuti dopo no
