@@ -19,8 +19,9 @@ LV_FONT_DECLARE(vio_32b);
 #define BOT_H 34
 #define CONT_Y TOP_H
 #define CONT_H (SCR_H - TOP_H - BOT_H)
-#define COLS 4
+#define COLS 3
 #define ROWS 3
+#define RX_ROWS 6
 #define TILES (COLS * ROWS)
 #define GROWS 6
 #define DOT "\xC2\xB7"
@@ -392,7 +393,7 @@ static void render_services(void)
     char a[32], h[24], b[160];
     for (int i = 0; i < M_MAX_RX; i++) {
         rxrow_t *r = &s_rx[i];
-        if (!s_have || i >= s->n_rx) {
+        if (!s_have || i >= s->n_rx || i >= RX_ROWS) {
             lv_obj_add_flag(r->box, LV_OBJ_FLAG_HIDDEN);
             continue;
         }
@@ -595,11 +596,13 @@ static void render_bars(void)
         if (off) {
             snprintf(x2, sizeof x2, "%d non in linea", off);
         }
-        join(b, sizeof b, x1, x2);
+        snprintf(b, sizeof b, "%s%s%s", x1, (x1[0] && x2[0]) ? "\n" : "", x2);
         set_text(s_summary, b, C_RED);
+        lv_obj_set_y(s_summary, (x1[0] && x2[0]) ? 8 : 18);
     } else {
         snprintf(b, sizeof b, "%d impianti, tutto regolare", s_snap->n_items);
         set_text(s_summary, b, C_OK);
+        lv_obj_set_y(s_summary, 8);
     }
     // ultimo evento
     if (s_have && s_snap->n_recent) {
@@ -790,7 +793,8 @@ static void build_top(lv_obj_t *scr)
         lv_obj_add_event_cb(b, on_tab, LV_EVENT_CLICKED, (void *)(intptr_t)i);
         s_tabs[i] = b;
     }
-    s_summary = text(top, &vio_16, C_MUTED, 560, 19, 150, "");
+    s_summary = text(top, &vio_16, C_MUTED, 540, 18, 170, "");
+    lv_label_set_long_mode(s_summary, LV_LABEL_LONG_WRAP);
     lv_obj_set_style_text_align(s_summary, LV_TEXT_ALIGN_RIGHT, 0);
     s_clock = text(top, &vio_22b, C_INK, 718, 15, 70, "--:--");
     lv_obj_set_style_text_align(s_clock, LV_TEXT_ALIGN_RIGHT, 0);
@@ -850,13 +854,13 @@ static void build_services(void)
     text(left, &vio_16, C_MUTED, 16, 12, 0, "Ricevitori degli allarmi");
     for (int i = 0; i < M_MAX_RX; i++) {
         rxrow_t *r = &s_rx[i];
-        r->box = box(left, 8, 40 + i * 41, 454, 38, C_CARD);
-        r->dot = box(r->box, 8, 12, 14, 14, C_UNKNOWN);
+        r->box = box(left, 8, 40 + i * 52, 454, 50, C_CARD);
+        r->dot = box(r->box, 8, 11, 14, 14, C_UNKNOWN);
         lv_obj_set_style_radius(r->dot, LV_RADIUS_CIRCLE, 0);
-        r->name = text(r->box, &vio_22b, C_INK, 32, 6, 170, "");
-        r->state = text(r->box, &vio_16, C_OK, 210, 10, 110, "");
-        r->age = text(r->box, &vio_16, C_MUTED, 300, 10, 150, "");
-        lv_obj_set_style_text_align(r->age, LV_TEXT_ALIGN_RIGHT, 0);
+        r->name = text(r->box, &vio_22b, C_INK, 32, 3, 270, "");
+        r->state = text(r->box, &vio_16, C_OK, 300, 7, 146, "");
+        lv_obj_set_style_text_align(r->state, LV_TEXT_ALIGN_RIGHT, 0);
+        r->age = text(r->box, &vio_16, C_MUTED, 32, 28, 414, "");
         lv_obj_add_flag(r->box, LV_OBJ_FLAG_HIDDEN);
     }
     s_rx_empty = text(left, &vio_22, C_MUTED, 16, 60, 430, "Nessun ricevitore configurato");
