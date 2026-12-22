@@ -3565,11 +3565,13 @@ def make_app(rx: Centrale, cfg: Config) -> web.Application:
             # sid: la connessione si chiude se la sessione termina o l'utente cambia (vedi revalidate_clients)
             rx.clients[ws] = {"username": u["username"], "full_name": u.get("full_name") or "", "scope": scope(request),
                               "perms": set(u.get("perms") or []), "sid": auth.token_hash(tok) if tok else None,
-                              "uid": u["id"]}
+                              "uid": u["id"],
+                              # guardia vera (non l'amministratore, che ha tutti i permessi): la pagina mostra se ha l'app aperta
+                              "guard": any(g["id"] == u["id"] for g in store.guard_users())}
             if "events.view" in (u.get("perms") or []):
                 await ws.send_json({"type": "accounts", "accounts": scoped_status(request)})
             rx.push_presence()
-            if "guard" in (u.get("perms") or []):
+            if rx.clients[ws]["guard"]:
                 rx.broadcast({"type": "guards"})       # il pallino «app collegata» nella pagina
         try:
             async for msg in ws:
@@ -3581,7 +3583,7 @@ def make_app(rx: Centrale, cfg: Config) -> web.Application:
             gone = rx.clients.pop(ws, None)
             if gone is not None:
                 rx.push_presence()
-                if "guard" in gone["perms"]:
+                if gone.get("guard"):
                     rx.broadcast({"type": "guards"})
         return ws
 

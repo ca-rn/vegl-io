@@ -76,7 +76,7 @@ def main(folder: str, out: str) -> int:
         # foglio dei QR come esce in stampa (la stampa vera si salta)
         page.evaluate("() => { window.print = () => {}; }")
         page.click("#roundPrint")
-        page.wait_for_selector("#printQr .qr-card img")
+        page.wait_for_selector("body.print-qr #printQr .qr-card img", state="attached")
         page.emulate_media(media="print")
         step(page, "3b-stampa-qr")
         page.emulate_media(media="screen")
