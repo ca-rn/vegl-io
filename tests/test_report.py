@@ -158,7 +158,8 @@ class ReportFlowTest(AioHTTPTestCase):
         disp = await (await self.client.post(f"/api/events/{self.ev['id']}/dispatch",
                                              json={"guard_id": self.uid("anna")}, headers=H)).json()
         # chiuso con la guardia ancora in giro: niente rapporto
-        r = await self.client.post(f"/api/events/{self.ev['id']}/close", json={"outcome": "false"}, headers=H)
+        r = await self.client.post(f"/api/events/{self.ev['id']}/close", json={"outcome": "false", "note": "nota interna per la sala"},
+                                   headers=H)
         self.assertEqual(r.status, 200, await r.text())
         await asyncio.sleep(0.1)
         self.assertEqual(self.sent, [])
@@ -169,6 +170,7 @@ class ReportFlowTest(AioHTTPTestCase):
         self.assertEqual(sorted(s[0] for s in self.sent), ["email", "sms"])
         self.assertIn("Porta chiusa", self.sent[0][3])
         self.assertNotIn("Anna", self.sent[0][3])
+        self.assertNotIn("nota interna", self.sent[0][3])           # nessuno lo rivede: niente note della sala
         self.rx.maybe_auto_report(self.ev["id"])                     # una volta sola
         await asyncio.sleep(0.1)
         self.assertEqual(len(self.sent), 2)
@@ -319,6 +321,19 @@ class ReportFlowTest(AioHTTPTestCase):
         self.assertEqual((self.rx.smtp.media_dir / m["path"]).read_bytes(), PNG)
         r = await self.client.post(f"/api/guard/jobs/{disp['id']}/support", json={}, headers=H)
         self.assertEqual(r.status, 400)                               # concluso: niente supporto
+        # al cliente gli allegati arrivano con nomi neutri: il nome della guardia non esce
+        media = self.rx.smtp.media_dir
+        media.mkdir(parents=True, exist_ok=True)
+        (media / "posto.jpg").write_bytes(b"\xff\xd8\xff" + b"0" * 20)
+        foto = self.store.add_media_item(self.ev["id"], {"name": "Foto di Anna Rossi.jpg", "mime": "image/jpeg",
+                                                          "size": 23, "path": "posto.jpg"})
+        await self.login("sala")
+        r = await self.client.post(f"/api/events/{self.ev['id']}/report", headers=H, json={
+            "subject": "Rapporto", "text": "Tutto in ordine", "photos": [foto, d["signature_id"]],
+            "to": [{"channel": "email", "to": "titolare@example.com"}]})
+        self.assertEqual(r.status, 200, await r.text())
+        mail = [x for x in self.sent if x[0] == "email" and x[1] == "titolare@example.com"][-1]
+        self.assertEqual(sorted(a[0] for a in mail[4]), ["firma.png", "foto-1.jpg"])
 
 
 if __name__ == "__main__":

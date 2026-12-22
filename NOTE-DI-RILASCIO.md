@@ -5,7 +5,7 @@ Tutte le versioni, dalla più recente. Il sistema si è chiamato **Alarmio** (1.
 
 | Versione | Data | In breve |
 |---|---|---|
-| [1.3.0](#vegl-io-130--guardie) | non ancora pubblicata | guardie, mappa, turni, rapporto al cliente, posizione dall'indirizzo, codice di riserva, app native, monitor ESP32 |
+| [1.3.0](#vegl-io-130--guardie) | 22 dicembre 2026 | guardie, mappa, turni, rapporto al cliente, posizione dall'indirizzo, codice di riserva, app native, monitor ESP32 |
 | [1.2.0](#veglio-120--sicurezza-e-ridondanza) | 21 dicembre 2026 | gruppi e permessi, doppia verifica, ricevitore separato, riserva, NIS2 e ISO 27001 |
 | [1.1.0](#veglio-110--sala-operativa) | 21 dicembre 2026 | nuovo nome Veglio, grafica da sala operativa, demo online, app Windows nuova, licenza gratuita |
 | [1.0.0](#alarmio-100--prima-versione) | 21 dicembre 2026 | prima versione: ricezione SIA DC-09 ed email, centrale operativa web |
@@ -14,7 +14,8 @@ Tutte le versioni, dalla più recente. Il sistema si è chiamato **Alarmio** (1.
 
 Con questa versione Vegl-IO segue anche le guardie giurate: l'app sul loro telefono, la posizione in
 tempo reale, la mappa, l'allarme mandato alla pattuglia più vicina, i giri ronda e i turni.
-Escono anche le prime app installabili (sala operativa e guardie) e il firmware del monitor da 7 pollici.
+Arrivano anche il firmware del monitor da 7 pollici e il codice delle app per sala e guardie: i file
+installabili saranno pubblicati a parte.
 
 ### Pannello web
 
@@ -166,8 +167,9 @@ Escono anche le prime app installabili (sala operativa e guardie) e il firmware 
 - **Guardie**: crea un utente per ogni guardia nel gruppo **Guardie** e installa l'app sul suo
   telefono. Sul telefono togli il risparmio batteria per l'app, altrimenti Android può fermare la
   posizione a schermo spento.
-- **Impianti**: aggiungi la posizione nella scheda del cliente, così compaiono sulla mappa e la
-  pattuglia più vicina si calcola bene.
+- **Impianti**: al primo avvio, per i clienti senza posizione, via e città vengono mandate a
+  OpenStreetMap per calcolarla (solo l'indirizzo, nessun altro dato). Se non vuoi, spegni il calcolo
+  in *Impostazioni* subito dopo l'aggiornamento, oppure metti la posizione a mano nella scheda.
 - Le app delle guardie di prova installate prima funzionano ancora, ma senza turni, scelte rapide,
   supporto e firma: aggiornale.
 - **Rapporto al cliente e codice di riserva**: per le email basta il server SMTP già impostato; per SMS e

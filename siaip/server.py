@@ -336,10 +336,12 @@ class Centrale:
         return {"email": bool(s.get("smtp_host")), "sms": report.twilio_ready(s, "sms"),
                 "whatsapp": report.twilio_ready(s, "whatsapp")}
 
-    def report_draft(self, ev: dict, cust: dict) -> dict:
+    def report_draft(self, ev: dict, cust: dict, with_note: bool = True) -> dict:
+        """La nota di chiusura è scritta per la sala: entra solo nella bozza che l'operatore rivede."""
         return report.build(ev, cust, self.store.list_dispatches(event_id=ev["id"]),
                             OUTCOMES.get(ev.get("outcome"), ev.get("outcome") or ""),
-                            self.store.close_note(ev["id"]), notify.brand(self.settings), self.tz)
+                            self.store.close_note(ev["id"]) if with_note else "", notify.brand(self.settings),
+                            self.tz)
 
     async def send_customer_report(self, ev: dict, items: list[tuple[str, str]], subject: str, text: str,
                                    short: str, attachments: list, by: str, auto: bool = False) -> list[dict]:
@@ -385,7 +387,7 @@ class Centrale:
         if not items:
             return
         self._auto_reported.add(eid)
-        draft = self.report_draft(ev, cust)
+        draft = self.report_draft(ev, cust, with_note=False)      # nessuno lo rivede: niente note interne
         self.spawn(self.send_customer_report(ev, items, draft["subject"], draft["text"], draft["short"], [],
                                              "automatico", auto=True))
 
@@ -1712,6 +1714,9 @@ def make_app(rx: Centrale, cfg: Config) -> web.Application:
         if now - t.get("sent_at", 0) < 30:
             return bad("Aspetta qualche secondo prima di chiedere un altro codice", 429)
         code = f"{secrets.randbelow(10 ** 6):06d}"
+        recent.append(now)
+        otp_sends[u["id"]] = recent
+        t.update(sends=t.get("sends", 0) + 1, sent_at=now)    # prenotati prima dell'invio: niente invii in parallelo
         brand = notify.brand(rx.settings)
         text = (f"{brand}: il tuo codice di accesso è {code}. Vale 5 minuti. "
                 "Se non stai entrando tu, avvisa subito l'amministratore.")
@@ -1722,11 +1727,10 @@ def make_app(rx: Centrale, cfg: Config) -> web.Application:
             send_err = await report.send_twilio(rx.settings, ch, u["mfa_phone"], text)
         if send_err:
             store.audit(u["username"], ip, "2fa_codice_non_inviato", f"{ch}: {send_err}")
+            t["sent_at"] = 0                                      # si può provare subito un altro canale
             return bad("Invio del codice non riuscito: prova un altro modo o un codice di recupero", 502)
-        recent.append(now)
-        otp_sends[u["id"]] = recent
         t.update(otp=hashlib.sha256(code.encode()).hexdigest(), otp_exp=now + 300, otp_ch=ch,
-                 sends=t.get("sends", 0) + 1, sent_at=now, exp=max(t["exp"], now + 300))
+                 exp=max(t["exp"], now + 300))
         store.audit(u["username"], ip, "2fa_codice_inviato", ch)
         label = {"email": "per email", "sms": "per SMS", "whatsapp": "su WhatsApp"}[ch]
         return web.json_response({"ok": True, "message": f"Codice inviato {label}: vale 5 minuti"})
@@ -2116,6 +2120,7 @@ def make_app(rx: Centrale, cfg: Config) -> web.Application:
         attachments, total = [], 0
         if any(ch == "email" for ch, _ in items):
             media_ids = {int(x) for x in (b.get("photos") or []) if str(x).isdigit()}
+            signatures = {d["signature_id"] for d in store.list_dispatches(event_id=e["id"]) if d.get("signature_id")}
             root = rx.smtp.media_dir.resolve()
             for m0 in store.list_media(e["id"]):
                 m = store.get_media(m0["id"]) if m0["id"] in media_ids else None
@@ -2128,7 +2133,11 @@ def make_app(rx: Centrale, cfg: Config) -> web.Application:
                 total += len(data)
                 if total > 15 * 1024 * 1024:
                     return bad("Foto troppo pesanti per un'email (massimo 15 MB in tutto)")
-                attachments.append((m["name"] or f"foto-{m['id']}.jpg", m["mime"] or "image/jpeg", data))
+                # nomi neutri: il nome del file può contenere quello della guardia, che al cliente non va
+                mime = m["mime"] or "image/jpeg"
+                ext = {"image/png": ".png", "image/webp": ".webp", "image/gif": ".gif"}.get(mime, ".jpg")
+                name = "firma.png" if m["id"] in signatures else f"foto-{len(attachments) + 1}{ext}"
+                attachments.append((name, mime, data))
         rows = await rx.send_customer_report(e, items, subject, text, short, attachments, who(request))
         audit(request, "rapporto_cliente", f"evento {e['id']}: " + ", ".join(
             f"{r['channel']} {r['recipient']} {'ok' if r['ok'] else 'errore'}" for r in rows))

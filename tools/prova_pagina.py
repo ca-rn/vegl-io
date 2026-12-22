@@ -95,6 +95,12 @@ def main(folder: str, out: str) -> int:
         page.wait_for_selector("#incDispatches .dsp")
         page.wait_for_function("() => document.querySelector('#incDispatches').textContent.includes('non ha ancora accettato')")
         step(page, "5-intervento-mandato")
+        # rapporto al cliente: la bozza si prepara dal server
+        page.wait_for_selector("#incReportBox:not(.hidden) #repOpen")
+        page.click("#repOpen")
+        page.wait_for_function("() => document.querySelector('#repText').value.length > 40")
+        assert "Rapporto" in page.input_value("#repSubject"), "oggetto del rapporto mancante"
+        assert "Intervento della guardia" in page.input_value("#repText"), "bozza del rapporto senza intervento"
         ctx.close()
 
         # telefono: la sezione Guardie su schermo stretto
