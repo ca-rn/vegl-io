@@ -16,3 +16,10 @@ __pycache__/
 *.pyc
 .venv/
 windows/*.dll
+
+# firmware del monitor ESP32: file creati dalla compilazione
+monitor/build/
+monitor/managed_components/
+monitor/sdkconfig
+monitor/sdkconfig.old
+monitor/main/fonts/

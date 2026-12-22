@@ -1,0 +1,64 @@
+# Compila il firmware del monitor da 7" con ESP32-S3 (Vegl-IO Monitor).
+name: Monitor ESP32
+
+on:
+  push:
+    branches: ['**']
+    paths: ['monitor/**', '.github/workflows/monitor.yml']
+    tags: ['monitor-v*']
+  pull_request:
+    paths: ['monitor/**', '.github/workflows/monitor.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: monitor-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  firmware:
+    name: Firmware
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: '20' }
+      - name: Caratteri con le lettere accentate
+        run: bash monitor/tools/genera_caratteri.sh
+      - name: Compila con ESP-IDF 5.4.1
+        uses: espressif/esp-idf-ci-action@v1
+        with:
+          esp_idf_version: v5.4.1
+          target: esp32s3
+          path: monitor
+          command: >-
+            idf.py build &&
+            cd build &&
+            python -m esptool --chip esp32s3 merge_bin -o veglio-monitor-completo.bin @flash_args
+      - name: Prepara i file
+        run: |
+          set -e
+          mkdir -p out
+          B=monitor/build
+          sudo cp $B/veglio-monitor.bin $B/veglio-monitor-completo.bin $B/flash_args \
+            $B/bootloader/bootloader.bin $B/partition_table/partition-table.bin out/
+          sudo cp $B/ota_data_initial.bin out/ 2>/dev/null || true
+          sudo chown -R "$(id -u):$(id -g)" out
+          cat > out/LEGGIMI.txt <<'EOF'
+          Vegl-IO Monitor per lo schermo VIEWE UEDX80480070E-WB-A (ESP32-S3, 7 pollici)
+
+          veglio-monitor-completo.bin  la prima volta: si scrive dall'indirizzo 0x0 (cancella le impostazioni)
+          veglio-monitor.bin           gli aggiornamenti: solo il programma, all'indirizzo 0x20000
+                                       (Wi-Fi e abbinamento restano)
+          flash_args                   indirizzi e impostazioni di scrittura usati dalla compilazione
+          EOF
+          ls -la out
+          size=$(stat -c %s out/veglio-monitor.bin)
+          echo "Programma: $((size / 1024)) KB su 4096 KB disponibili" >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Veglio-Monitor-ESP32
+          path: out/
+          if-no-files-found: error

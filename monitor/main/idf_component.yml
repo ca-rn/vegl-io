@@ -1,0 +1,6 @@
+# versioni fissate: si cambiano solo dopo averle provate sullo schermo vero
+dependencies:
+  idf: ">=5.4"
+  lvgl/lvgl: "9.2.2"
+  espressif/esp_lvgl_port: "2.9.3"
+  espressif/esp_lcd_touch_gt911: "1.2.2"
