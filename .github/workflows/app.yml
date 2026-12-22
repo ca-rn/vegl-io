@@ -81,11 +81,17 @@ jobs:
       - name: Compila APK
         run: cd app && flutter build apk --release
       - run: cp app/build/app/outputs/flutter-apk/app-release.apk Veglio-Android.apk
+      - name: APK leggero per i telefoni moderni (arm64)
+        run: |
+          cd app && flutter build apk --release --split-per-abi --target-platform android-arm64
+          cp build/app/outputs/flutter-apk/app-arm64-v8a-release.apk ../Veglio-Android-arm64.apk
+          ls -la ../Veglio-Android*.apk
       - name: Chiave che firma l'APK
         run: |
           rm -f app/android/app/veglio.p12 app/android/key.properties
           BT=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
           "$BT/apksigner" verify --print-certs Veglio-Android.apk | grep -E "DN|SHA-256"
+          "$BT/apksigner" verify --print-certs Veglio-Android-arm64.apk | grep -E "SHA-256"
       - name: Abilita l'emulatore
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
@@ -103,7 +109,7 @@ jobs:
         if: always()
         with: { name: Android-prova-avvio, path: "android-avvio.png\nlogcat.txt", if-no-files-found: ignore }
       - uses: actions/upload-artifact@v4
-        with: { name: Veglio-Android, path: Veglio-Android.apk, if-no-files-found: error }
+        with: { name: Veglio-Android, path: "Veglio-Android.apk\nVeglio-Android-arm64.apk", if-no-files-found: error }
 
   windows:
     name: Windows
@@ -181,7 +187,7 @@ jobs:
       contents: write
     steps:
       - uses: actions/download-artifact@v4
-        with: { path: out, merge-multiple: true }
+        with: { path: out, pattern: Veglio-*, merge-multiple: true }
       - name: Release
         env:
           GH_TOKEN: ${{ github.token }}
