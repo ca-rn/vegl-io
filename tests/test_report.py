@@ -152,7 +152,7 @@ class ReportFlowTest(AioHTTPTestCase):
 
     async def test_auto_report_once_after_close(self):
         c = self.store.customer_by_account("AB12")
-        self.store.save_customer({**c, "report_auto": 1, "zones": [], "users": []})
+        self.store.save_customer({"report_auto": 1}, c["id"])
         self.rx.reload_customers()
         await self.login("sala")
         disp = await (await self.client.post(f"/api/events/{self.ev['id']}/dispatch",
@@ -176,7 +176,7 @@ class ReportFlowTest(AioHTTPTestCase):
 
     async def test_no_auto_report_for_test_systems(self):
         c = self.store.customer_by_account("AB12")
-        self.store.save_customer({**c, "report_auto": 1, "zones": [], "users": []})
+        self.store.save_customer({"report_auto": 1}, c["id"])
         ev = self.store.add_event(account="AB12", site="Villa Nord", protocol="SIA-DCS", code="BA",
                                   description="Prova", category="alarm", zone="1", in_test=1)
         self.rx.reload_customers()
@@ -213,7 +213,7 @@ class ReportFlowTest(AioHTTPTestCase):
                                   "zones": [], "users": []})
         await self.rx.geocode_pending()
         g = self.store.customer_by_account("GH78")
-        self.store.save_customer({**g, "address": "Via Nessuna 9", "zones": [], "users": []})
+        self.store.save_customer({"address": "Via Nessuna 9"}, g["id"])
         await self.rx.geocode_pending()
         self.assertIsNone(self.store.customer_by_account("GH78")["lat"])
 

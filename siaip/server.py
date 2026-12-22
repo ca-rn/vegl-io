@@ -2215,7 +2215,7 @@ def make_app(rx: Centrale, cfg: Config) -> web.Application:
             accounts=scope(request))
 
     @need("reports")
-    async def report(request):
+    async def report_stats(request):
         q = request.query
         rows = report_rows(request)
         by_cat, by_out, handle, by_site, by_op = {}, {}, [], {}, {}
@@ -4573,7 +4573,7 @@ def make_app(rx: Centrale, cfg: Config) -> web.Application:
         web.post("/api/events/{id:\\d+}/ack", ack),
         web.post("/api/ack_all", ack_all),
         web.get("/api/accounts", accounts),
-        web.get("/api/report", report),
+        web.get("/api/report", report_stats),
         web.get("/api/report.csv", report_csv),
         web.get("/api/customers", customers_list),
         web.post("/api/customers", customer_create),
