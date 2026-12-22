@@ -162,7 +162,7 @@ class GuardView {
     final rounds = _l(state['rounds']).map(Round.new).toList();
     Map<String, dynamic>? run = state['run'] is Map ? Map<String, dynamic>.of(_m(state['run'])) : null;
     var runPending = false;
-    bool isRun(String key) => run != null && (_s(run!['client_id']) == key || '${run!['id']}' == key);
+    bool isRun(String key) => run != null && (_s(run['client_id']) == key || '${run['id']}' == key);
 
     for (final a in waiting) {
       final at = a.body['at'];
@@ -203,7 +203,7 @@ class GuardView {
             if (!scans.any((s) => _i(s['point_id']) == pid)) {
               scans.add({'point_id': pid, 'scanned_at': at, 'pending': true});
             }
-            run!['scans'] = scans;
+            run['scans'] = scans;
             runPending = true;
           }
         case 'run_end':
@@ -216,7 +216,7 @@ class GuardView {
       shift: shift,
       jobs: jobs.values.map((j) => Job(j, pending: pendingJobs.contains(_i(j['id'])))).toList(),
       rounds: rounds,
-      run: run == null ? null : Run(run!, pending: runPending),
+      run: run == null ? null : Run(run, pending: runPending),
       waiting: waiting,
       rejected: rejected,
     );

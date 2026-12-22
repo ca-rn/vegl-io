@@ -95,7 +95,7 @@ class Guard extends ChangeNotifier {
         return;
       }
       final rep = await flushQueue(a, q);
-      if (rep.state == FlushState.needLogin) return _sessionEnded(rep.message);
+      if (rep.state == FlushState.needLogin) return await _sessionEnded(rep.message);
       if (rep.state == FlushState.blocked) problem = rep.message;
       offline = rep.state == FlushState.offline;
       if (rep.state == FlushState.done) await _refresh();
