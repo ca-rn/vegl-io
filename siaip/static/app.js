@@ -1020,7 +1020,7 @@ const rowsData = (tbody, key = "number") => [...tbody.querySelectorAll("tr")].ma
   .filter((r) => r[key] || r.name || r.phone);
 const nextNumber = (tbody) => Math.max(0, ...rowsData(tbody).map((r) => parseInt(r.number, 10) || 0)) + 1;
 const CUST_FIELDS = ["name", "account", "address", "city", "phone", "email", "keyword", "notes", "procedure", "aes_key",
-  "supervision_timeout", "schedule_grace", "closed_days", "cameras"];
+  "supervision_timeout", "schedule_grace", "closed_days", "cameras", "lat", "lon"];
 
 // orari di apertura: una riga per giorno, giorno vuoto = chiuso
 function renderSchedule(raw) {
@@ -1469,6 +1469,8 @@ async function loadSettings() {
   fillForm($("#sec-policy"), s);
   $("#notifyCats").innerHTML = Object.entries(CAT_LABEL).map(([k, v]) =>
     `<label class="check"><input type="checkbox" data-cat="${k}"${(s.notify_categories || []).includes(k) ? " checked" : ""}> ${esc(v)}</label>`).join("");
+  $("#autoCats").innerHTML = "<span class=\"muted small\">Per quali allarmi:</span>" + ["alarm", "panic", "fire", "tamper", "schedule"]
+    .map((k) => `<label class="check"><input type="checkbox" data-acat="${k}"${(s.auto_dispatch_categories || []).includes(k) ? " checked" : ""}> ${esc(CAT_LABEL[k] || k)}</label>`).join("");
   setPatrols(String(s.patrols || "").split("\n").map((p) => p.trim()).filter(Boolean));
 }
 function formValues(f) {
@@ -1482,6 +1484,9 @@ async function saveSettings(ev) {
   ev.preventDefault();
   const data = formValues($("#sub-notify"));
   data.notify_categories = [...$("#sub-notify").querySelectorAll("[data-cat]:checked")].map((x) => x.dataset.cat);
+  data.auto_dispatch_categories = [...$("#sub-notify").querySelectorAll("[data-acat]:checked")].map((x) => x.dataset.acat);
+  if (data.auto_dispatch && !(state.settings || {}).auto_dispatch
+      && !confirm("Accendere l'invio automatico? Gli allarmi scelti partiranno da soli verso la guardia libera più vicina, senza che un operatore decida.")) return;
   try {
     await api("/api/settings", { method: "PUT", body: data });
     $("#setErr").textContent = "";
@@ -2195,6 +2200,7 @@ function connect() {
     else if (msg.type === "guard_pos") {
       const g = (state.guards || []).find((x) => x.id === msg.user_id);
       if (g) { g.position = msg.pos; if (state.view === "guards") renderGuards(); }
+      if (state.incident) loadNearest(false);
     }
     else if (msg.type === "round_run") { scheduleGuards(); scheduleRounds(); }
     else if (msg.type === "notices") onNotices(msg.account);
@@ -2520,20 +2526,54 @@ async function printRoundQr() {
   window.print();
 }
 
-// scelta della guardia nella scheda dell'allarme: chi è libero in servizio per primo
+const fmtDist = (m) => (m == null ? "" : m < 1000 ? `${Math.round(m)} m` : `${(m / 1000).toFixed(1).replace(".", ",")} km`);
+
+// distanze delle guardie dall'impianto dell'allarme aperto: le calcola il server (al massimo ogni 15 secondi)
+function loadNearest(force) {
+  const e = state.incident && state.incident.event;
+  if (!e || state.nearestBusy) return;
+  const n = state.nearest;
+  if (!force && n && n.event === e.id && Date.now() - n.at < 15000) return;
+  state.nearestBusy = true;
+  api(`/api/events/${e.id}/nearest`)
+    .then((d) => { state.nearest = { ...d, event: e.id, at: Date.now() }; })
+    .catch(() => { state.nearest = { event: e.id, at: Date.now(), failed: true }; })
+    .finally(() => {
+      state.nearestBusy = false;
+      const cur = state.incident && state.incident.event;
+      if (cur && cur.id === e.id) renderGuardPick(ATTENTION.has(cur.category) && !cur.acked_at);
+    });
+}
+
+// scelta della guardia nella scheda dell'allarme: dalla più vicina all'impianto, se si conoscono le posizioni
 function renderGuardPick(open) {
   const box = $("#guardPick");
-  const list = (state.guards || []).slice();
+  const list = state.guards || [];
   const show = open && can("dispatch") && can("guards.manage") && list.length;
   box.classList.toggle("hidden", !show);
   if (!show) return;
+  const n = state.nearest;
+  const near = n && !n.failed && n.event === state.incident.event.id ? n : null;
+  const info = new Map((near ? near.guards : []).map((x) => [x.id, x]));
   const rank = (g) => (g.shift ? (g.jobs.length || g.run ? 1 : 0) : 2);
-  list.sort((a, b) => rank(a) - rank(b));
-  box.innerHTML = `<p class="muted small">Manda l'intervento sul telefono di una guardia:</p>` + list.map((g) => {
-    const st = guardStatus(g);
-    return `<button type="button" class="gp gp-${st.cls}" data-guard="${g.id}"${g.shift ? "" : ` title="Fuori servizio: riceverà l'intervento quando apre l'app"`}>
-      <span class="link-dot ${g.connected ? "ok" : ""}"></span><b>${esc(g.name)}</b><small>${esc(st.txt)}</small></button>`;
-  }).join("");
+  const sorted = near
+    ? [...near.guards.map((x) => list.find((g) => g.id === x.id)).filter(Boolean), ...list.filter((g) => !info.has(g.id))]
+    : list.slice().sort((a, b) => rank(a) - rank(b));
+  const best = near && near.has_place ? near.guards.find((x) => x.eligible) : null;
+  const head = !near ? "Manda l'intervento sul telefono di una guardia:"
+    : !near.has_place ? "L'impianto non ha la posizione, quindi le guardie non si possono ordinare per distanza: scrivila nella scheda del cliente."
+    : best ? "Guardie dalla più vicina all'impianto (distanza in linea d'aria):"
+    : "Nessuna guardia libera con una posizione recente. Puoi comunque scegliere:";
+  box.innerHTML = `<p class="muted small">${esc(head)}</p>` +
+    (best ? `<button type="button" class="btn primary gp-best" data-guard="${best.id}">Manda alla più vicina: ${esc(best.name)}, ${esc(fmtDist(best.m))}</button>` : "") +
+    sorted.map((g) => {
+      const st = guardStatus(g);
+      const x = info.get(g.id);
+      const sub = x && x.m != null ? `${fmtDist(x.m)} · ${x.eligible ? st.txt : x.why}` : st.txt;
+      return `<button type="button" class="gp gp-${st.cls}" data-guard="${g.id}"${g.shift ? "" : ` title="Fuori servizio: riceverà l'intervento quando apre l'app"`}>
+        <span class="link-dot ${g.connected ? "ok" : ""}"></span><b>${esc(g.name)}</b><small>${esc(sub)}</small></button>`;
+    }).join("");
+  loadNearest(false);
 }
 
 function showView(name) {
@@ -2676,6 +2716,11 @@ $("#custFilter").addEventListener("change", renderCustomers);
 $("#custNew").addEventListener("click", () => openCustomer(null));
 $("#custCancel").addEventListener("click", closeCustomer);
 $("#custForm").addEventListener("submit", saveCustomer);
+// posizione incollata da una mappa («44.0605, 12.5605») nel campo della latitudine: si divide nei due campi
+$("#custForm").elements.lat.addEventListener("input", (ev) => {
+  const m = ev.target.value.match(/^\s*(-?\d{1,2}\.\d+)\s*[,;\s]\s*(-?\d{1,3}\.\d+)\s*$/);
+  if (m) { ev.target.value = m[1]; $("#custForm").elements.lon.value = m[2]; }
+});
 $("#custDelete").addEventListener("click", deleteCustomer);
 $("#noticeAdd").addEventListener("click", addNotice);
 $("#noticeText").addEventListener("keydown", (ev) => { if (ev.key === "Enter") { ev.preventDefault(); addNotice(); } });

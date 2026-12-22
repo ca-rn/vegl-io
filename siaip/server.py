@@ -511,6 +511,11 @@ class Centrale:
         self.broadcast({"type": "event", "event": row})
         if not late or ev.category in ATTENTION:
             self._maybe_notify(row)
+        if not late:          # un allarme consegnato in ritardo (coda arretrata) non manda nessuno da solo
+            try:
+                self.auto_dispatch(row)
+            except (sqlite3.Error, KeyError, TypeError, ValueError):
+                log.exception("invio automatico della pattuglia non riuscito per l'allarme %s", row["id"])
         # il ripristino della zona si vede sugli allarmi della stessa zona ancora recenti
         if ev.category == "restore" and zone:
             ids = self.store.mark_restored(account, zone)
@@ -672,6 +677,129 @@ class Centrale:
         except (TypeError, ValueError):
             return default
 
+    # ------------------------------------------------------------------ guardie: incarichi e pattuglia più vicina
+    NEAREST_MAX_AGE = 600        # posizione più vecchia di 10 minuti: non si sa dove sia adesso la guardia
+    NEAREST_MAX_ACC = 1000       # precisione peggiore di 1 km: la posizione non basta per scegliere
+    AUTO_MAX_TRIES = 3           # guardie provate dall'invio automatico per lo stesso allarme
+
+    def guard_job(self, d: dict) -> dict:
+        """Quello che serve alla guardia per l'intervento: dove andare, cosa è successo, chi chiamare.
+        Niente chiavi, parola d'ordine o accessi dell'impianto."""
+        e = self.store.get_event(d["event_id"]) or {}
+        c = self.store.customer_by_account(d["account"]) or {}
+        return {"id": d["id"], "event_id": d["event_id"], "account": d["account"], "site": d["site"],
+                "sent_at": d["sent_at"], "sent_by": d["sent_by"], "accepted_at": d.get("accepted_at"),
+                "arrived_at": d["arrived_at"], "ended_at": d["ended_at"], "report": d.get("report") or "",
+                "event": {k: e.get(k) for k in ("received_at", "category", "description", "code", "zone", "zone_name",
+                                                "area", "area_name", "text")},
+                "place": {"name": c.get("name") or d["site"], "address": c.get("address", ""), "city": c.get("city", ""),
+                          "lat": c.get("lat"), "lon": c.get("lon"), "procedure": c.get("procedure", ""),
+                          "notes": c.get("notes", ""), "contacts": c.get("contact_list", [])}}
+
+    def push_assignment(self, d: dict) -> None:
+        """Incarico nuovo o cambiato: la sala, il telefono della guardia e l'elenco delle guardie."""
+        self.broadcast({"type": "dispatch", "dispatch": d})
+        if d.get("guard_id"):
+            self.broadcast({"type": "assignment", "to": d["guard_id"], "job": self.guard_job(d)})
+        self.broadcast({"type": "guards"})
+
+    def nearest_guards(self, account: str, exclude: set[int] | frozenset = frozenset()) -> dict:
+        """Guardie ordinate per distanza in linea d'aria dall'impianto. Idonea: in servizio, senza un intervento
+        aperto, con una posizione presa in questo servizio da meno di 10 minuti e precisa entro 1 km."""
+        c = self.store.customer_by_account(account) or {}
+        place = (c["lat"], c["lon"]) if c.get("lat") is not None and c.get("lon") is not None else None
+        busy = {d["guard_id"] for d in self.store.list_dispatches(open_only=True) if d.get("guard_id")}
+        now = datetime.now(timezone.utc)
+        out = []
+        for g in self.store.guard_users():
+            shift = self.store.open_shift(g["id"])
+            p = self.store.last_position(g["id"])
+            run = self.store.open_run(g["id"])
+            t = parse_iso(p["at"]) if p else None
+            age = max(0, round((now - t).total_seconds())) if t else None
+            m = round(distance_m(p["lat"], p["lon"], *place)) if p and place else None
+            acc = round(p["acc"]) if p and p.get("acc") is not None else None
+            if not shift:
+                why = "fuori servizio"
+            elif g["id"] in exclude:
+                why = "già provata per questo allarme"
+            elif g["id"] in busy:
+                why = "ha già un intervento"
+            elif not p or not t or p.get("shift_id") != shift["id"]:
+                why = "posizione non ancora arrivata"
+            elif age > self.NEAREST_MAX_AGE:
+                why = f"posizione di {age // 60} minuti fa"
+            elif acc is not None and acc > self.NEAREST_MAX_ACC:
+                why = f"posizione imprecisa (±{acc} m)"
+            elif place is None:
+                why = "l'impianto non ha la posizione"
+            else:
+                why = ""
+            out.append({"id": g["id"], "name": g["full_name"] or g["username"], "on_duty": bool(shift),
+                        "busy": g["id"] in busy, "round": run.get("round_name") if run else None,
+                        "m": m, "acc": acc, "age": age, "eligible": not why, "why": why})
+        out.sort(key=lambda x: (not x["eligible"], not x["on_duty"], x["m"] is None, x["m"] or 0, x["name"].lower()))
+        return {"place": {"lat": place[0], "lon": place[1]} if place else None, "guards": out}
+
+    def system_note(self, ev: dict, text: str) -> None:
+        n = self.store.add_note(ev["id"], "sistema", text)
+        self.broadcast({"type": "note", "note": n, "account": ev["account"]})
+
+    def auto_dispatch(self, ev: dict) -> None:
+        """Invio automatico (spento di serie): l'allarme appena arrivato va alla guardia libera più vicina.
+        Mai sulla riserva in attesa, per impianti in test o non registrati, né se l'impianto ha già una pattuglia."""
+        if not self.writable or not self.settings.get("auto_dispatch") or ev.get("in_test"):
+            return
+        if ev.get("category") not in (self.settings.get("auto_dispatch_categories") or []):
+            return
+        if ev["account"] not in self.customers:
+            return
+        if any(d["account"] == ev["account"] for d in self.store.list_dispatches(open_only=True)):
+            return
+        self._auto_assign(ev, set())
+
+    def _auto_assign(self, ev: dict, tried: set[int]) -> dict | None:
+        r = self.nearest_guards(ev["account"], exclude=tried)
+        pick = next((g for g in r["guards"] if g["eligible"]), None)
+        if not pick:
+            why = ("l'impianto non ha la posizione: scrivila nella scheda del cliente" if r["place"] is None
+                   else "nessuna guardia libera in servizio con una posizione recente")
+            self.system_note(ev, f"Invio automatico non fatto: {why}. Scegli tu la pattuglia.")
+            return None
+        d = self.store.assign_dispatch(ev, {"id": pick["id"], "full_name": pick["name"], "username": pick["name"]},
+                                       "invio automatico", auto=True, why=f"la più vicina, a {pick['m']} m")
+        self.store.audit("sistema", "-", "pattuglia_inviata",
+                         f"evento {ev['id']} {ev['site']}: {d['patrol']} (automatico, {pick['m']} m)")
+        self.push_assignment(d)
+        for n in self.store.notes(ev["id"])[-1:]:
+            self.broadcast({"type": "note", "note": n, "account": ev["account"]})
+        return d
+
+    def check_auto_dispatch(self) -> None:
+        """Incarico automatico non accettato in tempo: si chiude e passa alla guardia libera successiva."""
+        mins = self.setting_int("auto_dispatch_accept_minutes", 3)
+        if mins <= 0:
+            return
+        limit = datetime.now(timezone.utc) - timedelta(minutes=mins)
+        for d in self.store.list_dispatches(open_only=True):
+            t = parse_iso(d["sent_at"])
+            if not d.get("auto") or d.get("accepted_at") or not d.get("guard_id") or not t or t > limit:
+                continue
+            ended = self.store.dispatch_end(d["id"], "invio automatico",
+                                            f"non accettato entro {mins} minuti")
+            if ended:
+                self.push_assignment(ended)
+            ev = self.store.get_event(d["event_id"])
+            if not ev or ev.get("acked_at"):
+                continue
+            if any(x["account"] == ev["account"] for x in self.store.list_dispatches(open_only=True)):
+                continue          # nel frattempo la sala ha mandato qualcun altro
+            tried = {x["guard_id"] for x in self.store.list_dispatches(event_id=ev["id"]) if x.get("guard_id")}
+            if len(tried) >= self.AUTO_MAX_TRIES:
+                self.system_note(ev, f"Invio automatico: {len(tried)} guardie non hanno accettato. Scegli tu la pattuglia.")
+                continue
+            self._auto_assign(ev, tried)
+
     def _round_place(self, r: dict) -> tuple[str, str | None]:
         """Impianto a cui legare l'avviso di un giro (o la centrale stessa, se il giro non è di un impianto)."""
         acc = (r.get("account") or "").upper()
@@ -830,6 +958,7 @@ class Centrale:
                 self.check_escalation()
                 self.check_schedules()
                 self.check_rounds()
+                self.check_auto_dispatch()
             except (sqlite3.Error, ValueError, KeyError) as e:
                 log.error("controlli periodici: %s", e)
         self.push_accounts()
@@ -1629,6 +1758,20 @@ def make_app(rx: Centrale, cfg: Config) -> web.Application:
                                   "recent": recent, "dispatches": store.list_dispatches(event_id=e["id"]),
                                   "media": [dict(m, url=f"/api/media/{m['id']}") for m in store.list_media(e["id"])]})
 
+    @need("dispatch")
+    async def event_nearest(request):
+        """Guardie per l'allarme, dalla più vicina all'impianto. Solo distanze, mai le coordinate delle guardie:
+        le posizioni le vede soltanto chi segue tutti gli impianti."""
+        e = visible_event(request, event_id(request))
+        if not e:
+            return bad("Evento non trovato", 404)
+        if not has(request, "guards.manage") or scope(request) is not None:
+            return bad("Le distanze delle guardie sono visibili solo a chi segue tutti gli impianti", 403)
+        tried = {d["guard_id"] for d in store.list_dispatches(event_id=e["id"]) if d.get("guard_id")}
+        r = rx.nearest_guards(e["account"], exclude=tried)
+        return web.json_response({"has_place": r["place"] is not None, "guards": r["guards"],
+                                  "auto": bool(rx.settings.get("auto_dispatch"))})
+
     @need("events.view")
     async def media_get(request):
         """Immagine allegata a un evento (solo per chi ha fatto l'accesso, mai in cache condivisa)."""
@@ -2116,19 +2259,7 @@ def make_app(rx: Centrale, cfg: Config) -> web.Application:
             return None, "Identificativo non valido"
         return cid, None
 
-    def guard_job(d: dict) -> dict:
-        """Quello che serve alla guardia per l'intervento: dove andare, cosa è successo, chi chiamare.
-        Niente chiavi, parola d'ordine o accessi dell'impianto."""
-        e = store.get_event(d["event_id"]) or {}
-        c = store.customer_by_account(d["account"]) or {}
-        return {"id": d["id"], "event_id": d["event_id"], "account": d["account"], "site": d["site"],
-                "sent_at": d["sent_at"], "sent_by": d["sent_by"], "accepted_at": d.get("accepted_at"),
-                "arrived_at": d["arrived_at"], "ended_at": d["ended_at"], "report": d.get("report") or "",
-                "event": {k: e.get(k) for k in ("received_at", "category", "description", "code", "zone", "zone_name",
-                                                "area", "area_name", "text")},
-                "place": {"name": c.get("name") or d["site"], "address": c.get("address", ""), "city": c.get("city", ""),
-                          "lat": c.get("lat"), "lon": c.get("lon"), "procedure": c.get("procedure", ""),
-                          "notes": c.get("notes", ""), "contacts": c.get("contact_list", [])}}
+    guard_job = rx.guard_job
 
     def push_guard_job(d: dict):
         if d.get("guard_id"):
@@ -3076,7 +3207,9 @@ def make_app(rx: Centrale, cfg: Config) -> web.Application:
                                  ("guard_position_seconds_job", 3, 600, "Invio della posizione durante un intervento (secondi)"),
                                  ("guard_positions_days", 1, 365, "Conservazione delle posizioni delle guardie (giorni)"),
                                  ("guard_chat_days", 7, 3650, "Conservazione della chat con le guardie (giorni)"),
-                                 ("round_late_minutes", 0, 240, "Tolleranza per i giri ronda in ritardo (minuti)")):
+                                 ("round_late_minutes", 0, 240, "Tolleranza per i giri ronda in ritardo (minuti)"),
+                                 ("auto_dispatch_accept_minutes", 1, 30,
+                                  "Tempo per accettare l'invio automatico (minuti)")):
             if k in vals and not lo <= vals[k] <= hi:
                 return bad(f"{label}: da {lo} a {hi}")
         if "login_banner" in vals:
@@ -3852,6 +3985,7 @@ def make_app(rx: Centrale, cfg: Config) -> web.Application:
         web.get("/api/brand", brand_info),
         web.get("/api/events", events),
         web.get("/api/events/{id:\\d+}", event_get),
+        web.get("/api/events/{id:\\d+}/nearest", event_nearest),
         web.post("/api/events/{id:\\d+}/take", event_take),
         web.post("/api/events/{id:\\d+}/close", event_close),
         web.post("/api/events/{id:\\d+}/notes", event_note),

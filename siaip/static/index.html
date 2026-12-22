@@ -273,6 +273,13 @@
           <label class="check span2"><input type="checkbox" name="push_enabled"> Notifiche push sull'app (iPhone, Android, PC) per chi le ha attivate</label>
         </fieldset>
         <fieldset class="grid">
+          <legend>Invio automatico della pattuglia</legend>
+          <label class="check span2"><input type="checkbox" name="auto_dispatch"> Manda da solo l'allarme alla guardia libera più vicina</label>
+          <label>Se non lo accetta entro (minuti), passa alla successiva<input name="auto_dispatch_accept_minutes" class="input" type="number" min="1" max="30"></label>
+          <div id="autoCats" class="span2 checks"></div>
+          <p class="span2 muted small">Sceglie tra le guardie con l'app, in servizio, senza un altro intervento e con una posizione di meno di 10 minuti. La distanza è in linea d'aria. Vale solo per gli impianti con la posizione nella scheda, mai per impianti in test o allarmi arrivati in ritardo, e non se l'impianto ha già una pattuglia. Dopo 3 guardie che non accettano decide la sala.</p>
+        </fieldset>
+        <fieldset class="grid">
           <legend>Telegram</legend>
           <label class="check span2"><input type="checkbox" name="telegram_enabled"> Invia gli allarmi su Telegram</label>
           <label>Token del bot<input name="telegram_token" class="input mono" spellcheck="false" placeholder="123456:ABC…"></label>
@@ -519,6 +526,9 @@
       <label>Account centrale *<input name="account" class="input mono" required maxlength="16" placeholder="es. 1234" autocapitalize="characters"></label>
       <label class="span2">Indirizzo<input name="address" class="input" maxlength="200"></label>
       <label>Città<input name="city" class="input" maxlength="100"></label>
+      <label>Latitudine<input name="lat" class="input mono" inputmode="decimal" maxlength="40" placeholder="es. 44.0605 (o incolla «44.0605, 12.5605»)"></label>
+      <label>Longitudine<input name="lon" class="input mono" inputmode="decimal" maxlength="20" placeholder="es. 12.5605"></label>
+      <p class="span2 muted small">La posizione serve per la mappa e per mandare la guardia più vicina. Se manca la scrive la prima guardia arrivata sul posto con l'app; puoi anche copiarla da una mappa.</p>
       <label>Telefono impianto<input name="phone" class="input" maxlength="60" inputmode="tel"></label>
       <label>Email<input name="email" class="input" maxlength="120" type="email"></label>
       <label>Parola d'ordine<input name="keyword" class="input" maxlength="60" placeholder="per riconoscere il cliente al telefono"></label>

@@ -53,6 +53,10 @@ DEFAULTS = {
     "guard_positions_days": 30,    # per quanti giorni si conservano le posizioni (poi si cancellano)
     "guard_chat_days": 180,        # per quanti giorni si conserva la chat con le guardie (le foto restano negli eventi)
     "round_late_minutes": 15,      # giro ronda in ritardo oltre l'intervallo previsto: avviso in centrale
+    # invio automatico: l'allarme appena arrivato va alla guardia libera più vicina (mai di serie)
+    "auto_dispatch": False,
+    "auto_dispatch_categories": ["alarm", "panic", "fire"],
+    "auto_dispatch_accept_minutes": 3,   # se non lo accetta entro questo tempo passa alla successiva
 }
 SECRET_KEYS = ("telegram_token", "smtp_password")
 

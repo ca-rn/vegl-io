@@ -419,6 +419,7 @@ MIGRATIONS = [
     ("dispatches", "accepted_at", "TEXT"),
     ("dispatches", "arrive_lat", "REAL"),
     ("dispatches", "arrive_lon", "REAL"),
+    ("dispatches", "auto", "INTEGER NOT NULL DEFAULT 0"),  # mandato dall'invio automatico alla guardia più vicina
     ("customers", "lat", "REAL"),                     # posizione dell'impianto, per le guardie e la mappa
     ("customers", "lon", "REAL"),
     ("monitors", "show_services", "INTEGER NOT NULL DEFAULT 0"),   # il monitor vede anche lo stato dei servizi
@@ -1012,14 +1013,15 @@ class Store:
         return self._rows(q + " ORDER BY id DESC LIMIT 500", a)
 
     # ------------------------------------------------------------------ guardie: interventi assegnati
-    def assign_dispatch(self, ev: dict, guard: dict, by: str) -> dict:
+    def assign_dispatch(self, ev: dict, guard: dict, by: str, auto: bool = False, why: str = "") -> dict:
         """Intervento assegnato a una guardia (utente): il nome resta in «patrol» per report e pagina web."""
         name = guard.get("full_name") or guard["username"]
         with self.lock, self.db:
             cur = self.db.execute(
-                "INSERT INTO dispatches(event_id,account,site,patrol,sent_at,sent_by,guard_id) VALUES(?,?,?,?,?,?,?)",
-                (ev["id"], ev["account"], ev["site"], name, now_iso(), by, guard["id"]))
-            self._note(ev["id"], by, "dispatch", f"Intervento assegnato a {name}")
+                "INSERT INTO dispatches(event_id,account,site,patrol,sent_at,sent_by,guard_id,auto) "
+                "VALUES(?,?,?,?,?,?,?,?)",
+                (ev["id"], ev["account"], ev["site"], name, now_iso(), by, guard["id"], 1 if auto else 0))
+            self._note(ev["id"], by, "dispatch", f"Intervento assegnato a {name}" + (f" ({why})" if why else ""))
         return self.get_dispatch(cur.lastrowid)
 
     def dispatch_accept(self, did: int, by: str, at: str | None = None) -> dict | None:
@@ -1117,7 +1119,7 @@ class Store:
         return saved
 
     def last_position(self, user_id: int) -> dict | None:
-        r = self.db.execute("SELECT at,lat,lon,acc,speed,battery FROM guard_positions WHERE user_id=? "
+        r = self.db.execute("SELECT at,lat,lon,acc,speed,battery,shift_id FROM guard_positions WHERE user_id=? "
                             "ORDER BY at DESC LIMIT 1", (user_id,)).fetchone()
         return dict(r) if r else None
 

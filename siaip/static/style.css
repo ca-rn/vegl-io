@@ -919,6 +919,7 @@ pre.cmd { white-space: pre-wrap; word-break: break-all; font-size: 12.5px; backg
 .gp small { grid-column: 2; color: var(--muted); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .gp.gp-free { border-color: var(--green-soft); }
 .gp.gp-off b { color: var(--muted); }
+.guard-pick > .gp-best { grid-column: 1 / -1; justify-self: start; }
 .days-pick { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 14px; }
 .t-points td:nth-child(2), .t-points td:nth-child(3) { width: 120px; }
 .t-points td:nth-child(4) { width: 80px; }
