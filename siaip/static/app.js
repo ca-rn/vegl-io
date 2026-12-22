@@ -2751,9 +2751,9 @@ let rotaTimer = null;
 function scheduleRota() { clearTimeout(rotaTimer); rotaTimer = setTimeout(() => { if (state.view === "rota") loadRota().catch(() => {}); }, 500); }
 
 function rotaStatus(r) {
-  if (!r.sent_at) return ["draft", "Da inviare"];
-  if (r.seen_at) return ["seen", `Visto ${whenShort(r.seen_at)}`];
-  return ["sent", `Inviato ${whenShort(r.sent_at)}`];
+  if (!r.sent_at) return ["draft", "Da inviare", "Non ancora inviato alla guardia"];
+  if (r.seen_at) return ["seen", "Visto", `Inviato ${whenShort(r.sent_at)}, visto dalla guardia ${whenShort(r.seen_at)}`];
+  return ["sent", "Inviato", `Inviato ${whenShort(r.sent_at)}, la guardia non l'ha ancora aperto`];
 }
 // confronto con il servizio fatto davvero (per i turni già iniziati)
 function rotaActual(r) {
@@ -2788,8 +2788,8 @@ function renderRota() {
     return `<tr><th scope="row">${esc(g.name)}${hours ? `<small>${Math.round(hours * 10) / 10} ore</small>` : ""}</th>${days.map((d) => {
       const k = dayKey(d);
       const chips = mine.filter((r) => dayKey(new Date(r.start_at)) === k).map((r) => {
-        const [cls, txt] = rotaStatus(r);
-        return `<button type="button" class="rchip ${cls}" data-rid="${r.id}" title="${esc(txt)}">
+        const [cls, txt, long] = rotaStatus(r);
+        return `<button type="button" class="rchip ${cls}" data-rid="${r.id}" title="${esc(long)}">
           <b>${esc(hhmm(r.start_at))}–${esc(hhmm(r.end_at))}</b>${r.place ? `<span>${esc(r.place)}</span>` : ""}
           <small class="rst">${esc(txt)}</small>${rotaActual(r)}</button>`;
       }).join("");
@@ -2813,8 +2813,8 @@ function openRota(r, gid, day) {
     f.to.value = hhmm(r.end_at);
     f.place.value = r.place || "";
     f.notes.value = r.notes || "";
-    const [, txt] = rotaStatus(r);
-    $("#rotaState").textContent = r.sent_at ? `${txt}. Se lo cambi, va inviato di nuovo.` : "Non ancora inviato alla guardia.";
+    const [, , long] = rotaStatus(r);
+    $("#rotaState").textContent = r.sent_at ? `${long}. Se lo cambi, va inviato di nuovo.` : "Non ancora inviato alla guardia.";
   } else {
     f.user_id.value = gid || (state.rotaGuards[0] || {}).id || "";
     f.day.value = day || dayKey(new Date());
