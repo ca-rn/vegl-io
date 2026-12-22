@@ -80,6 +80,8 @@ def main():
     g.adb("shell", "settings", "put", "global", "hide_error_dialogs", "1")
     print(g.adb("install", "-r", "-g", apk, timeout=300).strip())
     g.adb("reverse", "tcp:8099", "tcp:8099")
+    # come se l'operatore avesse già detto sì a «lascia attiva l'app in secondo piano»
+    g.adb("shell", "dumpsys", "deviceidle", "whitelist", "+" + g.PKG)
     g.adb("shell", "am", "start", "-W", "-n", f"{g.PKG}/.MainActivity")
 
     g.wait_for(r"^Accedi$", 60)
