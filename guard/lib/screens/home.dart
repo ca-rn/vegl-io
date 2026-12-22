@@ -56,6 +56,14 @@ class HomeScreen extends StatelessWidget {
                 color: C.alarm,
                 onTap: () => _rejected(context),
               ),
+            if (v.rotaUnseen > 0)
+              Notice(
+                text: v.rotaUnseen == 1
+                    ? 'La centrale ti ha mandato un turno nuovo. Tocca per vederlo.'
+                    : 'La centrale ti ha mandato ${v.rotaUnseen} turni nuovi. Tocca per vederli.',
+                color: C.accent,
+                onTap: () => Navigator.push(context, MaterialPageRoute(builder: (_) => RotaScreen(g: g))),
+              ),
             _ShiftCard(g: g),
             Card(
               margin: const EdgeInsets.only(top: 10),
@@ -73,20 +81,6 @@ class HomeScreen extends StatelessWidget {
                 onTap: () => _chat(context),
               ),
             ),
-            Card(
-              margin: const EdgeInsets.only(top: 10),
-              child: ListTile(
-                leading: Badge(
-                  isLabelVisible: v.rotaUnseen > 0,
-                  label: const Text('Nuovi'),
-                  child: const Icon(Icons.calendar_month_outlined, color: C.accent),
-                ),
-                title: const Text('I miei turni'),
-                subtitle: Text(nextShiftText(v.rota)),
-                trailing: const Icon(Icons.chevron_right),
-                onTap: () => Navigator.push(context, MaterialPageRoute(builder: (_) => RotaScreen(g: g))),
-              ),
-            ),
             if (v.openJobs.isNotEmpty) ...[
               const Section('Interventi'),
               for (final j in v.openJobs) _JobTile(g: g, job: j),
@@ -102,6 +96,20 @@ class HomeScreen extends StatelessWidget {
                 child: Text('Nessun giro preparato dalla centrale.', style: TextStyle(color: C.muted)),
               ),
             for (final r in v.rounds) _RoundTile(g: g, round: r),
+            Card(
+              margin: const EdgeInsets.only(top: 22),
+              child: ListTile(
+                leading: Badge(
+                  isLabelVisible: v.rotaUnseen > 0,
+                  label: const Text('Nuovi'),
+                  child: const Icon(Icons.calendar_month_outlined, color: C.accent),
+                ),
+                title: const Text('I miei turni'),
+                subtitle: Text(nextShiftText(v.rota)),
+                trailing: const Icon(Icons.chevron_right),
+                onTap: () => Navigator.push(context, MaterialPageRoute(builder: (_) => RotaScreen(g: g))),
+              ),
+            ),
           ],
         ),
       ),
