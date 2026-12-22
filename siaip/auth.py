@@ -21,6 +21,8 @@ PERMISSIONS = [
     ("dispatch", "Inviare pattuglie e registrare gli interventi", "Allarmi"),
     ("journal", "Scrivere nel diario di centrale", "Allarmi"),
     ("synoptic", "Aprire il sinottico", "Allarmi"),
+    ("guards.manage", "Seguire le guardie: posizione, interventi e giri ronda; preparare i giri", "Guardie"),
+    ("guard", "Usare l'app delle guardie: solo i propri interventi e giri", "Guardie"),
     ("customers.view", "Vedere le schede degli impianti", "Impianti"),
     ("customers.notes", "Avvisi temporanei e modalità test", "Impianti"),
     ("customers.edit", "Creare e modificare impianti, zone, partizioni e rubrica", "Impianti"),
@@ -35,6 +37,9 @@ PERMISSIONS = [
     ("security", "Incidenti di sicurezza, conformità NIS2 / ISO 27001", "Amministrazione"),
 ]
 PERM_KEYS = [p[0] for p in PERMISSIONS]
+# permessi aggiunti dopo la prima versione: (permesso, gruppi predefiniti che lo ricevono anche nelle installazioni
+# già esistenti). Si aggiungono una volta sola: se poi un amministratore lo toglie, resta tolto.
+NEW_PERMS = [("guards.manage", ("admin", "supervisor", "operator"))]
 # permessi "privilegiati": chi li ha deve usare la doppia verifica (NIS2 art. 21 c.2 lett. j, ISO 27001 A.8.2)
 ADMIN_PERMS = {"users", "settings", "receivers", "backups", "audit", "security", "customers.secrets"}
 
@@ -42,15 +47,17 @@ ADMIN_PERMS = {"users", "settings", "receivers", "backups", "audit", "security",
 BUILTIN_GROUPS = [
     ("admin", "Amministratori", "Tutto, compresi utenti, ricevitori e backup", PERM_KEYS),
     ("supervisor", "Capiturno", "Gestiscono gli allarmi e controllano il lavoro del turno",
-     ["events.view", "events.handle", "events.bulk", "dispatch", "journal", "synoptic", "customers.view",
+     ["events.view", "events.handle", "events.bulk", "dispatch", "journal", "synoptic", "guards.manage", "customers.view",
       "customers.notes", "reports", "audit"]),
     ("operator", "Operatori", "Gestiscono gli allarmi e le pattuglie",
-     ["events.view", "events.handle", "events.bulk", "dispatch", "journal", "synoptic", "customers.view",
+     ["events.view", "events.handle", "events.bulk", "dispatch", "journal", "synoptic", "guards.manage", "customers.view",
       "customers.notes", "reports"]),
     ("technician", "Tecnici", "Configurano gli impianti e li mettono in prova",
      ["events.view", "synoptic", "customers.view", "customers.notes", "customers.edit", "customers.secrets"]),
     ("viewer", "Consultazione", "Vedono allarmi, impianti e report senza poter cambiare nulla",
      ["events.view", "synoptic", "customers.view", "reports"]),
+    ("guard", "Guardie", "Usano l'app delle guardie: ricevono gli interventi, fanno i giri ronda e mandano la "
+     "posizione solo durante il servizio", ["guard"]),
 ]
 # nomi dei vecchi ruoli (compatibilità con la versione precedente)
 ROLES = {"admin": "Amministratore", "operator": "Operatore"}

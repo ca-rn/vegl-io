@@ -47,6 +47,10 @@ DEFAULTS = {
     "patrols": "",                 # pattuglie / guardie da inviare, una per riga
     "push_enabled": True,          # notifiche push all'app (iPhone, Android, PC)
     "timezone": "Europe/Rome",     # per gli orari di apertura degli impianti
+    # guardie
+    "guard_position_seconds": 30,  # ogni quanti secondi il telefono della guardia in servizio manda la posizione
+    "guard_positions_days": 30,    # per quanti giorni si conservano le posizioni (poi si cancellano)
+    "round_late_minutes": 15,      # giro ronda in ritardo oltre l'intervallo previsto: avviso in centrale
 }
 SECRET_KEYS = ("telegram_token", "smtp_password")
 

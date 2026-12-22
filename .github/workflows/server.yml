@@ -1,0 +1,27 @@
+name: Server
+
+on:
+  push:
+    paths: ["siaip/**", "tests/**", ".github/workflows/server.yml"]
+  pull_request:
+    paths: ["siaip/**", "tests/**"]
+  workflow_dispatch:
+
+concurrency:
+  group: server-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  prove:
+    name: Prove del server
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: '3.12' }
+      - name: Dipendenze
+        run: pip install "aiohttp>=3.9,<4" "cryptography>=42" "segno>=1.6" tzdata
+      - name: Controllo della sintassi
+        run: python -m compileall -q siaip tools
+      - name: Prove
+        run: python -m unittest discover -s tests -t . -v 2>&1 | tail -n 120; exit ${PIPESTATUS[0]}

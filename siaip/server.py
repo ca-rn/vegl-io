@@ -43,6 +43,7 @@ from . import __version__, auth, codes, notify, schedule, smtp, webpush
 from . import receiver as rxmod
 from .replica import Replica
 from .store import ATTENTION, OUTCOMES, Store, norm_num, now_iso
+from .store import parse_ts as store_parse_ts
 
 log = logging.getLogger("siaip")
 mimetypes.add_type("application/manifest+json", ".webmanifest")
@@ -261,7 +262,9 @@ class Centrale:
                 "replicas": reps, "version": __version__}
 
     def presence_info(self) -> list[dict]:
-        seen = {u["username"]: {"username": u["username"], "full_name": u["full_name"]} for u in self.clients.values()}
+        # solo chi lavora in sala: le guardie collegate dall'app non sono «operatori presenti»
+        seen = {u["username"]: {"username": u["username"], "full_name": u["full_name"]} for u in self.clients.values()
+                if "events.view" in u.get("perms", ())}
         return sorted(seen.values(), key=lambda u: u["username"].lower())
 
     def push_presence(self):
@@ -660,6 +663,32 @@ class Centrale:
                     continue        # già segnalato come disinserimento fuori orario
                 self._synthetic(acc, code, desc, "schedule")
 
+    def check_rounds(self):
+        """Giri ronda: avviso in centrale (come un allarme da gestire) se un giro non parte entro l'intervallo
+        previsto più la tolleranza, o se uno iniziato non finisce entro il tempo massimo. Una volta per scadenza."""
+        tol = int(self.settings.get("round_late_minutes") or 15)
+        now = datetime.now(timezone.utc)
+        for r in self.store.list_rounds(enabled_only=True):
+            acc = r["account"] if r["account"] in self.customers else SYSTEM_ACCOUNT
+            site = None if acc != SYSTEM_ACCOUNT else "Giri ronda"
+            last = self.store.last_run_of(r["id"])
+            if r["every_minutes"]:
+                ref = parse_iso(last["started_at"] if last else r["created_at"])
+                due = ref + timedelta(minutes=r["every_minutes"]) if ref else None
+                if due and now > due + timedelta(minutes=tol):
+                    code = f"GR{r['id']}"
+                    if not self.store.event_since(acc, code, due.isoformat(timespec="seconds")):
+                        self._synthetic(acc, code, f"Giro ronda «{r['name']}» non eseguito: previsto alle "
+                                        f"{due.astimezone(self.tz):%H:%M}", "schedule", site=site)
+            if r["max_minutes"] and last and not last["ended_at"]:
+                start = parse_iso(last["started_at"])
+                if start and now > start + timedelta(minutes=r["max_minutes"]):
+                    code = f"GT{last['id']}"
+                    if not self.store.event_since(acc, code, last["started_at"]):
+                        self._synthetic(acc, code, f"Giro ronda «{r['name']}» di {last['guard_name']} non finito "
+                                        f"dopo {r['max_minutes']} minuti ({last['done']}/{last['points']} punti)",
+                                        "schedule", site=site)
+
     def check_receivers(self):
         """Un ricevitore che non si fa sentire è un guasto: la centrale potrebbe non ricevere allarmi."""
         now = datetime.now(timezone.utc)
@@ -768,6 +797,7 @@ class Centrale:
             try:
                 self.check_escalation()
                 self.check_schedules()
+                self.check_rounds()
             except (sqlite3.Error, ValueError, KeyError) as e:
                 log.error("controlli periodici: %s", e)
         self.push_accounts()
@@ -781,6 +811,10 @@ class Centrale:
             n = self.store.purge(self.cfg.keep_days, int(self.settings.get("audit_keep_days") or 730))
             if n:
                 log.info("eliminati %d eventi più vecchi di %d giorni", n, self.cfg.keep_days)
+            try:
+                self.store.purge_positions(int(self.settings.get("guard_positions_days") or 30))
+            except sqlite3.Error as e:
+                log.error("pulizia delle posizioni: %s", e)
             m = self.smtp.delete_orphans()
             if m:
                 log.info("eliminate %d immagini di eventi cancellati", m)
@@ -819,6 +853,8 @@ class Centrale:
         return msg
 
     EVENT_MSGS = ("event", "update", "note", "dispatch", "notices", "journal", "journal_deleted")
+    # posizioni e giri delle guardie: solo per chi le segue (mai al sinottico senza accesso)
+    GUARD_MSGS = ("guard_pos", "guards", "round_run")
 
     def revalidate_clients(self):
         """Ricontrolla le connessioni aperte: chi è uscito, è stato disattivato o ha perso i permessi viene
@@ -831,6 +867,7 @@ class Centrale:
                 self.spawn(ws.close(code=4001, message=b"sessione terminata"))
                 continue
             info["perms"] = set(u.get("perms") or [])
+            info["uid"] = u["id"]
             info["scope"] = set(u["accounts"]) if u.get("accounts") else None
         for ws, th in list(self.watcher_tokens.items()):
             if th and not self.store.monitor_active(th):
@@ -844,6 +881,15 @@ class Centrale:
                 self.clients.pop(ws, None)
                 continue
             if info.get("revoked"):
+                continue
+            perms = info.get("perms", ())
+            # messaggi personali (incarico a una guardia): solo alle connessioni di quell'utente
+            if msg.get("to") is not None and info.get("uid") != msg["to"]:
+                continue
+            if msg.get("type") in self.GUARD_MSGS and "guards.manage" not in perms:
+                continue
+            # la guardia (senza accesso agli allarmi) riceve solo ciò che è indirizzato a lei
+            if "guard" in perms and "events.view" not in perms and msg.get("to") is None:
                 continue
             if msg.get("type") == "incident" and "security" not in info.get("perms", ()):
                 continue
@@ -1895,9 +1941,24 @@ def make_app(rx: Centrale, cfg: Config) -> web.Application:
         if not e:
             return bad("Evento non trovato", 404)
         d = await body(request)
+        if d.get("guard_id"):
+            # guardia con l'app: riceve l'incarico sul telefono
+            try:
+                gid = int(d["guard_id"])
+            except (TypeError, ValueError):
+                return bad("Guardia non valida")
+            g = next((x for x in store.guard_users() if x["id"] == gid), None)
+            if not g:
+                return bad("Guardia non trovata o disattivata", 404)
+            disp = store.assign_dispatch(e, g, who(request))
+            audit(request, "pattuglia_inviata", f"evento {e['id']} {e['site']}: {disp['patrol']} (app)")
+            push_dispatch(disp)
+            push_guard_job(disp)
+            push_guards()
+            return web.json_response(disp)
         patrol = str(d.get("patrol", "")).strip()[:80]
         if not patrol:
-            return bad("Scegli o scrivi la pattuglia da inviare")
+            return bad("Scegli la guardia o scrivi la pattuglia da inviare")
         disp = store.add_dispatch(e, patrol, who(request))
         audit(request, "pattuglia_inviata", f"evento {e['id']} {e['site']}: {patrol}")
         push_dispatch(disp)
@@ -1914,6 +1975,7 @@ def make_app(rx: Centrale, cfg: Config) -> web.Application:
         d = store.dispatch_arrived(int(request.match_info["id"]), who(request))
         audit(request, "pattuglia_arrivata", f"{d['site']}: {d['patrol']}")
         push_dispatch(d)
+        push_guard_job(d)
         return web.json_response(d)
 
     @need("dispatch")
@@ -1924,7 +1986,317 @@ def make_app(rx: Centrale, cfg: Config) -> web.Application:
         d = store.dispatch_end(int(request.match_info["id"]), who(request), report_text)
         audit(request, "intervento_concluso", f"{d['site']}: {d['patrol']} {report_text}")
         push_dispatch(d)
+        push_guard_job(d)
         return web.json_response(d)
+
+    # ---- guardie: app delle guardie (permesso «guard»: solo i propri interventi e giri)
+    def me_user(request) -> dict:
+        return request[USER_KEY]
+
+    def guard_name(u: dict) -> str:
+        return u.get("full_name") or u["username"]
+
+    def num(v, lo: float, hi: float) -> float | None:
+        try:
+            x = float(v)
+        except (TypeError, ValueError):
+            return None
+        return x if lo <= x <= hi else None
+
+    def guard_job(d: dict) -> dict:
+        """Quello che serve alla guardia per l'intervento: dove andare, cosa è successo, chi chiamare.
+        Niente chiavi, parola d'ordine o accessi dell'impianto."""
+        e = store.get_event(d["event_id"]) or {}
+        c = store.customer_by_account(d["account"]) or {}
+        return {"id": d["id"], "event_id": d["event_id"], "account": d["account"], "site": d["site"],
+                "sent_at": d["sent_at"], "sent_by": d["sent_by"], "accepted_at": d.get("accepted_at"),
+                "arrived_at": d["arrived_at"], "ended_at": d["ended_at"], "report": d.get("report") or "",
+                "event": {k: e.get(k) for k in ("received_at", "category", "description", "code", "zone", "zone_name",
+                                                "area", "area_name", "text")},
+                "place": {"name": c.get("name") or d["site"], "address": c.get("address", ""), "city": c.get("city", ""),
+                          "lat": c.get("lat"), "lon": c.get("lon"), "procedure": c.get("procedure", ""),
+                          "notes": c.get("notes", ""), "contacts": c.get("contact_list", [])}}
+
+    def push_guard_job(d: dict):
+        if d.get("guard_id"):
+            rx.broadcast({"type": "assignment", "to": d["guard_id"], "job": guard_job(d)})
+
+    def push_guards():
+        rx.broadcast({"type": "guards"})
+
+    def own_dispatch(request) -> dict | None:
+        d = store.get_dispatch(int(request.match_info["id"]))
+        return d if d and d.get("guard_id") == me_user(request)["id"] else None
+
+    def round_for_guard(r: dict) -> dict:
+        """Il giro come lo vede la guardia: i codici dei punti no (sono nei QR da leggere sul posto)."""
+        return {"id": r["id"], "name": r["name"], "account": r["account"], "notes": r["notes"],
+                "max_minutes": r["max_minutes"],
+                "points": [{k: p[k] for k in ("id", "position", "name", "lat", "lon", "radius", "notes")}
+                           for p in r["points"]]}
+
+    @need("guard")
+    async def guard_state(request):
+        u = me_user(request)
+        return web.json_response({
+            "user": {"id": u["id"], "username": u["username"], "full_name": guard_name(u)},
+            "shift": store.open_shift(u["id"]),
+            "jobs": [guard_job(d) for d in store.guard_dispatches(u["id"])],
+            "rounds": [round_for_guard(r) for r in store.list_rounds(enabled_only=True)],
+            "run": store.open_run(u["id"]),
+            "position_seconds": int(rx.settings.get("guard_position_seconds") or 30),
+            "center_name": rx.settings.get("center_name", ""),
+        })
+
+    @need("guard")
+    async def guard_shift_start(request):
+        u = me_user(request)
+        d = await body(request)
+        had = store.open_shift(u["id"])
+        s = store.shift_start(u["id"], str(d.get("device", "")))
+        if not had:
+            audit(request, "servizio_iniziato", guard_name(u))
+            push_guards()
+        return web.json_response(s)
+
+    @need("guard")
+    async def guard_shift_end(request):
+        u = me_user(request)
+        run = store.open_run(u["id"])
+        if run:
+            store.run_end(run["id"], "Giro chiuso a fine servizio")
+            rx.broadcast({"type": "round_run", "run": store.get_run(run["id"])})
+        s = store.shift_end(u["id"])
+        if s:
+            audit(request, "servizio_finito", guard_name(u))
+            push_guards()
+        return web.json_response(s or {})
+
+    @need("guard")
+    async def guard_positions(request):
+        u = me_user(request)
+        s = store.open_shift(u["id"])
+        if not s:
+            # fuori servizio la posizione non si registra (e il telefono smette di mandarla)
+            return web.json_response({"ok": False, "off_duty": True})
+        d = await body(request)
+        pts = []
+        for p in (d.get("points") or [])[:500]:
+            if not isinstance(p, dict):
+                continue
+            lat, lon = num(p.get("lat"), -90, 90), num(p.get("lon"), -180, 180)
+            if lat is None or lon is None or not p.get("at"):
+                continue
+            pts.append({"at": str(p["at"])[:40], "lat": round(lat, 6), "lon": round(lon, 6),
+                        "acc": num(p.get("acc"), 0, 100000), "speed": num(p.get("speed"), 0, 500),
+                        "battery": int(p["battery"]) if isinstance(p.get("battery"), int) and 0 <= p["battery"] <= 100
+                        else None})
+        last = store.add_positions(u["id"], s["id"], pts) if pts else None
+        if last:
+            rx.broadcast({"type": "guard_pos", "user_id": u["id"], "name": guard_name(u), "pos": last})
+        return web.json_response({"ok": True, "saved": bool(last)})
+
+    @need("guard")
+    async def guard_job_accept(request):
+        d = own_dispatch(request)
+        if not d:
+            return bad("Intervento non trovato", 404)
+        d = store.dispatch_accept(d["id"], who(request))
+        audit(request, "intervento_accettato", f"{d['site']}: {d['patrol']}")
+        push_dispatch(d)
+        push_guard_job(d)
+        return web.json_response(guard_job(d))
+
+    @need("guard")
+    async def guard_job_arrive(request):
+        d = own_dispatch(request)
+        if not d:
+            return bad("Intervento non trovato", 404)
+        b = await body(request)
+        lat, lon = num(b.get("lat"), -90, 90), num(b.get("lon"), -180, 180)
+        if not d.get("accepted_at"):
+            store.dispatch_accept(d["id"], who(request))
+        d = store.dispatch_arrived_at(d["id"], who(request), lat, lon)
+        if lat is not None and lon is not None and store.set_customer_position(d["account"], lat, lon):
+            audit(request, "posizione_impianto", f"{d['site']}: presa dalla guardia all'arrivo")
+            rx.reload_customers()
+        audit(request, "pattuglia_arrivata", f"{d['site']}: {d['patrol']}")
+        push_dispatch(d)
+        push_guard_job(d)
+        return web.json_response(guard_job(d))
+
+    @need("guard")
+    async def guard_job_end(request):
+        d = own_dispatch(request)
+        if not d:
+            return bad("Intervento non trovato", 404)
+        report_text = str((await body(request)).get("report", "")).strip()[:2000]
+        if not report_text:
+            return bad("Scrivi il rapporto: cosa hai trovato e cosa hai fatto")
+        d = store.dispatch_end(d["id"], who(request), report_text)
+        audit(request, "intervento_concluso", f"{d['site']}: {d['patrol']} {report_text}")
+        push_dispatch(d)
+        push_guard_job(d)
+        return web.json_response(guard_job(d))
+
+    @need("guard")
+    async def guard_round_start(request):
+        u = me_user(request)
+        r = store.get_round(int(request.match_info["id"]))
+        if not r or not r["enabled"]:
+            return bad("Giro non trovato", 404)
+        if store.open_run(u["id"]):
+            return bad("Hai già un giro in corso: finiscilo prima di iniziarne un altro", 409)
+        s = store.open_shift(u["id"]) or store.shift_start(u["id"])
+        run = store.run_start(r, u, s["id"])
+        audit(request, "giro_iniziato", f"{r['name']}: {guard_name(u)}")
+        rx.broadcast({"type": "round_run", "run": run})
+        return web.json_response(run)
+
+    def own_run(request) -> dict | None:
+        run = store.get_run(int(request.match_info["id"]))
+        return run if run and run["user_id"] == me_user(request)["id"] else None
+
+    @need("guard")
+    async def guard_run_scan(request):
+        run = own_run(request)
+        if not run:
+            return bad("Giro non trovato", 404)
+        b = await body(request)
+        client_id = str(b.get("client_id", "")).strip()[:80]
+        if len(client_id) < 8:
+            return bad("Lettura senza identificativo")
+        point = store.point_by_code(str(b.get("code", "")).strip()[:80])
+        if not point or point["round_id"] != run["round_id"]:
+            return bad("Questo QR non è un punto di questo giro", 422)
+        at = store_parse_ts(b.get("at")) or datetime.now(timezone.utc)
+        scan, new = store.run_scan(run, point, client_id, at.isoformat(timespec="seconds"),
+                                   num(b.get("lat"), -90, 90), num(b.get("lon"), -180, 180),
+                                   num(b.get("acc"), 0, 100000))
+        if new:
+            rx.broadcast({"type": "round_run", "run": store.get_run(run["id"])})
+        return web.json_response({"scan": dict(scan, point_name=point["name"]), "new": new})
+
+    @need("guard")
+    async def guard_run_end(request):
+        run = own_run(request)
+        if not run:
+            return bad("Giro non trovato", 404)
+        b = await body(request)
+        at = store_parse_ts(b.get("at"))
+        run = store.run_end(run["id"], str(b.get("note", "")).strip()[:1000],
+                            at.isoformat(timespec="seconds") if at else None)
+        audit(request, "giro_finito", f"{run['round_name']}: {run['done']}/{run['points']} punti")
+        rx.broadcast({"type": "round_run", "run": run})
+        return web.json_response(run)
+
+    # ---- guardie: per chi le segue dalla centrale (permesso «guards.manage»)
+    @need("guards.manage")
+    async def guards_list(request):
+        open_disp = {}
+        for d in store.list_dispatches(open_only=True):
+            if d.get("guard_id"):
+                open_disp.setdefault(d["guard_id"], []).append(d)
+        out = []
+        for g in store.guard_users():
+            run = store.open_run(g["id"])
+            out.append(dict(g, name=g["full_name"] or g["username"], shift=store.open_shift(g["id"]),
+                            position=store.last_position(g["id"]), jobs=open_disp.get(g["id"], []),
+                            run=run, connected=any(i.get("uid") == g["id"] for i in rx.clients.values())))
+        return web.json_response({"guards": out, "position_seconds": int(rx.settings.get("guard_position_seconds") or 30)})
+
+    @need("guards.manage")
+    async def guard_track(request):
+        uid = int(request.match_info["id"])
+        since = request.query.get("since") or (datetime.now(timezone.utc) - timedelta(hours=12)).isoformat(
+            timespec="seconds")
+        return web.json_response({"points": store.track(uid, since, request.query.get("until") or None)})
+
+    def round_status(r: dict) -> dict:
+        """Ultimo passaggio e ritardo rispetto all'intervallo previsto."""
+        last = store.last_run_of(r["id"])
+        late = None
+        if r["enabled"] and r["every_minutes"]:
+            ref = parse_iso(last["started_at"]) if last else parse_iso(r["created_at"])
+            if ref:
+                over = (datetime.now(timezone.utc) - ref).total_seconds() / 60 - r["every_minutes"]
+                late = round(over) if over > int(rx.settings.get("round_late_minutes") or 15) else None
+        return dict(r, last_run=last, late_minutes=late)
+
+    @need("guards.manage")
+    async def rounds_list(request):
+        return web.json_response({"rounds": [round_status(r) for r in store.list_rounds()]})
+
+    def round_data(d: dict) -> tuple[dict | None, str | None]:
+        if not str(d.get("name", "")).strip():
+            return None, "Dai un nome al giro"
+        pts = d.get("points") or []
+        if not isinstance(pts, list) or not pts:
+            return None, "Aggiungi almeno un punto di controllo"
+        if len(pts) > 200:
+            return None, "Troppi punti (massimo 200)"
+        try:
+            int(d.get("every_minutes") or 0), int(d.get("max_minutes") or 0)
+        except (TypeError, ValueError):
+            return None, "Intervallo non valido"
+        return d, None
+
+    @need("guards.manage")
+    async def round_create(request):
+        d, err = round_data(await body(request))
+        if err:
+            return bad(err)
+        rid = store.save_round(d)
+        audit(request, "giro_creato", d["name"])
+        return web.json_response(store.get_round(rid))
+
+    @need("guards.manage")
+    async def round_update(request):
+        rid = int(request.match_info["id"])
+        if not store.get_round(rid):
+            return bad("Giro non trovato", 404)
+        d, err = round_data(await body(request))
+        if err:
+            return bad(err)
+        store.save_round(d, rid)
+        audit(request, "giro_modificato", d["name"])
+        return web.json_response(store.get_round(rid))
+
+    @need("guards.manage")
+    async def round_delete(request):
+        r = store.get_round(int(request.match_info["id"]))
+        if not r:
+            return bad("Giro non trovato", 404)
+        store.delete_round(r["id"])
+        audit(request, "giro_eliminato", r["name"])
+        return web.json_response({"ok": True})
+
+    @need("guards.manage")
+    async def round_qr(request):
+        """Pagina da stampare con un QR per punto, da attaccare sul posto."""
+        r = store.get_round(int(request.match_info["id"]))
+        if not r:
+            return bad("Giro non trovato", 404)
+        return web.json_response({"round": r["name"], "points": [
+            {"name": p["name"], "position": p["position"] + 1, "code": p["code"], "qr": auth.qr_image(p["code"])}
+            for p in r["points"]]})
+
+    @need("guards.manage")
+    async def runs_list(request):
+        q = request.query
+        try:
+            rid = int(q["round"]) if q.get("round") else None
+            uid = int(q["guard"]) if q.get("guard") else None
+        except ValueError:
+            return bad("Parametri non validi")
+        runs = store.list_runs(since=q.get("from") or None, until=q.get("to") or None, round_id=rid, user_id=uid,
+                               limit=qint(request, "limit", 200, 1, 1000))
+        return web.json_response({"runs": runs})
+
+    @need("guards.manage")
+    async def run_get(request):
+        run = store.get_run(int(request.match_info["id"]))
+        return web.json_response(run) if run else bad("Giro non trovato", 404)
 
     # ---- diario di centrale (consegne tra turni)
     @need("events.view")
@@ -2335,7 +2707,10 @@ def make_app(rx: Centrale, cfg: Config) -> web.Application:
         for k, lo, hi, label in (("password_min_length", 8, 64, "Lunghezza minima della password"),
                                  ("session_idle_minutes", 0, 1440, "Chiusura della sessione inattiva (minuti)"),
                                  ("inactive_days", 0, 730, "Disattivazione degli utenti inattivi (giorni)"),
-                                 ("audit_keep_days", 365, 3650, "Conservazione del registro attività (giorni)")):
+                                 ("audit_keep_days", 365, 3650, "Conservazione del registro attività (giorni)"),
+                                 ("guard_position_seconds", 5, 600, "Invio della posizione delle guardie (secondi)"),
+                                 ("guard_positions_days", 1, 365, "Conservazione delle posizioni delle guardie (giorni)"),
+                                 ("round_late_minutes", 0, 240, "Tolleranza per i giri ronda in ritardo (minuti)")):
             if k in vals and not lo <= vals[k] <= hi:
                 return bad(f"{label}: da {lo} a {hi}")
         if "login_banner" in vals:
@@ -3066,8 +3441,10 @@ def make_app(rx: Centrale, cfg: Config) -> web.Application:
             tok = request.cookies.get(COOKIE, "")
             # sid: la connessione si chiude se la sessione termina o l'utente cambia (vedi revalidate_clients)
             rx.clients[ws] = {"username": u["username"], "full_name": u.get("full_name") or "", "scope": scope(request),
-                              "perms": set(u.get("perms") or []), "sid": auth.token_hash(tok) if tok else None}
-            await ws.send_json({"type": "accounts", "accounts": scoped_status(request)})
+                              "perms": set(u.get("perms") or []), "sid": auth.token_hash(tok) if tok else None,
+                              "uid": u["id"]}
+            if "events.view" in (u.get("perms") or []):
+                await ws.send_json({"type": "accounts", "accounts": scoped_status(request)})
             rx.push_presence()
         try:
             async for msg in ws:
@@ -3126,6 +3503,25 @@ def make_app(rx: Centrale, cfg: Config) -> web.Application:
         web.post("/api/events/{id:\\d+}/dispatch", event_dispatch),
         web.post("/api/dispatches/{id:\\d+}/arrive", dispatch_arrive),
         web.post("/api/dispatches/{id:\\d+}/end", dispatch_end),
+        web.get("/api/guard/state", guard_state),
+        web.post("/api/guard/shift/start", guard_shift_start),
+        web.post("/api/guard/shift/end", guard_shift_end),
+        web.post("/api/guard/positions", guard_positions),
+        web.post("/api/guard/jobs/{id:\\d+}/accept", guard_job_accept),
+        web.post("/api/guard/jobs/{id:\\d+}/arrive", guard_job_arrive),
+        web.post("/api/guard/jobs/{id:\\d+}/end", guard_job_end),
+        web.post("/api/guard/rounds/{id:\\d+}/start", guard_round_start),
+        web.post("/api/guard/runs/{id:\\d+}/scan", guard_run_scan),
+        web.post("/api/guard/runs/{id:\\d+}/end", guard_run_end),
+        web.get("/api/guards", guards_list),
+        web.get("/api/guards/{id:\\d+}/track", guard_track),
+        web.get("/api/rounds", rounds_list),
+        web.post("/api/rounds", round_create),
+        web.put("/api/rounds/{id:\\d+}", round_update),
+        web.delete("/api/rounds/{id:\\d+}", round_delete),
+        web.get("/api/rounds/{id:\\d+}/qr", round_qr),
+        web.get("/api/runs", runs_list),
+        web.get("/api/runs/{id:\\d+}", run_get),
         web.get("/api/journal", journal_list),
         web.post("/api/journal", journal_add),
         web.delete("/api/journal/{id:\\d+}", journal_delete),
