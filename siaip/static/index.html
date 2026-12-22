@@ -43,6 +43,10 @@
       <svg viewBox="0 0 24 24"><path d="M3 10.5 12 3l9 7.5"/><path d="M5 9.5V21h14V9.5"/><path d="M10 21v-6h4v6"/></svg>
       <span>Impianti</span><b id="offlineCount" class="count hidden">0</b>
     </button>
+    <button class="tab hidden" data-perm="guards.manage" data-view="guards" data-tip="Guardie e giri ronda" aria-label="Guardie">
+      <svg viewBox="0 0 24 24"><path d="M12 3 4.5 6v5.5c0 4.6 3.2 8.3 7.5 9.5 4.3-1.2 7.5-4.9 7.5-9.5V6z"/><path d="m9 12 2 2 4-4"/></svg>
+      <span>Guardie</span><b id="guardAlertCount" class="count hidden">0</b>
+    </button>
     <button class="tab hidden" data-perm="reports" data-view="report" data-tip="Report e statistiche" aria-label="Report">
       <svg viewBox="0 0 24 24"><path d="M3 3v18h18"/><path d="M8 16v-3M12.5 16V9M17 16V6"/></svg>
       <span>Report</span>
@@ -180,6 +184,22 @@
       <ul id="unregList" class="accounts"></ul>
     </section>
 
+    <!-- ================= guardie ================= -->
+    <section id="view-guards" class="view">
+      <div class="toolbar">
+        <h3 class="section-title flat">Guardie</h3>
+        <span id="guardsInfo" class="muted small"></span>
+      </div>
+      <ul id="guardList" class="accounts"></ul>
+      <div class="toolbar">
+        <h3 class="section-title flat">Giri ronda</h3>
+        <button id="roundNew" class="btn primary">+ Nuovo giro</button>
+      </div>
+      <ul id="roundList" class="accounts"></ul>
+      <h3 class="section-title">Ultimi giri fatti</h3>
+      <section class="card"><table class="tbl" id="runTable"></table></section>
+    </section>
+
     <!-- ================= report ================= -->
     <section id="view-report" class="view">
       <div class="rep-top">
@@ -243,8 +263,11 @@
           <legend>Centrale operativa</legend>
           <label class="span2">Nome della centrale (compare in alto, nella pagina di accesso e nelle notifiche)<input name="center_name" class="input" maxlength="80" placeholder="es. Vigilanza Rossi – Centrale operativa"></label>
           <label>Avvisa tutti se un allarme non è preso in carico entro (minuti, 0 = mai)<input name="escalation_minutes" class="input" type="number" min="0" max="120"></label>
+          <label>Posizione delle guardie in servizio: invio ogni (secondi)<input name="guard_position_seconds" class="input" type="number" min="5" max="600"></label>
+          <label>Posizioni delle guardie: conservale per (giorni)<input name="guard_positions_days" class="input" type="number" min="1" max="365"></label>
+          <label>Giro ronda in ritardo: avvisa dopo (minuti di tolleranza)<input name="round_late_minutes" class="input" type="number" min="0" max="240"></label>
           <label>Fuso orario (per gli orari degli impianti)<input name="timezone" class="input" placeholder="Europe/Rome"></label>
-          <label class="span2">Pattuglie e guardie da inviare (una per riga)<textarea name="patrols" class="input" rows="3" placeholder="Pattuglia 1&#10;Pattuglia 2&#10;Guardia giurata Rossi"></textarea></label>
+          <label class="span2">Pattuglie senza app da inviare (una per riga; le guardie con l'app si scelgono dall'elenco)<textarea name="patrols" class="input" rows="3" placeholder="Pattuglia 1&#10;Pattuglia 2&#10;Guardia giurata Rossi"></textarea></label>
           <label class="check span2"><input type="checkbox" name="push_enabled"> Notifiche push sull'app (iPhone, Android, PC) per chi le ha attivate</label>
         </fieldset>
         <fieldset class="grid">
@@ -437,8 +460,9 @@
         <section class="card" id="incDispatchBox">
           <h3>Intervento pattuglia</h3>
           <ul id="incDispatches" class="disp-list"></ul>
+          <div id="guardPick" class="guard-pick hidden"></div>
           <form id="incDispatchForm" class="note-form">
-            <input name="patrol" class="input grow" list="patrolList" maxlength="80" placeholder="Pattuglia o guardia da inviare…" autocomplete="off">
+            <input name="patrol" class="input grow" list="patrolList" maxlength="80" placeholder="Pattuglia senza app da inviare…" autocomplete="off">
             <button class="btn dark">Invia</button>
           </form>
           <datalist id="patrolList"></datalist>
@@ -577,6 +601,42 @@
   </form>
 </div>
 
+<!-- giro ronda -->
+<div id="roundEditor" class="sheet hidden">
+  <form id="roundForm" class="sheet-box wide" autocomplete="off">
+    <h2 id="roundTitle">Giro ronda</h2>
+    <p class="muted small">La guardia apre il giro sull'app e legge il QR attaccato in ogni punto. Se il giro non parte in tempo, o finisce con punti saltati, arriva un avviso in centrale.</p>
+    <div class="grid">
+      <label>Nome del giro<input name="name" class="input" required maxlength="120" placeholder="es. Giro notte zona industriale"></label>
+      <label>Impianto (facoltativo)<select name="account" class="input"></select></label>
+      <label>Da fare ogni (minuti, 0 = quando serve)<input name="every_minutes" class="input" type="number" min="0" max="10080" value="0"></label>
+      <label>Tempo massimo per finirlo (minuti, 0 = nessuno)<input name="max_minutes" class="input" type="number" min="0" max="1440" value="0"></label>
+      <label>Fascia oraria: dalle<input name="from_time" class="input" type="time"></label>
+      <label>alle (vuote = tutto il giorno)<input name="to_time" class="input" type="time"></label>
+      <div class="span2 days-pick" id="roundDays"></div>
+      <label class="span2">Istruzioni per la guardia<input name="notes" class="input" maxlength="2000" placeholder="es. Controllare anche le finestre del retro"></label>
+      <label class="check span2"><input type="checkbox" name="enabled" checked> Giro attivo</label>
+    </div>
+    <h3 class="sheet-sec">Punti di controllo, nell'ordine del giro</h3>
+    <p class="muted small">Posizione facoltativa: se c'è, la lettura fatta troppo lontano dal punto viene segnalata. La distanza ammessa è in metri.</p>
+    <table class="edit-table t-points">
+      <thead><tr><th>Nome del punto</th><th>Latitudine</th><th>Longitudine</th><th>Distanza</th><th>Note</th><th></th></tr></thead>
+      <tbody id="pointRows"></tbody>
+    </table>
+    <button type="button" id="pointAdd" class="btn ghost small">+ Aggiungi punto</button>
+    <p id="roundErr" class="error" role="alert"></p>
+    <div class="form-actions">
+      <button type="button" id="roundDelete" class="btn danger">Elimina</button>
+      <button type="button" id="roundPrint" class="btn ghost">Stampa i QR</button>
+      <button type="button" id="roundCancel" class="btn ghost">Annulla</button>
+      <button type="submit" class="btn primary">Salva</button>
+    </div>
+  </form>
+</div>
+
+<!-- QR dei punti di controllo, solo in stampa -->
+<div id="printQr" class="print-only"></div>
+
 <!-- utente web -->
 <div id="userEditor" class="sheet hidden">
   <form id="userForm" class="sheet-box" autocomplete="off">
@@ -695,7 +755,7 @@
     <div class="me-pw desk-only">
       <h3 class="sheet-sec">Tasti rapidi (PC)</h3>
       <dl class="keys">
-        <dt><kbd>Alt</kbd> + <kbd>1</kbd>…<kbd>6</kbd></dt><dd>Cruscotto, Allarmi, Registro, Impianti, Report, Gestione</dd>
+        <dt><kbd>Alt</kbd> + <kbd>1</kbd>…<kbd>7</kbd></dt><dd>Cruscotto, Allarmi, Registro, Impianti, Guardie, Report, Gestione</dd>
         <dt><kbd>Alt</kbd> + <kbd>A</kbd></dt><dd>Apri il prossimo allarme da gestire</dd>
         <dt><kbd>Alt</kbd> + <kbd>M</kbd></dt><dd>Audio acceso / spento</dd>
         <dt><kbd>F2</kbd></dt><dd>Cerca un impianto</dd>

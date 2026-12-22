@@ -2,9 +2,9 @@ name: Server
 
 on:
   push:
-    paths: ["siaip/**", "tests/**", ".github/workflows/server.yml"]
+    paths: ["siaip/**", "tests/**", "tools/**", ".github/workflows/server.yml"]
   pull_request:
-    paths: ["siaip/**", "tests/**"]
+    paths: ["siaip/**", "tests/**", "tools/**"]
   workflow_dispatch:
 
 concurrency:
@@ -26,3 +26,29 @@ jobs:
       - name: Prove
         shell: bash
         run: set -o pipefail; PYTHONPATH=. python -m unittest discover -s tests -v 2>&1 | tail -n 150
+
+  pagina:
+    name: Pagina web nel browser
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: '3.12' }
+      - name: Dipendenze
+        run: |
+          pip install "aiohttp>=3.9,<4" "cryptography>=42" "segno>=1.6" tzdata playwright
+          python -m playwright install --with-deps chromium
+      - name: Centrale dimostrativa
+        shell: bash
+        run: |
+          python tools/demo.py "$RUNNER_TEMP/demo" > "$RUNNER_TEMP/demo.log" 2>&1 &
+          for i in $(seq 60); do grep -q "DEMO PRONTA" "$RUNNER_TEMP/demo.log" && break; sleep 1; done
+          grep -q "DEMO PRONTA" "$RUNNER_TEMP/demo.log" || { cat "$RUNNER_TEMP/demo.log"; exit 1; }
+      - name: Prova nel browser
+        run: python tools/prova_pagina.py "$RUNNER_TEMP/demo" schermate
+      - name: Registro della centrale
+        if: always()
+        run: tail -n 60 "$RUNNER_TEMP/demo.log"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: schermate-pagina, path: schermate, retention-days: 7 }

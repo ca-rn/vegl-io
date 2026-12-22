@@ -40,6 +40,7 @@ const VIEW_INFO = {
   pending: ["Allarmi", "In ordine di gravità"],
   all: ["Registro eventi", "Tutto quello che arriva dalle centrali"],
   customers: ["Impianti", "Clienti, zone, partizioni e stato in tempo reale"],
+  guards: ["Guardie", "Chi è in servizio, dove si trova e i giri ronda"],
   report: ["Report", "Statistiche, esiti e tempi di intervento"],
   admin: ["Gestione", "Utenti e gruppi, ricevitori, backup e sicurezza"],
 };
@@ -731,9 +732,11 @@ function renderIncidentDispatches() {
   const open = ATTENTION.has(e.category) && !e.acked_at;
   $("#incDispatchBox").classList.toggle("hidden", !open && !dispatches.length);
   $("#incDispatchForm").classList.toggle("hidden", !open || !can("dispatch"));
+  renderGuardPick(open);
   const step = (label, at, cls) => `<div class="step ${cls}"><b>${at ? esc(hhmm(at)) : "—"}</b>${label}</div>`;
   $("#incDispatches").innerHTML = dispatches.map((d) => {
-    const st = d.ended_at ? "Intervento concluso" : d.arrived_at ? `Sul posto da ${minsSince(d.arrived_at)}` : `In viaggio da ${minsSince(d.sent_at)}`;
+    const st = d.ended_at ? "Intervento concluso" : d.arrived_at ? `Sul posto da ${minsSince(d.arrived_at)}` : d.guard_id && !d.accepted_at
+      ? `Inviato da ${minsSince(d.sent_at)}, la guardia non ha ancora accettato` : `In viaggio da ${minsSince(d.sent_at)}`;
     const trip = d.arrived_at
       ? ` · arrivata in ${Math.max(0, Math.round((new Date(d.arrived_at) - new Date(d.sent_at)) / 60000))} min` : "";
     return `<li class="dsp">
@@ -1872,6 +1875,16 @@ function showSub(name) {
 
 $("#userNew").addEventListener("click", () => openUser(null));
 $("#userCancel").addEventListener("click", () => dlg("#userEditor", false));
+$("#roundNew").addEventListener("click", () => openRound());
+$("#roundList").addEventListener("click", (ev) => {
+  const li = ev.target.closest("[data-round]");
+  if (li) openRound((state.rounds || []).find((r) => r.id === Number(li.dataset.round)));
+});
+$("#roundForm").addEventListener("submit", saveRound);
+$("#roundCancel").addEventListener("click", () => dlg("#roundEditor", false));
+$("#roundDelete").addEventListener("click", deleteRound);
+$("#roundPrint").addEventListener("click", printRoundQr);
+$("#pointAdd").addEventListener("click", () => { const tr = pointRow(); $("#pointRows").appendChild(tr); tr.querySelector("input").focus(); });
 $("#userForm").addEventListener("submit", saveUser);
 $("#userDelete").addEventListener("click", deleteUser);
 $("#user2faReset").addEventListener("click", reset2fa);
@@ -2132,7 +2145,7 @@ async function loadAll() {
   const [pending, accounts] = await Promise.all([api("/api/events?unacked=1&limit=500"), api("/api/accounts")]);
   state.pending = new Map(pending.map((e) => [e.id, e]));
   state.accounts = accounts;
-  await Promise.all([loadLog(), loadCustomers(), loadDashboard(), loadCalendar()]);
+  await Promise.all([loadLog(), loadCustomers(), loadDashboard(), loadCalendar(), loadGuards().catch(() => {}), loadRounds().catch(() => {})]);
   renderPending(); showNextAlert();
 }
 
@@ -2166,6 +2179,12 @@ function connect() {
     else if (msg.type === "update") applyUpdate(msg.events);
     else if (msg.type === "note") onNote(msg.note);
     else if (msg.type === "dispatch") onDispatch(msg.dispatch);
+    else if (msg.type === "guards") scheduleGuards();
+    else if (msg.type === "guard_pos") {
+      const g = (state.guards || []).find((x) => x.id === msg.user_id);
+      if (g) { g.position = msg.pos; if (state.view === "guards") renderGuards(); }
+    }
+    else if (msg.type === "round_run") { scheduleGuards(); scheduleRounds(); }
     else if (msg.type === "notices") onNotices(msg.account);
     else if (msg.type === "presence") { state.operators = msg.operators || []; renderOps(); renderHome(); }
     else if (msg.type === "node") { renderNodeBar(msg.node); if (state.view === "admin") renderNodeInfo(msg.node); }
@@ -2202,6 +2221,197 @@ function connect() {
   };
 }
 
+// ------------------------------------------------------------------ guardie e giri ronda
+const DAY_SHORT = ["Lun", "Mar", "Mer", "Gio", "Ven", "Sab", "Dom"];
+let guardsTimer = null, runsTimer = null;
+function scheduleGuards() { clearTimeout(guardsTimer); guardsTimer = setTimeout(() => loadGuards().catch(() => {}), 400); }
+function scheduleRounds() { clearTimeout(runsTimer); runsTimer = setTimeout(() => loadRounds().catch(() => {}), 600); }
+
+async function loadGuards() {
+  if (!can("guards.manage")) return;
+  const d = await api("/api/guards");
+  state.guards = d.guards || [];
+  state.guardPositions = !!d.positions;
+  state.guardEvery = d.position_seconds || 30;
+  renderGuards();
+  if (state.incident) renderIncidentDispatches();
+}
+async function loadRounds() {
+  if (!can("guards.manage")) return;
+  const [r, x] = await Promise.all([api("/api/rounds"), api("/api/runs?limit=60")]);
+  state.rounds = r.rounds || [];
+  state.runs = x.runs || [];
+  renderRounds();
+}
+
+function guardStatus(g) {
+  if (g.jobs && g.jobs.length) {
+    const j = g.jobs[0];
+    return { cls: "busy", txt: !j.accepted_at ? `Intervento non ancora accettato · ${j.site || j.account}`
+      : j.arrived_at ? `Sul posto · ${j.site || j.account}` : `In viaggio · ${j.site || j.account}` };
+  }
+  if (g.run) return { cls: "busy", txt: `Giro «${g.run.round_name}» · ${g.run.done}/${g.run.points} punti` };
+  if (g.shift) return { cls: "free", txt: "In servizio, libera" };
+  return { cls: "off", txt: "Fuori servizio" };
+}
+function posLine(g) {
+  if (!state.guardPositions) return "";
+  const p = g.position;
+  if (!g.shift) return p ? `<span class="muted">Ultima posizione ${esc(ago(p.at))}</span>` : "";
+  if (!p) return `<span class="warn-txt">Posizione non ancora arrivata</span>`;
+  const late = (Date.now() - new Date(p.at)) / 1000 > Math.max(180, state.guardEvery * 4);
+  const map = `https://www.openstreetmap.org/?mlat=${p.lat}&mlon=${p.lon}#map=17/${p.lat}/${p.lon}`;
+  return `<span class="${late ? "warn-txt" : "muted"}">Posizione ${esc(ago(p.at))}${p.acc ? ` · ±${Math.round(p.acc)} m` : ""}</span>
+    <a class="link" href="${esc(map)}" target="_blank" rel="noopener noreferrer">Mappa</a>`;
+}
+function renderGuards() {
+  const list = state.guards || [];
+  const on = list.filter((g) => g.shift).length;
+  $("#guardsInfo").textContent = list.length
+    ? `${on} in servizio su ${list.length}${state.guardPositions ? "" : " · posizioni visibili solo a chi segue tutti gli impianti"}`
+    : "";
+  $("#guardList").innerHTML = list.length ? list.map((g) => {
+    const st = guardStatus(g);
+    return `<li class="acc guard g-${st.cls}">
+      <div class="acc-top">${avatarHtml(g.username, g.name)}<div><h3>${esc(g.name)}</h3><p>${esc(st.txt)}</p></div>
+        <span class="link-dot ${g.connected ? "ok" : ""}" title="${g.connected ? "App collegata adesso" : "App non collegata"}"></span></div>
+      <div class="acc-foot">${g.shift ? `<span>In servizio dalle ${esc(hhmm(g.shift.started_at))}</span>` : "<span></span>"}${posLine(g)}</div>
+    </li>`;
+  }).join("") : `<li class="empty">Nessuna guardia. Crea gli utenti delle guardie in Gestione › Utenti, nel gruppo «Guardie»: poi entrano dall'app sul telefono.</li>`;
+}
+
+function roundWhen(r) {
+  const parts = [];
+  parts.push(r.every_minutes ? `ogni ${r.every_minutes >= 60 && r.every_minutes % 60 === 0 ? r.every_minutes / 60 + " ore" : r.every_minutes + " min"}` : "quando serve");
+  if (r.from_time) parts.push(`dalle ${r.from_time} alle ${r.to_time}`);
+  if (r.days && r.days.length < 7) parts.push([...r.days].map((d) => DAY_SHORT[d - 1]).join(" "));
+  return parts.join(", ");
+}
+function renderRounds() {
+  const rounds = state.rounds || [];
+  const late = rounds.filter((r) => r.late_minutes != null).length;
+  const b = $("#guardAlertCount");
+  b.textContent = late; b.classList.toggle("hidden", !late);
+  $("#roundList").innerHTML = rounds.length ? rounds.map((r) => {
+    const last = r.last_run;
+    const lastTxt = !last ? "Mai fatto" : last.ended_at
+      ? `Ultimo ${fmtTime(last.started_at)} · ${esc(last.guard_name)} · ${last.done}/${last.points} punti`
+      : `In corso · ${esc(last.guard_name)} · ${last.done}/${last.points} punti`;
+    const cust = r.account ? (state.accounts.find((a) => a.account === r.account) || {}).name || r.account : "";
+    return `<li class="acc round${r.enabled ? "" : " off"}" data-round="${r.id}">
+      <div class="acc-top"><div><h3>${esc(r.name)}</h3><p>${esc(cust ? cust + " · " : "")}${r.points.length} punti, ${esc(roundWhen(r))}</p></div>
+        ${!r.enabled ? `<span class="pill closed">Sospeso</span>` : r.late_minutes != null ? `<span class="pill late">In ritardo di ${r.late_minutes} min</span>` : ""}</div>
+      <div class="acc-foot"><span>${lastTxt}</span>${r.due_at && r.late_minutes == null ? `<span>Prossimo entro le ${esc(r.due_at.slice(11, 16))}</span>` : ""}</div>
+    </li>`;
+  }).join("") : `<li class="empty">Nessun giro ronda. Creane uno: scegli i punti da controllare e stampa i QR da attaccare sul posto.</li>`;
+  const runs = state.runs || [];
+  $("#runTable").innerHTML = runs.length ? `<thead><tr><th>Giro</th><th>Guardia</th><th>Inizio</th><th class="n">Durata</th><th class="n">Punti</th><th>Note</th></tr></thead><tbody>` +
+    runs.map((x) => {
+      const dur = x.ended_at ? fmtDur((new Date(x.ended_at) - new Date(x.started_at)) / 1000) : "in corso";
+      const miss = x.ended_at && x.done < x.points;
+      return `<tr><td>${esc(x.round_name)}</td><td>${esc(x.guard_name)}</td><td>${esc(fmtFull(x.started_at))}</td>
+        <td class="n">${esc(dur)}</td><td class="n${miss ? " bad-txt" : ""}">${x.done}/${x.points}</td><td>${esc(x.note || "")}</td></tr>`;
+    }).join("") + "</tbody>" : `<tbody><tr><td class="muted">Nessun giro fatto finora.</td></tr></tbody>`;
+}
+
+function pointRow(p = {}) {
+  const tr = document.createElement("tr");
+  if (p.id) tr.dataset.id = p.id;
+  tr.innerHTML =
+    cell("Nome del punto", `<input class="input" data-f="name" value="${esc(p.name)}" maxlength="120" placeholder="es. Cancello carraio" required>`) +
+    cell("Latitudine", `<input class="input mono" data-f="lat" value="${esc(p.lat ?? "")}" inputmode="decimal" placeholder="—">`) +
+    cell("Longitudine", `<input class="input mono" data-f="lon" value="${esc(p.lon ?? "")}" inputmode="decimal" placeholder="—">`) +
+    cell("Distanza", `<input class="input mono" data-f="radius" value="${esc(p.radius ?? 150)}" inputmode="numeric">`) +
+    cell("Note", `<input class="input" data-f="notes" value="${esc(p.notes)}" maxlength="500">`) +
+    `<td><button type="button" class="rm" title="Togli il punto">✕</button></td>`;
+  tr.querySelector(".rm").addEventListener("click", () => tr.remove());
+  return tr;
+}
+function openRound(r) {
+  state.editingRound = r || null;
+  const f = $("#roundForm");
+  f.reset();
+  f.elements.account.innerHTML = `<option value="">— nessuno —</option>` +
+    state.accounts.map((a) => `<option value="${esc(a.account)}">${esc(a.name || a.account)} (${esc(a.account)})</option>`).join("");
+  for (const k of ["name", "account", "every_minutes", "max_minutes", "from_time", "to_time", "notes"]) f.elements[k].value = r ? r[k] ?? "" : f.elements[k].defaultValue;
+  f.elements.enabled.checked = r ? !!r.enabled : true;
+  const days = r && r.days ? r.days : "";
+  $("#roundDays").innerHTML = `<span class="muted small">Giorni (nessuno = tutti):</span>` +
+    DAY_SHORT.map((d, i) => `<label class="check"><input type="checkbox" data-day="${i + 1}"${days.includes(String(i + 1)) ? " checked" : ""}> ${d}</label>`).join("");
+  const body = $("#pointRows");
+  body.innerHTML = "";
+  (r ? r.points : [{}]).forEach((p) => body.appendChild(pointRow(p)));
+  $("#roundTitle").textContent = r ? `Giro «${r.name}»` : "Nuovo giro ronda";
+  $("#roundDelete").classList.toggle("hidden", !r);
+  $("#roundPrint").classList.toggle("hidden", !r);
+  $("#roundErr").textContent = "";
+  dlg("#roundEditor", true);
+}
+function roundValues() {
+  const f = $("#roundForm"), num = (v) => (v === "" ? null : Number(String(v).replace(",", ".")));
+  const points = [...$("#pointRows").querySelectorAll("tr")].map((tr) => {
+    const v = (k) => tr.querySelector(`[data-f="${k}"]`).value.trim();
+    return { id: tr.dataset.id ? Number(tr.dataset.id) : undefined, name: v("name"), lat: num(v("lat")), lon: num(v("lon")),
+      radius: Number(v("radius")) || 150, notes: v("notes") };
+  });
+  return {
+    name: f.elements.name.value.trim(), account: f.elements.account.value, notes: f.elements.notes.value.trim(),
+    every_minutes: Number(f.elements.every_minutes.value) || 0, max_minutes: Number(f.elements.max_minutes.value) || 0,
+    from_time: f.elements.from_time.value, to_time: f.elements.to_time.value, enabled: f.elements.enabled.checked,
+    days: [...$("#roundDays").querySelectorAll("[data-day]:checked")].map((x) => x.dataset.day).join(""), points,
+  };
+}
+async function saveRound(ev) {
+  ev.preventDefault();
+  const r = state.editingRound;
+  try {
+    const saved = await api(r ? `/api/rounds/${r.id}` : "/api/rounds", { method: r ? "PUT" : "POST", body: roundValues() });
+    dlg("#roundEditor", false);
+    toast(r ? "Giro salvato" : "Giro creato: ora stampa i QR dei punti");
+    await loadRounds();
+    if (!r && saved && saved.id) openRound(state.rounds.find((x) => x.id === saved.id) || saved);
+  } catch (err) { $("#roundErr").textContent = err.message; }
+}
+async function deleteRound() {
+  const r = state.editingRound;
+  if (!r || !confirm(`Eliminare il giro «${r.name}»? I QR già attaccati non varranno più. I giri già fatti restano nello storico.`)) return;
+  try { await api(`/api/rounds/${r.id}`, { method: "DELETE" }); dlg("#roundEditor", false); toast("Giro eliminato"); loadRounds(); }
+  catch (err) { toast(err.message); }
+}
+async function printRoundQr() {
+  const r = state.editingRound;
+  if (!r) return;
+  let d;
+  try { d = await api(`/api/rounds/${r.id}/qr`); } catch (err) { toast(err.message); return; }
+  $("#printQr").innerHTML = d.points.map((p) => `<figure class="qr-card">
+      <figcaption><b>${esc(d.round)}</b><span>Punto ${p.position} · ${esc(p.name)}</span></figcaption>
+      ${p.qr ? `<img src="${esc(p.qr)}" alt="QR del punto ${esc(p.name)}">` : ""}
+      <code>${esc(p.code)}</code>
+      <small>Inquadra con l'app Vegl-IO Guardie durante il giro</small>
+    </figure>`).join("");
+  document.body.classList.add("print-qr");
+  const done = () => { document.body.classList.remove("print-qr"); window.removeEventListener("afterprint", done); };
+  window.addEventListener("afterprint", done);
+  window.print();
+  setTimeout(done, 1000);
+}
+
+// scelta della guardia nella scheda dell'allarme: chi è libero in servizio per primo
+function renderGuardPick(open) {
+  const box = $("#guardPick");
+  const list = (state.guards || []).slice();
+  const show = open && can("dispatch") && can("guards.manage") && list.length;
+  box.classList.toggle("hidden", !show);
+  if (!show) return;
+  const rank = (g) => (g.shift ? (g.jobs.length || g.run ? 1 : 0) : 2);
+  list.sort((a, b) => rank(a) - rank(b));
+  box.innerHTML = `<p class="muted small">Manda l'intervento sul telefono di una guardia:</p>` + list.map((g) => {
+    const st = guardStatus(g);
+    return `<button type="button" class="gp gp-${st.cls}" data-guard="${g.id}"${g.shift ? "" : ` title="Fuori servizio: riceverà l'intervento quando apre l'app"`}>
+      <span class="link-dot ${g.connected ? "ok" : ""}"></span><b>${esc(g.name)}</b><small>${esc(st.txt)}</small></button>`;
+  }).join("");
+}
+
 function showView(name) {
   if (!document.getElementById("view-" + name)) name = "home";
   state.view = name;
@@ -2213,6 +2423,7 @@ function showView(name) {
   if (name === "home") { renderHome(); renderCalendar(); }
   if (name === "admin") showSub(document.querySelector(".subtab.active").dataset.sub);
   if (name === "report" && !$("#repList").children.length) runReport();
+  if (name === "guards") { loadGuards().catch((e) => toast(e.message)); loadRounds().catch((e) => toast(e.message)); }
   sessionStorage.setItem("view", name);
 }
 
@@ -2303,6 +2514,18 @@ $("#incDispatchForm").addEventListener("submit", async (ev) => {
     toast(`${patrol} inviata`);
   } catch (err) { toast(err.message); }
 });
+$("#guardPick").addEventListener("click", async (ev) => {
+  const b = ev.target.closest("[data-guard]");
+  if (!b || b.disabled) return;
+  const g = (state.guards || []).find((x) => x.id === Number(b.dataset.guard));
+  if (g && g.jobs.length && !confirm(`${g.name} sta già seguendo un intervento. Mandare anche questo?`)) return;
+  b.disabled = true;
+  try {
+    await api(`/api/events/${state.incident.event.id}/dispatch`, { method: "POST", body: { guard_id: Number(b.dataset.guard) } });
+    toast(`Intervento mandato a ${g ? g.name : "la guardia"}`);
+  } catch (err) { toast(err.message); }
+  b.disabled = false;
+});
 $("#incDispatches").addEventListener("click", async (ev) => {
   const arr = ev.target.closest("[data-arr]"), end = ev.target.closest("[data-end]");
   try {
@@ -2390,12 +2613,12 @@ $("#theme").addEventListener("click", () => setTheme(state.theme === "dark" ? "l
 $("#swSound").addEventListener("change", (e) => setMuted(!e.target.checked));
 $("#swVoice").addEventListener("change", (e) => setVoice(e.target.checked));
 $("#swDark").addEventListener("change", (e) => setTheme(e.target.checked ? "dark" : "light"));
-for (const id of ["#userEditor", "#meSheet"]) {
+for (const id of ["#userEditor", "#meSheet", "#roundEditor"]) {
   $(id).addEventListener("click", (ev) => { if (ev.target === $(id)) $(id).classList.add("hidden"); });
 }
 document.addEventListener("keydown", (ev) => {
   if (ev.key !== "Escape") return;
-  for (const id of ["#userEditor", "#meSheet"]) if (!$(id).classList.contains("hidden")) return $(id).classList.add("hidden");
+  for (const id of ["#userEditor", "#meSheet", "#roundEditor"]) if (!$(id).classList.contains("hidden")) return $(id).classList.add("hidden");
   if (!$("#custEditor").classList.contains("hidden")) return closeCustomer();
   if (!$("#incident").classList.contains("hidden")) return closeIncident();
 });
@@ -2444,8 +2667,8 @@ if ("launchQueue" in window) {
   });
 }
 
-// tasti rapidi per chi lavora al PC: Alt+1…6 schede, Alt+A prossimo allarme, Alt+M audio, F2 cerca impianto
-const VIEW_KEYS = ["home", "pending", "all", "customers", "report", "admin"];
+// tasti rapidi per chi lavora al PC: Alt+1…7 schede, Alt+A prossimo allarme, Alt+M audio, F2 cerca impianto
+const VIEW_KEYS = ["home", "pending", "all", "customers", "guards", "report", "admin"];
 window.addEventListener("keydown", (ev) => {
   const typing = /^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement && document.activeElement.tagName);
   if (ev.altKey && !ev.ctrlKey && !ev.metaKey) {

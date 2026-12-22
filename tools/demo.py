@@ -63,6 +63,55 @@ SIA_EVENTS = [
 ]
 
 
+# guardie con l'app e giri ronda (nomi e posizioni inventati, intorno a Rimini)
+GUARDS = [("guardia.fabbri", "Marco Fabbri"), ("guardia.conti", "Elena Conti"), ("guardia.serra", "Davide Serra")]
+ROUNDS = [
+    {"name": "Giro notte zona industriale", "account": "1004", "every_minutes": 120, "max_minutes": 40,
+     "from_time": "22:00", "to_time": "06:00", "notes": "Controllare anche il retro del capannone",
+     "points": [{"name": "Cancello carraio", "lat": 44.0712, "lon": 12.4561},
+                {"name": "Portone carico", "lat": 44.0716, "lon": 12.4570},
+                {"name": "Perimetrale nord", "lat": 44.0721, "lon": 12.4566},
+                {"name": "Barriera est", "lat": 44.0714, "lon": 12.4579}]},
+    {"name": "Giro centro storico", "every_minutes": 60,
+     "points": [{"name": "Ferramenta Bianchi, vetrina"}, {"name": "Bar Centrale, ingresso"}, {"name": "Studio Verdi, portone"}]},
+]
+
+
+def demo_guards(st: Store) -> list[tuple[str, str]]:
+    """Riempie la demo: una guardia libera in servizio, una in giro ronda, una fuori servizio."""
+    from datetime import datetime, timedelta, timezone
+
+    def ago(minutes: float) -> str:
+        return (datetime.now(timezone.utc) - timedelta(minutes=minutes)).isoformat(timespec="seconds")
+
+    creds, ids = [], []
+    for user, name in GUARDS:
+        pw = secrets.token_urlsafe(12)
+        ids.append(st.create_user(user, auth.hash_password(pw), "guard", name))
+        creds.append((user, pw))
+    rids = [st.save_round(r) for r in ROUNDS]
+    users = {u["id"]: u for u in st.guard_users()}
+    free, busy = users[ids[0]], users[ids[1]]
+    # guardia libera: in servizio da un'ora, posizione ogni 30 secondi negli ultimi minuti
+    s1 = st.shift_start(free["id"], "Demo", ago(60))
+    st.add_positions(free["id"], [{"at": ago(m / 2), "lat": 44.0598 + m * 0.0002, "lon": 12.5683 - m * 0.0001,
+                                   "acc": 12} for m in range(10, 0, -1)])
+    # giro di mezz'ora fa, completato
+    r1 = st.get_round(rids[1])
+    old, _ = st.run_start(r1, free, s1["id"], at=ago(50))
+    for i, p in enumerate(r1["points"]):
+        st.run_scan(old, p, f"demo-{p['id']}", ago(48 - i * 6), None, None, None)
+    st.run_end(old["id"], "Tutto regolare", ago(30))
+    # guardia in giro ronda: 2 punti su 4 già letti
+    s2 = st.shift_start(busy["id"], "Demo", ago(90))
+    st.add_positions(busy["id"], [{"at": ago(1), "lat": 44.0716, "lon": 12.4570, "acc": 8}])
+    r0 = st.get_round(rids[0])
+    run, _ = st.run_start(r0, busy, s2["id"], at=ago(12))
+    for i, p in enumerate(r0["points"][:2]):
+        st.run_scan(run, p, f"demo-run-{p['id']}", ago(10 - i * 4), p["lat"], p["lon"], 8)
+    return creds
+
+
 def png(w: int, h: int, seed: int) -> bytes:
     """Immagine finta 'da telecamera': cielo, prato e una sagoma, senza librerie esterne."""
     rows = []
@@ -123,12 +172,14 @@ def main():
         st.set_settings({"mfa_privileged": False})   # demo: si entra senza app di autenticazione
         pw = secrets.token_urlsafe(12)
         st.create_user("demo", auth.hash_password(pw), "admin", "Operatore demo")
-        (folder / "credenziali-demo.txt").write_text(f"utente: demo\npassword: {pw}\n")
+        cred = f"utente: demo\npassword: {pw}\n"
         for c in CUSTOMERS:
             cid = st.save_customer(c)
             if c["account"] in ("1001", "1004"):
                 smtp_pw[c["account"]] = secrets.token_urlsafe(10)
                 st.set_smtp_login(cid, auth.hash_password(smtp_pw[c["account"]]), "demo")
+        cred += "\nGuardie (app Vegl-IO Guardie):\n" + "".join(f"utente: {u}\npassword: {p}\n" for u, p in demo_guards(st))
+        (folder / "credenziali-demo.txt").write_text(cred)
         st.close()
 
     proc = subprocess.Popen([sys.executable, "-m", "siaip.server", "-c", str(folder / "config.toml")],
