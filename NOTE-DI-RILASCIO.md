@@ -1,5 +1,15 @@
 # Note di rilascio
 
+Tutte le versioni, dalla più recente. Il sistema si è chiamato **Alarmio** (1.0), poi **Veglio**
+(1.1 e 1.2) e ora **Vegl-IO**.
+
+| Versione | Data | In breve |
+|---|---|---|
+| [1.3.0](#vegl-io-130--guardie) | non ancora pubblicata | guardie, mappa, pattuglia più vicina, turni, app native, monitor ESP32 |
+| [1.2.0](#veglio-120--sicurezza-e-ridondanza) | 21 dicembre 2026 | gruppi e permessi, doppia verifica, ricevitore separato, riserva, NIS2 e ISO 27001 |
+| [1.1.0](#veglio-110--sala-operativa) | 21 dicembre 2026 | nuovo nome Veglio, grafica da sala operativa, demo online, app Windows nuova, licenza gratuita |
+| [1.0.0](#alarmio-100--prima-versione) | 21 dicembre 2026 | prima versione: ricezione SIA DC-09 ed email, centrale operativa web |
+
 ## Vegl-IO 1.3.0 — Guardie
 
 Con questa versione Vegl-IO segue anche le guardie giurate: l'app sul loro telefono, la posizione in
@@ -88,6 +98,29 @@ Escono anche le prime app installabili (sala operativa e guardie) e il firmware 
 > un'informativa privacy alle guardie (GDPR). Vegl-IO raccoglie la posizione solo in servizio, ma
 > queste regole valgono lo stesso.
 
+### Nome, aspetto e solidità
+
+- Il sistema si chiama **Vegl-IO** ovunque: pagine, messaggi, app e documentazione. Marchio nuovo con il
+  simbolo di accensione I/O; icone del sito e delle app rifatte.
+- Cruscotto ridisegnato: quattro spie in alto (allarmi da gestire, impianti in linea, inseriti, eventi
+  di oggi), la coda degli allarmi, gli ultimi eventi senza doppioni e le consegne del turno a lato.
+- Allarmi, registro e report come tabelle compatte, che sul telefono diventano schede. Un solo stile,
+  scuro o chiaro; le animazioni si riducono se il sistema lo chiede, ma i lampeggi degli allarmi restano.
+- Doppia verifica: il QR ora si legge sempre e l'attivazione è guidata in tre passaggi, con accesso
+  con codice di recupero e codici da copiare, scaricare o stampare.
+- Ricevitore più robusto:
+  - rifiuta i messaggi troppo grandi e quelli in chiaro dagli impianti con chiave AES;
+  - riconosce i doppioni anche dal contenuto;
+  - un messaggio UDP non valido non blocca più l'indirizzo, che potrebbe essere falso.
+- Nessun allarme perso: il messaggio si conferma alla centrale d'allarme solo dopo averlo salvato, e
+  un errore dopo il salvataggio (notifiche, schermate) non crea doppioni.
+- Accessi più stretti:
+  - i codici sbagliati della doppia verifica si contano per utente e per indirizzo;
+  - chi gestisce gli utenti non può dare permessi che non ha;
+  - le connessioni in tempo reale si chiudono all'uscita, al cambio password e alla revoca di un monitor;
+  - i file CSV sono protetti dalle formule di Excel.
+- Gli utenti che nelle versioni vecchie avevano il ruolo «monitor» passano al gruppo **Consultazione**.
+
 ### Aggiornare
 
 - **Server**: rilancia `install.sh` o `docker compose up -d --build --remove-orphans`. Le tabelle nuove
@@ -98,3 +131,108 @@ Escono anche le prime app installabili (sala operativa e guardie) e il firmware 
 - **Impianti**: aggiungi la posizione nella scheda del cliente, così compaiono sulla mappa e la
   pattuglia più vicina si calcola bene.
 - Le app delle guardie di prova installate prima funzionano ancora, ma senza i turni: aggiornale.
+
+---
+
+## Veglio 1.2.0 — Sicurezza e ridondanza
+
+*21 dicembre 2026*
+
+### Utenti e accessi
+- Gruppi di utenti con 18 permessi e la scelta degli impianti visibili. Gruppi pronti: Amministratori,
+  Capiturno, Operatori, Tecnici, Consultazione.
+- Doppia verifica con app di autenticazione e codici di recupero, obbligatoria per chi amministra.
+- Il sinottico si apre solo dopo l'accesso o da un monitor abbinato con un link usabile una volta sola
+  e revocabile.
+
+### Ricezione e ridondanza
+- Ricevitore SIA DC-09 separato (`veglio-rx`) con coda: se la centrale è ferma, gli allarmi aspettano
+  e arrivano dopo.
+- Porte modificabili dalla pagina e ricevitori di backup su altri server (`install.sh ricevitore URL CHIAVE`).
+- Nodo di riserva che copia la centrale, subentra se si ferma e poi restituisce gli allarmi ricevuti.
+
+### Backup
+- Ogni backup ha la sua impronta SHA-256; si può ricontrollare, reindicizzare, caricare e ripristinare
+  (con una copia di sicurezza prima del ripristino), più la manutenzione del database.
+
+### Sicurezza, NIS2 e ISO/IEC 27001
+- Registro attività a catena di impronte, con verifica ed esportazione CSV.
+- Registro incidenti con le scadenze NIS2 (24 ore, 72 ore, un mese) e incidenti rilevati in automatico.
+- Revisione degli accessi, regole di sicurezza e pagina Conformità; guida in
+  [docs/CONFORMITA.md](docs/CONFORMITA.md) e [SECURITY.md](SECURITY.md).
+
+### Aggiornare
+- Rilancia `install.sh`: parte anche il nuovo container `veglio-rx`.
+- Al primo accesso gli amministratori attivano la doppia verifica.
+- I monitor che usavano `?k=CHIAVE` continuano a funzionare e compaiono in *Gestione → Monitor*, dove
+  si possono revocare.
+- L'app Windows è la stessa della 1.1: la doppia verifica è nella pagina.
+
+---
+
+## Veglio 1.1.0 — Sala operativa
+
+*21 dicembre 2026*
+
+### Novità
+- Il sistema si chiama **Veglio** (prima Alarmio). I vecchi indirizzi web rimandano al nuovo
+  (impostazione `OLD_DOMAINS`).
+- **Licenza d'uso gratuita**, anche professionale: si può modificare e condividere, ma non vendere, e
+  vanno mantenuti nome e copyright. Prima era «tutti i diritti riservati». Vedi [LICENSE](LICENSE).
+- **Grafica scura da sala operativa**, piatta, con colori di stato netti e numeri leggibili da lontano.
+  Il riquadro in alto resta rosso finché ci sono allarmi aperti. Il tema chiaro resta disponibile.
+- **Sinottico** ridisegnato per il monitor della sala e il Raspberry: ogni impianto è una spia.
+- **App Windows in una finestra sua** (motore WebView2), senza barre del browser:
+  - chiudendo la finestra resta vicino all'orologio e si riapre da sola al primo allarme nuovo;
+  - la barra delle applicazioni lampeggia quando arriva un allarme;
+  - sinottico a schermo intero dal menu dell'icona (Esc per uscire);
+  - ricorda posizione e dimensioni; F11 per lo schermo intero.
+- **Demo online** su GitHub Pages, con dati finti e senza account: https://ca-rn.github.io/vegl-io/
+- Pagina GitHub rinnovata, con immagini e link alla demo.
+
+### Aggiornare
+- **Server**: rilancia il comando di installazione; configurazione e dati restano.
+- **Windows**: chiudi l'app (icona vicino all'orologio → Esci), estrai `Veglio-Windows.zip` e avvia
+  `Veglio.exe`: si installa sopra la versione precedente.
+
+---
+
+## Alarmio 1.0.0 — Prima versione
+
+*21 dicembre 2026*
+
+Prima versione pubblica: centrale di ricezione allarmi e centrale operativa web.
+
+### Ricezione
+- **SIA DC-09** su TCP e UDP (porta 10001): `SIA-DCS`, `ADM-CID` (Contact ID) e `NULL` (supervisione),
+  controllo di CRC e lunghezza, cifratura **AES-128/192/256** per impianto, doppioni scartati.
+- **Allarmi via email da qualsiasi marca** (telecamere, NVR, centrali con modulo email) sulle porte
+  587 e 465: ogni impianto ha il suo utente e password, l'email diventa un evento e le **foto allegate**
+  si vedono nella scheda dell'allarme.
+- Supervisione per impianto e blocco automatico degli indirizzi che mandano dati non validi.
+
+### Centrale operativa
+- Allarmi in ordine di gravità con suono e voce, **presa in carico**, diario, note rapide,
+  **chiusura con esito** e sollecito se nessuno prende in carico l'allarme.
+- Scheda impianto: procedura, parola d'ordine, rubrica da chiamare, mappa, telecamere, **partizioni e
+  zone**, utenti della centrale, orari di apertura (mancato inserimento, disinserimento fuori orario),
+  avvisi temporanei.
+- Stato in tempo reale di ogni impianto e partizione: inserito, parziale, disinserito, non in linea, in prova.
+- Invio delle **pattuglie** con i tempi di arrivo, **report** con CSV e stampa, registro attività degli
+  operatori, backup giornaliero del database.
+- Notifiche **push** (iPhone, Android, PC), **Telegram** ed **email**.
+- **Sinottico** in sola visione per monitor, TV e Raspberry.
+
+### App
+- **Web app installabile** su iPhone, Android e PC, con icona, numero degli allarmi e notifiche push.
+- **App per Windows** (`Veglio-Windows.zip` nella release): finestra propria, icona vicino all'orologio,
+  avvio con Windows, si installa senza permessi di amministratore.
+
+### Installazione
+Un solo comando su un server Linux: installa Docker se manca, crea la configurazione, avvia tutto e
+stampa la password del primo amministratore. Con `--domain` attiva HTTPS con un certificato
+automatico, con `--email` la ricezione delle email.
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/ca-rn/vegl-io/main/install.sh | sudo bash
+```
