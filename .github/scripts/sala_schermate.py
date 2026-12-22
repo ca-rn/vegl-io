@@ -55,7 +55,7 @@ def tour(prefix: str, site: str, plant: str):
     def guards():
         tab("Guardie")
         g.shot(f"{prefix}-5-guardie.png")
-        g.tap(g.wait_for(r"^Chat con ", 20))
+        g.tap(g.wait_for(r"(^|\n)Chat con ", 20))
         g.wait_for(r"Scrivi a ", 20)
         time.sleep(3)
         g.shot(f"{prefix}-5b-chat-guardia.png")
@@ -95,6 +95,9 @@ def tour(prefix: str, site: str, plant: str):
             FAILED.append(f"{prefix} · {name}: {e}")
             g.shot(f"{prefix}-errore-{name.replace(' ', '-')}.png")
             back()
+            # se il tasto indietro è uscito dall'app, la si riapre (resta collegata)
+            g.adb("shell", "am", "start", "-n", f"{g.PKG}/.MainActivity")
+            time.sleep(3)
 
 
 FAILED: list[str] = []

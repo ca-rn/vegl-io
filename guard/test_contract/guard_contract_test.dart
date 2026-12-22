@@ -158,7 +158,7 @@ void main() {
     final chat = (((await op.send('GET', '/api/guards/$me/chat')) as Map)['messages'] as List).cast<Map>();
     final fromGuard = chat.where((m) => m['from_guard'] == true && m['dispatch_id'] == job['id']).toList();
     expect(fromGuard.length, 2);
-    final photo = fromGuard.firstWhere((m) => '${m['photo']}'.isNotEmpty);
+    final photo = fromGuard.firstWhere((m) => '${m['photo'] ?? ''}'.isNotEmpty);
     expect(photo['text'], 'Porta sul retro');
     final detail = (await op.send('GET', '/api/events/${ev['id']}')) as Map;
     expect((detail['media'] as List).where((m) => '${(m as Map)['name']}'.startsWith('Foto ')).length, 1);

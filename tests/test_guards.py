@@ -189,7 +189,7 @@ class GuardsTest(AioHTTPTestCase):
         disp = await (await self.client.post(f"/api/events/{self.ev['id']}/dispatch", json={"guard_id": anna},
                                              headers=H)).json()
         self.assertEqual((await (await self.client.get("/api/guards")).json())["guards"][0]["unread"], 1)
-        jpeg = b"\xff\xd8\xff\xe0" + b"0" * 2000 + b"\xff\xd9"
+        jpeg = b"\xff\xd8\xff\xe0" + b"0" * 2_500_000 + b"\xff\xd9"   # 2,5 MB: una foto vera del telefono
         await self.as_user("bruno")
         r = await self.client.post(f"/api/guard/jobs/{disp['id']}/photo?client_id=foto-bruno-01", data=jpeg,
                                    headers=dict(H, **{"Content-Type": "image/jpeg"}))
@@ -206,6 +206,12 @@ class GuardsTest(AioHTTPTestCase):
         self.assertEqual(photo["text"], "Porta aperta")
         self.assertEqual(len(self.store.list_media(self.ev["id"])), 1)        # nell'evento dell'allarme, una volta
         self.assertEqual(await (await self.client.get(photo["photo"])).read(), jpeg)
+        # la stessa foto mandata due volte insieme (l'app e il servizio in turno): una sola nell'allarme
+        url = f"/api/guard/jobs/{disp['id']}/photo?client_id=foto-anna-002"
+        rs = await asyncio.gather(*[self.client.post(url, data=jpeg, headers=dict(H, **{"Content-Type": "image/jpeg"}))
+                                    for _ in range(2)])
+        self.assertEqual([x.status for x in rs], [200, 200])
+        self.assertEqual(len(self.store.list_media(self.ev["id"])), 2)
         await self.as_user("bruno")
         self.assertEqual((await self.client.get(photo["photo"])).status, 404)  # la foto di Anna non è sua
         await self.as_user("sala")

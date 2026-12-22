@@ -2323,6 +2323,9 @@ def make_app(rx: Centrale, cfg: Config) -> web.Application:
         if old:
             return web.json_response(chat_out(old, True))           # già arrivata (reinvio)
         data = await request.read()
+        old = store.chat_by_client(u["id"], cid)    # stessa foto mandata due volte insieme (app e servizio)
+        if old:
+            return web.json_response(chat_out(old, True))
         if len(data) > PHOTO_MAX:
             return bad("Foto troppo grande (al massimo 3 MB)", 413)
         ext = photo_ext(data)

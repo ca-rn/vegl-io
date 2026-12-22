@@ -113,6 +113,8 @@ Future<OutReport> flushOutbox(Api api, OutboxStore store,
         final bytes = m.file == null ? null : await read(m.file!);
         final type = bytes == null ? null : photoType(bytes);
         if (bytes == null || type == null || m.jobId == null) {
+          // già mandata dall'altra parte dell'app (schermata o servizio in turno): niente errore
+          if (!(await store.outWaiting()).any((x) => x.id == m.id)) continue;
           await store.outReject(m.id, 'La foto non è più sul telefono');
           rejected++;
           continue;

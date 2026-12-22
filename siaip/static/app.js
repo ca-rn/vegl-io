@@ -2169,6 +2169,7 @@ function connect() {
     clearTimeout(offlineTimer);
     $("#offlineBar").classList.add("hidden");
     try { await loadAll(); } catch {}
+    reloadChat();                       // messaggi arrivati mentre la pagina era scollegata
     if (firstLoad) {
       firstLoad = false;
       if (/^#ev=\d+$/.test(location.hash)) { openFromUrl(location.hash); history.replaceState(null, "", location.pathname); }
@@ -2343,6 +2344,14 @@ async function openChat(gid) {
     chatRead(gid);
     $("#chatText").focus();
   } catch (e) { $("#chatList").innerHTML = `<li class="empty">${esc(e.message)}</li>`; }
+}
+async function reloadChat() {
+  if (chat.gid == null) return;
+  try {
+    const d = await api(`/api/guards/${chat.gid}/chat`);
+    for (const m of d.messages || []) chat.msgs.set(m.id, m);
+    renderChat();
+  } catch {}
 }
 function closeChat() { chat.gid = null; dlg("#chatSheet", false); }
 function onChat(msg) {
@@ -2724,6 +2733,7 @@ for (const id of ["#userEditor", "#meSheet", "#roundEditor"]) {
 }
 document.addEventListener("keydown", (ev) => {
   if (ev.key !== "Escape") return;
+  if (!$("#chatSheet").classList.contains("hidden")) return closeChat();
   for (const id of ["#userEditor", "#meSheet", "#roundEditor"]) if (!$(id).classList.contains("hidden")) return $(id).classList.add("hidden");
   if (!$("#custEditor").classList.contains("hidden")) return closeCustomer();
   if (!$("#incident").classList.contains("hidden")) return closeIncident();

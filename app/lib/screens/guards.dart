@@ -198,7 +198,7 @@ class _GuardTile extends StatelessWidget {
                 isLabelVisible: n > 0,
                 label: Text('$n'),
                 backgroundColor: C.alarm,
-                child: const Icon(Icons.chat_bubble_outline, color: C.accent),
+                child: Icon(Icons.chat_bubble_outline, color: C.accent, semanticLabel: 'Chat con ${g['name'] ?? g['username']}'),
               ),
               onPressed: () => openGuardChat(context, centrale, g),
             );

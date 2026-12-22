@@ -46,7 +46,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     // messaggio di una guardia: avviso in basso con «Apri» (la scheda Guardie mostra quanti)
     _chatSub = c.chat.listen((m) {
       final msg = m['message'];
-      if (msg is! Map || msg['from_guard'] != true || !mounted) return;
+      if (msg is! Map || msg['from_guard'] != true || !mounted || c.openChatGuard == m['guard_id']) return;
       final text = '${msg['text'] ?? ''}'.trim();
       final who = '${msg['author'] ?? 'Guardia'}';
       ScaffoldMessenger.of(context).showSnackBar(SnackBar(

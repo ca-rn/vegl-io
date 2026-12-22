@@ -30,6 +30,7 @@ class _GuardChatScreenState extends State<GuardChatScreen> {
   final _text = TextEditingController();
   final _byId = <int, Map<String, dynamic>>{};
   StreamSubscription<Map<String, dynamic>>? _sub;
+  Timer? _timer;
   Object? _error;
   bool _loaded = false;
   bool _sending = false;
@@ -41,6 +42,9 @@ class _GuardChatScreenState extends State<GuardChatScreen> {
   @override
   void initState() {
     super.initState();
+    c.openChatGuard = widget.guardId;
+    // se la rete è caduta, i messaggi arrivati nel frattempo compaiono lo stesso
+    _timer = Timer.periodic(const Duration(seconds: 20), (_) => _load());
     _sub = c.chat.listen((m) {
       if (m['guard_id'] != widget.guardId) return;
       final msg = m['message'];
@@ -56,6 +60,8 @@ class _GuardChatScreenState extends State<GuardChatScreen> {
 
   @override
   void dispose() {
+    if (c.openChatGuard == widget.guardId) c.openChatGuard = null;
+    _timer?.cancel();
     _sub?.cancel();
     _text.dispose();
     super.dispose();

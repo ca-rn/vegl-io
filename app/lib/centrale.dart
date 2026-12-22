@@ -38,6 +38,8 @@ class Centrale extends ChangeNotifier {
   final _chat = StreamController<Map<String, dynamic>>.broadcast();
   Stream<Map<String, dynamic>> get chat => _chat.stream;
   Map<int, int> chatUnread = {};
+  /// Guardia di cui è aperta la chat (niente avviso per i suoi messaggi).
+  int? openChatGuard;
   int get chatUnreadTotal => chatUnread.values.fold(0, (a, b) => a + b);
 
   /// Posizioni delle guardie: arrivano ogni pochi secondi e si applicano dove servono, senza
