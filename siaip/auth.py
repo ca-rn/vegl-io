@@ -175,7 +175,8 @@ def qr_image(text: str) -> str:
     except ImportError:
         return ""
     try:
-        return segno.make(text, error="m").svg_data_uri(scale=8, border=0, dark="#000", light="#fff")
+        # sempre un QR normale: i «micro QR» (per testi corti) molti telefoni non li leggono
+        return segno.make(text, error="m", micro=False).svg_data_uri(scale=8, border=0, dark="#000", light="#fff")
     except Exception:            # noqa: BLE001 - un QR non riuscito non deve bloccare la configurazione
         return ""
 

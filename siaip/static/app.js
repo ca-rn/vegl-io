@@ -568,6 +568,7 @@ async function openIncident(id) {
   const same = state.incident && state.incident.event.id === d.event.id;
   state.incident = d;
   renderIncident();
+  if (!same && can("guards.manage")) loadGuards().catch(() => {});   // chi è libero adesso
   if (!same) $("#incClose").classList.add("hidden");
   $("#incident").classList.remove("hidden");
   if (!same) $("#incident").scrollTop = 0;
@@ -2392,11 +2393,11 @@ async function printRoundQr() {
       <code>${esc(p.code)}</code>
       <small>Inquadra con l'app Vegl-IO Guardie durante il giro</small>
     </figure>`).join("");
+  // si stampa solo quando le immagini dei QR sono pronte, altrimenti i fogli possono uscire vuoti
+  await Promise.all([...$("#printQr").querySelectorAll("img")].map((i) => i.decode().catch(() => {})));
   document.body.classList.add("print-qr");
-  const done = () => { document.body.classList.remove("print-qr"); window.removeEventListener("afterprint", done); };
-  window.addEventListener("afterprint", done);
+  window.addEventListener("afterprint", () => document.body.classList.remove("print-qr"), { once: true });
   window.print();
-  setTimeout(done, 1000);
 }
 
 // scelta della guardia nella scheda dell'allarme: chi è libero in servizio per primo

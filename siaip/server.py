@@ -1177,8 +1177,9 @@ def make_app(rx: Centrale, cfg: Config) -> web.Application:
                                                "profilo per continuare", "code": "2fa_required"}, status=403)
         # nodo di riserva in attesa: si guarda ma non si modifica (le modifiche andrebbero perse alla copia)
         if request.method in ("POST", "PUT", "DELETE") and not rx.writable and path not in WRITE_OK_ON_STANDBY:
-            return bad(f"Questo è il nodo di riserva, in sola lettura finché il principale funziona: "
-                       f"lavora su {rx.replica.url}", 409)
+            # 503 e non 409: chi riprova da solo (l'app delle guardie) deve ritentare, non scartare
+            return web.json_response({"error": f"Questo è il nodo di riserva, in sola lettura finché il principale "
+                                               f"funziona: lavora su {rx.replica.url}", "code": "standby"}, status=503)
 
         resp = await handler(request)
         if resp.prepared:          # websocket / file già inviati
@@ -3568,6 +3569,8 @@ def make_app(rx: Centrale, cfg: Config) -> web.Application:
             if "events.view" in (u.get("perms") or []):
                 await ws.send_json({"type": "accounts", "accounts": scoped_status(request)})
             rx.push_presence()
+            if "guard" in (u.get("perms") or []):
+                rx.broadcast({"type": "guards"})       # il pallino «app collegata» nella pagina
         try:
             async for msg in ws:
                 if msg.type == WSMsgType.ERROR:
@@ -3575,8 +3578,11 @@ def make_app(rx: Centrale, cfg: Config) -> web.Application:
         finally:
             rx.watchers.discard(ws)
             rx.watcher_tokens.pop(ws, None)
-            if rx.clients.pop(ws, None) is not None:
+            gone = rx.clients.pop(ws, None)
+            if gone is not None:
                 rx.push_presence()
+                if "guard" in gone["perms"]:
+                    rx.broadcast({"type": "guards"})
         return ws
 
     app = web.Application(middlewares=[security], client_max_size=4 * 1024 * 1024)
