@@ -1,0 +1,15 @@
+name: veglio_core
+description: "Vegl-IO: parti comuni alle app (collegamento alla centrale, dati, colori)."
+publish_to: "none"
+version: 1.0.0
+
+environment:
+  sdk: ">=3.8.0 <4.0.0"
+
+dependencies:
+  flutter:
+    sdk: flutter
+  http: ^1.2.0
+
+dev_dependencies:
+  flutter_lints: ^5.0.0

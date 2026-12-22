@@ -5,10 +5,10 @@ name: App
 on:
   push:
     branches: [main]
-    paths: ['app/**', '.github/workflows/app.yml', '.github/scripts/**']
+    paths: ['app/**', 'packages/**', '.github/workflows/app.yml', '.github/scripts/**']
     tags: ['app-v*']
   pull_request:
-    paths: ['app/**', '.github/workflows/app.yml', '.github/scripts/**']
+    paths: ['app/**', 'packages/**', '.github/workflows/app.yml', '.github/scripts/**']
   workflow_dispatch:
 
 permissions:

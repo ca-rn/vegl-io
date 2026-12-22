@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # Installa l'APK di release sull'emulatore, lo avvia e controlla che resti aperto senza errori.
+# Uso: android-avvio.sh FILE.apk [pacchetto]   (predefinito: l'app operatore)
 set -u
 APK="$1"
-PKG=com.carn.veglio
+PKG="${2:-com.carn.veglio}"
 adb wait-for-device
 adb install -r -g "$APK" || exit 1
 adb logcat -c

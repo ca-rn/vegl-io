@@ -1,0 +1,111 @@
+# Compila l'app Android delle guardie (Vegl-IO Guardie) e la prova contro una centrale vera.
+# Gira a ogni modifica dell'app, del pacchetto comune o del server (l'app ne usa le funzioni).
+name: App guardie
+
+on:
+  push:
+    paths: ['guard/**', 'packages/**', 'siaip/**', 'tools/**', '.github/workflows/guard.yml', '.github/scripts/**']
+    tags: ['guardie-v*']
+  pull_request:
+    paths: ['guard/**', 'packages/**', 'siaip/**', 'tools/**', '.github/workflows/guard.yml', '.github/scripts/**']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: guardie-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  prove:
+    name: Controllo e prove contro una centrale vera
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with: { channel: stable, cache: true }
+      - uses: actions/setup-python@v5
+        with: { python-version: '3.12' }
+      - name: Dipendenze
+        run: |
+          pip install "aiohttp>=3.9,<4" "cryptography>=42" "segno>=1.6" tzdata
+          cd guard && flutter pub get
+      - name: Controllo del codice
+        run: cd guard && flutter analyze --no-fatal-infos
+      - name: Prove dell'app (coda, invio, vista)
+        run: cd guard && flutter test test
+      - name: Avvio della centrale demo
+        run: |
+          mkdir -p "$RUNNER_TEMP/demo"
+          nohup python tools/demo.py "$RUNNER_TEMP/demo" > "$RUNNER_TEMP/demo.log" 2>&1 &
+          for i in $(seq 1 60); do grep -q "DEMO PRONTA" "$RUNNER_TEMP/demo.log" && break; sleep 1; done
+          grep -q "DEMO PRONTA" "$RUNNER_TEMP/demo.log" || { cat "$RUNNER_TEMP/demo.log"; exit 1; }
+      - name: Prove contro la centrale (lavoro senza rete, reinvii, sessione scaduta)
+        env:
+          VEGLIO_URL: http://127.0.0.1:8099
+          VEGLIO_CREDS: ${{ runner.temp }}/demo/credenziali-demo.txt
+        run: cd guard && flutter test test_contract
+      - name: Registro della centrale
+        if: failure()
+        run: tail -n 80 "$RUNNER_TEMP/demo.log"
+
+  android:
+    name: Android
+    needs: prove
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: '17' }
+      - uses: subosito/flutter-action@v2
+        with: { channel: stable, cache: true }
+      - name: Chiave di firma
+        env:
+          KEYSTORE: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+        run: |
+          if [ -n "$KEYSTORE" ]; then
+            echo "$KEYSTORE" | base64 -d > guard/android/app/veglio.p12
+            printf 'storeFile=veglio.p12\nstorePassword=%s\nkeyAlias=%s\nkeyPassword=%s\n' \
+              "$KEYSTORE_PASSWORD" "$KEY_ALIAS" "$KEYSTORE_PASSWORD" > guard/android/key.properties
+            echo "Firma: chiave del progetto"
+          elif [[ "$GITHUB_REF" == refs/tags/guardie-v* ]]; then
+            echo "::error::Release senza chiave di firma: l'APK non si potrebbe aggiornare"; exit 1
+          else
+            echo "::warning::Nessuna chiave di firma nei segreti: APK firmato con la chiave di prova (non aggiornabile)"
+          fi
+      - name: Compila APK
+        run: |
+          cd guard && flutter build apk --release
+          cp build/app/outputs/flutter-apk/app-release.apk ../Veglio-Guardie.apk
+          flutter build apk --release --target-platform android-arm64
+          cp build/app/outputs/flutter-apk/app-release.apk ../Veglio-Guardie-arm64.apk
+          ls -la ../Veglio-Guardie*.apk
+          BT=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
+          "$BT/aapt2" dump badging ../Veglio-Guardie-arm64.apk | grep -E "^package|uses-permission|sdkVersion"
+      - name: Chiave che firma l'APK
+        run: |
+          rm -f guard/android/app/veglio.p12 guard/android/key.properties
+          BT=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
+          "$BT/apksigner" verify --print-certs Veglio-Guardie.apk | grep -E "DN|SHA-256"
+          "$BT/apksigner" verify --print-certs Veglio-Guardie-arm64.apk | grep -E "SHA-256"
+      - name: Abilita l'emulatore
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: Prova di avvio su Android 14 (emulatore)
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 34
+          arch: x86_64
+          target: google_apis
+          disable-animations: true
+          script: bash .github/scripts/android-avvio.sh Veglio-Guardie.apk com.carn.veglio.guardie
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: Guardie-prova-avvio, path: "android-avvio.png\nlogcat.txt", if-no-files-found: ignore }
+      - uses: actions/upload-artifact@v4
+        with: { name: Veglio-Guardie, path: "Veglio-Guardie.apk\nVeglio-Guardie-arm64.apk", if-no-files-found: error }

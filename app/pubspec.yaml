@@ -10,6 +10,8 @@ dependencies:
   flutter:
     sdk: flutter
   http: ^1.2.0
+  veglio_core:
+    path: ../packages/veglio_core
   flutter_secure_storage: ^9.2.0
   shared_preferences: ^2.3.0
   flutter_local_notifications: ^20.0.0
