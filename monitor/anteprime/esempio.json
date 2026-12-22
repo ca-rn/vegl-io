@@ -1,0 +1,66 @@
+{
+  "generated": "2026-12-22T14:30:00+00:00",
+  "viewer": {"monitor": true, "name": "Sala operativa - parete"},
+  "items": [
+    {"account": "1001", "name": "Villa Mare", "city": "Rimini", "state": "online", "last_seen": "2026-12-22T14:29:40+00:00",
+     "arm_state": "armed", "arm_changed_at": "2026-12-22T07:10:00+00:00", "in_test": false, "unacked": 2,
+     "partitions": [], "alarms": [
+       {"id": 501, "category": "fire", "description": "Rivelatore fumo", "zone": "4", "zone_name": "Cucina", "area": "1",
+        "area_name": "", "received_at": "2026-12-22T14:27:10+00:00", "taken_by": "", "priority": 1},
+       {"id": 502, "category": "alarm", "description": "Intrusione", "zone": "2", "zone_name": "Ingresso", "area": "1",
+        "area_name": "", "received_at": "2026-12-22T14:27:30+00:00", "taken_by": "", "priority": 2}]},
+    {"account": "1002", "name": "Farmacia Centrale", "city": "Riccione", "state": "online", "last_seen": "2026-12-22T14:29:00+00:00",
+     "arm_state": "armed", "arm_changed_at": "2026-12-21T20:05:00+00:00", "in_test": false, "unacked": 1,
+     "partitions": [], "alarms": [
+       {"id": 498, "category": "alarm", "description": "Intrusione", "zone": "7", "zone_name": "Retro magazzino",
+        "area": "2", "area_name": "Magazzino", "received_at": "2026-12-22T14:12:00+00:00", "taken_by": "Marco", "priority": 2}]},
+    {"account": "1003", "name": "Officina Bianchi", "city": "Santarcangelo", "state": "offline", "last_seen": "2026-12-22T11:02:00+00:00",
+     "arm_state": "armed", "arm_changed_at": "2026-12-21T18:30:00+00:00", "in_test": false, "unacked": 0, "partitions": [], "alarms": []},
+    {"account": "1004", "name": "Condominio Le Vele", "city": "Cattolica", "state": "online", "last_seen": "2026-12-22T14:28:00+00:00",
+     "arm_state": "partial", "arm_changed_at": "2026-12-22T13:00:00+00:00", "in_test": false, "unacked": 0,
+     "partitions": [{"number": "1", "name": "Garage", "state": "armed", "changed_at": null},
+                    {"number": "2", "name": "Uffici", "state": "disarmed", "changed_at": null}], "alarms": []},
+    {"account": "1005", "name": "Banca del Borgo", "city": "Rimini", "state": "online", "last_seen": "2026-12-22T14:29:50+00:00",
+     "arm_state": "disarmed", "arm_changed_at": "2026-12-22T07:58:00+00:00", "in_test": false, "unacked": 0, "partitions": [], "alarms": []},
+    {"account": "1006", "name": "Supermercato Ponte", "city": "Bellaria", "state": "online", "last_seen": "2026-12-22T14:25:00+00:00",
+     "arm_state": "disarmed", "arm_changed_at": "2026-12-22T06:45:00+00:00", "in_test": true, "unacked": 0, "partitions": [], "alarms": []},
+    {"account": "1007", "name": "Scuola Primaria Marina", "city": "Rimini", "state": "online", "last_seen": "2026-12-22T14:20:00+00:00",
+     "arm_state": "armed", "arm_changed_at": "2026-12-21T17:15:00+00:00", "in_test": false, "unacked": 0, "partitions": [], "alarms": []},
+    {"account": "1008", "name": "Studio Dentistico Rossi", "city": "Coriano", "state": "never", "last_seen": null,
+     "arm_state": "", "arm_changed_at": null, "in_test": false, "unacked": 0, "partitions": [], "alarms": []},
+    {"account": "1009", "name": "Hotel Aurora", "city": "Misano", "state": "online", "last_seen": "2026-12-22T14:29:10+00:00",
+     "arm_state": "armed", "arm_changed_at": "2026-12-22T01:00:00+00:00", "in_test": false, "unacked": 0, "partitions": [], "alarms": []},
+    {"account": "1010", "name": "Gioielleria Corso", "city": "Rimini", "state": "online", "last_seen": "2026-12-22T14:29:30+00:00",
+     "arm_state": "disarmed", "arm_changed_at": "2026-12-22T08:30:00+00:00", "in_test": false, "unacked": 0, "partitions": [], "alarms": []},
+    {"account": "1011", "name": "Magazzino Logistica Est", "city": "Cesena", "state": "online", "last_seen": "2026-12-22T14:26:00+00:00",
+     "arm_state": "armed", "arm_changed_at": "2026-12-21T22:00:00+00:00", "in_test": false, "unacked": 0, "partitions": [], "alarms": []},
+    {"account": "1012", "name": "Casa Ferri", "city": "Verucchio", "state": "online", "last_seen": "2026-12-22T14:10:00+00:00",
+     "arm_state": "armed", "arm_changed_at": "2026-12-22T08:00:00+00:00", "in_test": false, "unacked": 0, "partitions": [], "alarms": []},
+    {"account": "1013", "name": "Ufficio Postale Nord", "city": "Rimini", "state": "online", "last_seen": "2026-12-22T14:29:00+00:00",
+     "arm_state": "disarmed", "arm_changed_at": "2026-12-22T07:30:00+00:00", "in_test": false, "unacked": 0, "partitions": [], "alarms": []},
+    {"account": "1014", "name": "Palestra Fitness Più", "city": "Riccione", "state": "online", "last_seen": "2026-12-22T14:27:00+00:00",
+     "arm_state": "disarmed", "arm_changed_at": "2026-12-22T06:00:00+00:00", "in_test": false, "unacked": 0, "partitions": [], "alarms": []}
+  ],
+  "recent": [
+    {"received_at": "2026-12-22T14:27:30+00:00", "site": "Villa Mare", "category": "alarm", "description": "Intrusione",
+     "zone": "2", "zone_name": "Ingresso", "area": "1", "area_name": "", "in_test": false}
+  ],
+  "services": {
+    "receivers": [{"name": "Principale", "state": "online", "age": 4}, {"name": "Riserva", "state": "offline", "age": 1900},
+                  {"name": "Nuovo sito", "state": "never", "age": null}],
+    "backup": {"at": "2026-12-22T02:00:00+00:00", "ok": true},
+    "version": "1.3.0",
+    "node": {"role": "primary", "state": "active", "writable": true,
+             "replicas": [{"name": "Replica Bologna", "last_seen": "2026-12-22T14:29:00+00:00"}]},
+    "operators": 2
+  },
+  "guards": [
+    {"name": "Anna Conti", "position": {"at": "2026-12-22T14:29:20+00:00", "lat": 44.0605, "lon": 12.5605, "acc": 12},
+     "near": {"site": "Villa Mare", "m": 140}, "job": {"site": "Villa Mare", "sent_at": "2026-12-22T14:28:00+00:00", "accepted": true, "arrived": false}},
+    {"name": "Luca Neri", "position": {"at": "2026-12-22T14:28:50+00:00", "lat": 43.99, "lon": 12.65, "acc": 30},
+     "near": {"site": "Farmacia Centrale", "m": 15}, "job": {"site": "Farmacia Centrale", "sent_at": "2026-12-22T14:13:00+00:00", "accepted": true, "arrived": true}},
+    {"name": "Paolo Gori", "position": {"at": "2026-12-22T14:16:00+00:00", "lat": 44.08, "lon": 12.40, "acc": 0},
+     "near": {"site": "Officina Bianchi", "m": 2300}, "job": null},
+    {"name": "Sara Valli", "position": null, "near": null, "job": null}
+  ]
+}

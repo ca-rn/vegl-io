@@ -42,7 +42,7 @@ except ModuleNotFoundError:
 from . import __version__, auth, codes, notify, rounds, schedule, smtp, webpush
 from . import receiver as rxmod
 from .replica import Replica
-from .store import ATTENTION, OUTCOMES, Store, norm_num, now_iso
+from .store import ATTENTION, OUTCOMES, Store, distance_m, norm_num, now_iso
 from .store import parse_ts as store_parse_ts
 
 log = logging.getLogger("siaip")
@@ -1310,14 +1310,23 @@ def make_app(rx: Centrale, cfg: Config) -> web.Application:
         for d in store.list_dispatches(open_only=True):
             if d.get("guard_id"):
                 jobs.setdefault(d["guard_id"], d)
+        places = [(c["name"], c["lat"], c["lon"]) for c in store.list_customers()
+                  if c.get("lat") is not None and c.get("lon") is not None]
         out = []
         for g in store.guard_users():
             if not store.open_shift(g["id"]):
                 continue
             p = store.last_position(g["id"])
             j = jobs.get(g["id"])
+            near = None
+            if p:     # l'impianto più vicino: sullo schermo «a 120 m da Villa Nord» dice più delle coordinate
+                dist = [(distance_m(p["lat"], p["lon"], la, lo), name) for name, la, lo in places]
+                dist = [x for x in dist if x[0] is not None]
+                if dist:
+                    m, name = min(dist)
+                    near = {"site": name, "m": round(m)}
             out.append({"name": g["full_name"] or g["username"],
-                        "position": {k: p[k] for k in ("at", "lat", "lon", "acc")} if p else None,
+                        "position": {k: p[k] for k in ("at", "lat", "lon", "acc")} if p else None, "near": near,
                         "job": {"site": j.get("site") or j.get("account") or "", "sent_at": j["sent_at"],
                                 "accepted": bool(j.get("accepted_at")), "arrived": bool(j.get("arrived_at"))}
                         if j else None})

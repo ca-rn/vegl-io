@@ -198,6 +198,8 @@ class V12Test(AioHTTPTestCase):
         gid = self.store.get_group(key="guard")["id"]
         anna = self.store.create_user("anna", auth.hash_password("password-anna"), gid, "Anna Rossi")
         self.store.create_user("bruno", auth.hash_password("password-bruno"), gid, "Bruno Bianchi")
+        self.store.save_customer({"account": "EF56", "name": "Villa Mare", "lat": 44.0605, "lon": 12.5605,
+                                  "zones": [], "users": []})
         self.store.shift_start(anna, "telefono")
         self.store.add_positions(anna, [{"at": self.store_now(), "lat": 44.06, "lon": 12.56, "acc": 8,
                                          "battery": 77, "speed": 3}])
@@ -230,7 +232,9 @@ class V12Test(AioHTTPTestCase):
             self.assertEqual(set(rcv), {"name", "state", "age"})             # niente indirizzi, porte o chiavi
         # solo le guardie in servizio, e solo nome, posizione e intervento
         self.assertEqual([g["name"] for g in syn["guards"]], ["Anna Rossi"])
-        self.assertEqual(set(syn["guards"][0]), {"name", "position", "job"})
+        self.assertEqual(set(syn["guards"][0]), {"name", "position", "near", "job"})
+        self.assertEqual(syn["guards"][0]["near"]["site"], "Villa Mare")
+        self.assertLess(syn["guards"][0]["near"]["m"], 100)
         self.assertEqual(set(syn["guards"][0]["position"]), {"at", "lat", "lon", "acc"})
 
         # spento di nuovo: le guardie spariscono subito

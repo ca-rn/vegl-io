@@ -18,6 +18,29 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  anteprime:
+    name: Anteprime delle schermate
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: '20' }
+      - name: Caratteri con le lettere accentate
+        run: bash monitor/tools/genera_caratteri.sh
+      - name: Compila e disegna le schermate con i dati di esempio
+        run: |
+          set -e
+          cmake -S monitor/anteprime -B build-anteprime -DCMAKE_BUILD_TYPE=Release
+          cmake --build build-anteprime -j4
+          mkdir -p anteprime
+          ./build-anteprime/anteprime monitor/anteprime/esempio.json anteprime
+          python3 monitor/anteprime/ppm_png.py anteprime
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Veglio-Monitor-anteprime
+          path: anteprime/
+          if-no-files-found: error
+
   firmware:
     name: Firmware
     runs-on: ubuntu-latest
