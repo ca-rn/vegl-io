@@ -49,13 +49,13 @@ class _GuardAppState extends State<GuardApp> with WidgetsBindingObserver {
       _toOpen = id;
       _openPending();
     };
-    g.addListener(_openPending);
+    g.addListener(_onModel);
     WidgetsBinding.instance.addObserver(this);
   }
 
   @override
   void dispose() {
-    g.removeListener(_openPending);
+    g.removeListener(_onModel);
     WidgetsBinding.instance.removeObserver(this);
     super.dispose();
   }
@@ -64,6 +64,16 @@ class _GuardAppState extends State<GuardApp> with WidgetsBindingObserver {
   void didChangeAppLifecycleState(AppLifecycleState state) {
     // tornando nell'app si aggiorna subito
     if (state == AppLifecycleState.resumed) g.sync(refresh: true);
+  }
+
+  bool _wasIn = false;
+
+  void _onModel() {
+    // sessione finita: si torna alla prima schermata (l'accesso), senza lasciare aperti intervento o giro
+    final inNow = g.signedIn && g.view != null;
+    if (_wasIn && !inNow) _nav.currentState?.popUntil((r) => r.isFirst);
+    _wasIn = inNow;
+    _openPending();
   }
 
   void _openPending() {

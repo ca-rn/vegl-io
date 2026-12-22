@@ -133,7 +133,10 @@ class ShiftTask extends TaskHandler {
     await _tick(refresh: true);
   }
 
-  Future<void> _startGps() async {
+  /// [manager]: GPS letto direttamente da Android invece che dai servizi Google. Serve quando la
+  /// «precisione della posizione Google» è spenta: senza app aperta i servizi Google non possono
+  /// chiedere di accenderla e danno errore.
+  Future<void> _startGps({bool manager = false}) async {
     await _gps?.cancel();
     _gps = null;
     if (_ending) return;
@@ -148,8 +151,14 @@ class ShiftTask extends TaskHandler {
         accuracy: LocationAccuracy.high,
         distanceFilter: 0,
         intervalDuration: Duration(seconds: _every),
+        forceLocationManager: manager,
       ),
     ).listen(_onFix, onError: (Object e) {
+      if (!manager) {
+        debugPrint('GPS con i servizi Google non disponibile ($e): uso quello di Android');
+        _startGps(manager: true);
+        return;
+      }
       _gpsProblem = e is LocationServiceDisabledException ? 'Posizione del telefono spenta: riattivala' : 'GPS: $e';
       _status();
     });
