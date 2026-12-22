@@ -4,6 +4,7 @@ name: App guardie
 
 on:
   push:
+    branches: ['**']   # con «tags» va scritto, altrimenti i rami non la fanno partire
     paths: ['guard/**', 'packages/**', 'siaip/**', 'tools/**', '.github/workflows/guard.yml', '.github/scripts/**']
     tags: ['guardie-v*']
   pull_request:
