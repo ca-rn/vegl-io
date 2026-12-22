@@ -33,8 +33,35 @@ class Centrale extends ChangeNotifier {
   /// le schermate aperte su quei dati si ricaricano.
   final _changes = StreamController<String>.broadcast();
   Stream<String> get changes => _changes.stream;
+
+  /// Chat con le guardie: messaggi in tempo reale e non letti per guardia.
+  final _chat = StreamController<Map<String, dynamic>>.broadcast();
+  Stream<Map<String, dynamic>> get chat => _chat.stream;
+  Map<int, int> chatUnread = {};
+  int get chatUnreadTotal => chatUnread.values.fold(0, (a, b) => a + b);
+
+  /// Posizioni delle guardie: arrivano ogni pochi secondi e si applicano dove servono, senza
+  /// rileggere tutto l'elenco.
+  final _guardPos = StreamController<Map<String, dynamic>>.broadcast();
+  Stream<Map<String, dynamic>> get guardPos => _guardPos.stream;
+
+  Future<void> loadChatUnread() async {
+    final a = api;
+    if (a == null || !can('guards.manage')) return;
+    try {
+      final d = await a.send('GET', '/api/guards');
+      if (d is! Map) return;
+      chatUnread = {
+        for (final g in (d['guards'] as List? ?? const []).whereType<Map>())
+          if (g['id'] is int && (g['unread'] as num? ?? 0) > 0) g['id'] as int: (g['unread'] as num).toInt(),
+      };
+      notifyListeners();
+    } catch (_) {
+      // si riprova al prossimo aggiornamento
+    }
+  }
   static const _changeTypes = {
-    'dispatch', 'guards', 'guard_pos', 'round_run', 'node', 'incident', 'presence', 'notices',
+    'dispatch', 'guards', 'chat', 'round_run', 'node', 'incident', 'presence', 'notices',
     'journal', 'journal_deleted', 'accounts', 'reload',
   };
 
@@ -166,6 +193,7 @@ class Centrale extends ChangeNotifier {
       _setPending(results[1] as List<AlarmEvent>);
       plants = results[2] as List<Plant>;
       notifyListeners();
+      unawaited(loadChatUnread());
     } on SessionEnded catch (e) {
       await _ended(e.message);
     } catch (e) {
@@ -250,6 +278,16 @@ class Centrale extends ChangeNotifier {
             .toList();
       case 'reload':
         unawaited(refresh(quiet: true));
+      case 'guard_pos':
+        _guardPos.add(m);
+        return;
+      case 'chat':
+        final gid = m['guard_id'];
+        if (gid is! int) return;
+        final msg = m['message'];
+        if (m['read'] == 'sala') chatUnread.remove(gid);
+        if (msg is Map && msg['from_guard'] == true) chatUnread[gid] = (chatUnread[gid] ?? 0) + 1;
+        _chat.add(m);
       default:
         return;
     }
@@ -281,6 +319,8 @@ class Centrale extends ChangeNotifier {
     _live?.stop();
     _incoming.close();
     _changes.close();
+    _chat.close();
+    _guardPos.close();
     super.dispose();
   }
 }

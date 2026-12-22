@@ -96,6 +96,15 @@ def demo_guards(st: Store) -> list[tuple[str, str]]:
     s1 = st.shift_start(free["id"], "Demo", ago(60))
     st.add_positions(free["id"], [{"at": ago(m / 2), "lat": 44.0598 + m * 0.0002, "lon": 12.5683 - m * 0.0001,
                                    "acc": 12} for m in range(10, 0, -1)])
+    # chat con la sala: un messaggio della guardia ancora da leggere
+    sala = st.get_user(username="demo")
+    st.chat_add(free["id"], True, "Inizio il turno, faccio il giro della zona industriale.", free["id"], free["name"],
+                at=ago(55))
+    st.chat_add(free["id"], False, "Ricevuto, buon lavoro. Avvisaci se trovi qualcosa di strano.",
+                sala["id"] if sala else None, "Sala operativa", at=ago(54))
+    st.chat_read(free["id"], by_guard=True)
+    st.chat_add(free["id"], True, "Cancello del magazzino in Via dell'Industria aperto, nessuno in giro. Lo richiudo.",
+                free["id"], free["name"], at=ago(3))
     # giro di mezz'ora fa, completato
     r1 = st.get_round(rids[1])
     old, _ = st.run_start(r1, free, s1["id"], at=ago(50))

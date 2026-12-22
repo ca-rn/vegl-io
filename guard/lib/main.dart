@@ -5,6 +5,7 @@ import 'package:veglio_core/theme.dart';
 
 import 'model.dart';
 import 'notify.dart';
+import 'screens/chat.dart';
 import 'screens/home.dart';
 import 'screens/job.dart';
 import 'screens/login.dart';
@@ -20,7 +21,7 @@ Future<void> main() async {
     debugPrint('notifiche non disponibili: $e');
   }
   final g = Guard();
-  runApp(GuardApp(g: g, openFirst: await Notify.instance.launchJobId()));
+  runApp(GuardApp(g: g, openFirst: await Notify.instance.launchPayload()));
   await g.boot();
 }
 
@@ -28,8 +29,8 @@ class GuardApp extends StatefulWidget {
   const GuardApp({super.key, required this.g, this.openFirst});
   final Guard g;
 
-  /// Intervento da aprire subito: l'app è stata avviata toccando la sua notifica.
-  final int? openFirst;
+  /// Da aprire subito (un intervento o la chat): l'app è stata avviata toccando la sua notifica.
+  final String? openFirst;
 
   @override
   State<GuardApp> createState() => _GuardAppState();
@@ -37,7 +38,7 @@ class GuardApp extends StatefulWidget {
 
 class _GuardAppState extends State<GuardApp> with WidgetsBindingObserver {
   final _nav = GlobalKey<NavigatorState>();
-  int? _toOpen;
+  String? _toOpen;
 
   Guard get g => widget.g;
 
@@ -45,8 +46,8 @@ class _GuardAppState extends State<GuardApp> with WidgetsBindingObserver {
   void initState() {
     super.initState();
     _toOpen = widget.openFirst;
-    Notify.instance.onOpen = (id) {
-      _toOpen = id;
+    Notify.instance.onOpen = (payload) {
+      _toOpen = payload;
       _openPending();
     };
     g.addListener(_onModel);
@@ -77,11 +78,16 @@ class _GuardAppState extends State<GuardApp> with WidgetsBindingObserver {
   }
 
   void _openPending() {
-    final id = _toOpen;
-    if (id == null || g.loading || !g.signedIn || g.view == null) return;
+    final what = _toOpen;
+    if (what == null || g.loading || !g.signedIn || g.view == null) return;
     _toOpen = null;
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      _nav.currentState?.push(MaterialPageRoute(builder: (_) => JobScreen(g: g, jobId: id)));
+      final id = int.tryParse(what);
+      if (what == chatPayload) {
+        _nav.currentState?.push(MaterialPageRoute(builder: (_) => ChatScreen(g: g)));
+      } else if (id != null) {
+        _nav.currentState?.push(MaterialPageRoute(builder: (_) => JobScreen(g: g, jobId: id)));
+      }
     });
   }
 

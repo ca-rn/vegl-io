@@ -22,6 +22,7 @@ dependencies:
   crypto: ^3.0.3
   url_launcher: ^6.3.0
   battery_plus: ^7.0.0
+  image_picker: ^1.1.2
 
 dev_dependencies:
   flutter_test:

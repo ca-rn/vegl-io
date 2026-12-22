@@ -2181,6 +2181,7 @@ function connect() {
     else if (msg.type === "note") onNote(msg.note);
     else if (msg.type === "dispatch") onDispatch(msg.dispatch);
     else if (msg.type === "guards") scheduleGuards();
+    else if (msg.type === "chat") onChat(msg);
     else if (msg.type === "guard_pos") {
       const g = (state.guards || []).find((x) => x.id === msg.user_id);
       if (g) { g.position = msg.pos; if (state.view === "guards") renderGuards(); }
@@ -2275,11 +2276,112 @@ function renderGuards() {
     const st = guardStatus(g);
     return `<li class="acc guard g-${st.cls}">
       <div class="acc-top">${avatarHtml(g.username, g.name)}<div><h3>${esc(g.name)}</h3><p>${esc(st.txt)}</p></div>
+        ${state.guardPositions ? `<button type="button" class="btn ghost small chat-btn" data-chat="${g.id}" title="Chat con ${esc(g.name)}">Chat${g.unread ? ` <b class="count">${g.unread}</b>` : ""}</button>` : ""}
         <span class="link-dot ${g.connected ? "ok" : ""}" title="${g.connected ? "App collegata adesso" : "App non collegata"}"></span></div>
       ${g.shift || posLine(g) ? `<div class="acc-foot">${g.shift ? `<span>In servizio dalle ${esc(hhmm(g.shift.started_at))}</span>` : "<span></span>"}${posLine(g)}</div>` : ""}
     </li>`;
   }).join("") : `<li class="empty">Nessuna guardia. Crea gli utenti delle guardie in Gestione › Utenti, nel gruppo «Guardie»: poi entrano dall'app sul telefono.</li>`;
+  updateGuardBadge();
 }
+
+
+// ------------------------------------------------------------------ chat con le guardie
+// Una conversazione per guardia, condivisa da chi segue le guardie. Le foto mandate dal posto
+// sono anche nella scheda dell'allarme.
+const chat = { gid: null, msgs: new Map() };
+function chatUnreadTotal() { return (state.guards || []).reduce((n, g) => n + (g.unread || 0), 0); }
+function updateGuardBadge() {
+  const late = state.lateRounds || 0, unread = chatUnreadTotal();
+  const b = $("#guardAlertCount");
+  b.textContent = late + unread;
+  b.classList.toggle("hidden", !(late + unread));
+  b.title = [unread ? `${unread} messaggi delle guardie da leggere` : "", late ? `${late} giri in ritardo` : ""].filter(Boolean).join(", ");
+}
+function chatBeep() {
+  try {
+    sound.ctx = sound.ctx || new AudioContext(); sound.ctx.resume();
+    const c = sound.ctx;
+    for (const [f, t] of [[880, 0], [1320, 0.16]]) {
+      const o = c.createOscillator(), g = c.createGain();
+      o.frequency.value = f;
+      g.gain.setValueAtTime(0.0001, c.currentTime + t);
+      g.gain.exponentialRampToValueAtTime(0.2, c.currentTime + t + 0.02);
+      g.gain.exponentialRampToValueAtTime(0.0001, c.currentTime + t + 0.25);
+      o.connect(g).connect(c.destination);
+      o.start(c.currentTime + t); o.stop(c.currentTime + t + 0.3);
+    }
+  } catch {}
+}
+function renderChat() {
+  const list = [...chat.msgs.values()].sort((a, b) => a.id - b.id);
+  const g = (state.guards || []).find((x) => x.id === chat.gid);
+  const name = g ? g.name : "la guardia";
+  $("#chatList").innerHTML = list.length ? list.map((m) => {
+    const head = [m.author, hhmm(m.at), m.site].filter(Boolean).map(esc).join(" · ");
+    const photo = m.photo ? `<a href="${esc(m.photo)}" target="_blank" rel="noopener"><img src="${esc(m.photo)}" alt="Foto dal posto" loading="lazy"></a>` : "";
+    const status = m.from_guard ? "" : `<small>${m.read_at ? "Letto dalla guardia" : "Arrivato"}</small>`;
+    return `<li class="chat-msg${m.from_guard ? "" : " me"}"><small>${head}</small>${photo}${m.text ? `<p>${esc(m.text)}</p>` : ""}${status}</li>`;
+  }).join("") : `<li class="empty">Nessun messaggio con ${esc(name)}. Il messaggio arriva sul telefono della guardia con un suono.</li>`;
+  const ul = $("#chatList");
+  ul.scrollTop = ul.scrollHeight;
+}
+async function chatRead(gid) {
+  const g = (state.guards || []).find((x) => x.id === gid);
+  if (g && g.unread) { g.unread = 0; renderGuards(); }
+  try { await api(`/api/guards/${gid}/chat/read`, { method: "POST" }); } catch {}
+}
+async function openChat(gid) {
+  const g = (state.guards || []).find((x) => x.id === gid);
+  chat.gid = gid; chat.msgs = new Map();
+  $("#chatTitle").textContent = `Chat con ${g ? g.name : "la guardia"}`;
+  $("#chatList").innerHTML = `<li class="empty">Caricamento…</li>`;
+  dlg("#chatSheet", true);
+  try {
+    const d = await api(`/api/guards/${gid}/chat`);
+    for (const m of d.messages || []) chat.msgs.set(m.id, m);
+    renderChat();
+    chatRead(gid);
+    $("#chatText").focus();
+  } catch (e) { $("#chatList").innerHTML = `<li class="empty">${esc(e.message)}</li>`; }
+}
+function closeChat() { chat.gid = null; dlg("#chatSheet", false); }
+function onChat(msg) {
+  const g = (state.guards || []).find((x) => x.id === msg.guard_id);
+  if (msg.read === "sala" && g) g.unread = 0;
+  const m = msg.message;
+  if (m) {
+    if (chat.gid === msg.guard_id) {
+      chat.msgs.set(m.id, m); renderChat();
+      if (m.from_guard) chatRead(msg.guard_id);
+    } else if (m.from_guard) {
+      if (g) g.unread = (g.unread || 0) + 1;
+      chatBeep();
+      toast(`${m.author || "Guardia"}: ${m.text || "ha mandato una foto"}`);
+    }
+  } else if (msg.read === "guard" && chat.gid === msg.guard_id) {
+    api(`/api/guards/${msg.guard_id}/chat`).then((d) => { for (const x of d.messages || []) chat.msgs.set(x.id, x); renderChat(); }).catch(() => {});
+  }
+  renderGuards();
+}
+$("#chatForm").addEventListener("submit", async (ev) => {
+  ev.preventDefault();
+  const t = $("#chatText").value.trim();
+  if (!t || chat.gid == null) return;
+  try {
+    const m = await api(`/api/guards/${chat.gid}/chat`, { method: "POST", body: { text: t } });
+    $("#chatText").value = "";
+    chat.msgs.set(m.id, m); renderChat();
+  } catch (e) { toast(e.message); }
+});
+$("#chatText").addEventListener("keydown", (ev) => {
+  if (ev.key === "Enter" && !ev.shiftKey) { ev.preventDefault(); $("#chatForm").requestSubmit(); }
+});
+$("#chatClose").addEventListener("click", closeChat);
+$("#chatSheet").addEventListener("click", (ev) => { if (ev.target === $("#chatSheet")) closeChat(); });
+$("#guardList").addEventListener("click", (ev) => {
+  const b = ev.target.closest("[data-chat]");
+  if (b) openChat(Number(b.dataset.chat));
+});
 
 function whenShort(iso) { const f = fmtTime(iso); return f.d === "oggi" ? `oggi alle ${f.t.slice(0, 5)}` : `${f.d} ${f.t.slice(0, 5)}`; }
 function roundWhen(r) {
@@ -2294,8 +2396,8 @@ function roundWhen(r) {
 function renderRounds() {
   const rounds = state.rounds || [];
   const late = rounds.filter((r) => r.late_minutes != null).length;
-  const b = $("#guardAlertCount");
-  b.textContent = late; b.classList.toggle("hidden", !late);
+  state.lateRounds = late;
+  updateGuardBadge();
   $("#roundList").innerHTML = rounds.length ? rounds.map((r) => {
     const last = r.last_run;
     const lastTxt = !last ? "Mai fatto" : last.ended_at

@@ -2294,7 +2294,7 @@ def make_app(rx: Centrale, cfg: Config) -> web.Application:
     async def guard_chat_read(request):
         u = me_user(request)
         if store.chat_read(u["id"], by_guard=True):
-            rx.broadcast({"type": "chat", "guard_id": u["id"], "read": True})
+            rx.broadcast({"type": "chat", "guard_id": u["id"], "read": "guard"})
         return web.json_response({"ok": True})
 
     @need("guard")
@@ -2383,8 +2383,9 @@ def make_app(rx: Centrale, cfg: Config) -> web.Application:
         u = me_user(request)
         m, _ = store.chat_add(g["id"], False, text, author_id=u["id"], author=u.get("full_name") or u["username"],
                               dispatch_id=disp["id"] if disp else None)
-        store.chat_read(g["id"], by_guard=False)          # chi risponde ha letto
         push_chat(m)
+        if store.chat_read(g["id"], by_guard=False):        # chi risponde ha letto
+            rx.broadcast({"type": "chat", "guard_id": g["id"], "read": "sala"})
         return web.json_response(chat_out(m, False))
 
     @need("guards.manage")
@@ -2393,7 +2394,7 @@ def make_app(rx: Centrale, cfg: Config) -> web.Application:
         if err:
             return err
         if store.chat_read(g["id"], by_guard=False):
-            rx.broadcast({"type": "chat", "guard_id": g["id"], "read": True})
+            rx.broadcast({"type": "chat", "guard_id": g["id"], "read": "sala"})
         return web.json_response({"ok": True})
 
     @need("guard")

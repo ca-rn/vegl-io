@@ -5,6 +5,7 @@ import 'package:veglio_core/theme.dart';
 
 import '../core/view.dart';
 import '../model.dart';
+import 'chat.dart';
 import 'widgets.dart';
 
 class JobScreen extends StatefulWidget {
@@ -77,6 +78,26 @@ class _JobScreenState extends State<JobScreen> {
               onPressed: () => _navigate(context, j),
               icon: const Icon(Icons.navigation_outlined),
               label: const Text('Portami lì'),
+            ),
+          ),
+        ]),
+        const SizedBox(height: 10),
+        Row(children: [
+          if (j.acceptedAt != null && j.endedAt == null) ...[
+            Expanded(
+              child: OutlinedButton.icon(
+                onPressed: () => takePhoto(context, widget.g, j),
+                icon: const Icon(Icons.photo_camera_outlined),
+                label: const Text('Manda una foto'),
+              ),
+            ),
+            const SizedBox(width: 10),
+          ],
+          Expanded(
+            child: OutlinedButton.icon(
+              onPressed: () => Navigator.push(context, MaterialPageRoute(builder: (_) => ChatScreen(g: widget.g))),
+              icon: const Icon(Icons.chat_bubble_outline),
+              label: const Text('Scrivi alla sala'),
             ),
           ),
         ]),

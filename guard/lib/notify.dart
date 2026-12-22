@@ -1,4 +1,5 @@
-// Notifiche: nuovi interventi (forti, ripetute finché non si accettano) e problemi del servizio.
+// Notifiche: nuovi interventi (forti, ripetute finché non si accettano), messaggi della sala e
+// problemi del servizio.
 // Funziona sia nell'app sia nel servizio del turno.
 import 'package:flutter/foundation.dart';
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
@@ -7,6 +8,9 @@ import 'core/view.dart';
 
 const _jobChannel = 'interventi';
 const _problemChannel = 'servizio_problemi';
+const _chatChannel = 'chat';
+const chatId = 900000003;
+const chatPayload = 'chat';
 const problemId = 900000002;
 
 class Notify {
@@ -15,15 +19,16 @@ class Notify {
 
   final _plugin = FlutterLocalNotificationsPlugin();
   bool _ready = false;
-  void Function(int jobId)? onOpen;
+  /// Notifica toccata: il numero di un intervento, o [chatPayload].
+  void Function(String payload)? onOpen;
 
   Future<void> init() async {
     if (_ready) return;
     await _plugin.initialize(
       settings: const InitializationSettings(android: AndroidInitializationSettings('@mipmap/ic_launcher')),
       onDidReceiveNotificationResponse: (r) {
-        final id = int.tryParse(r.payload ?? '');
-        if (id != null) onOpen?.call(id);
+        final p = r.payload ?? '';
+        if (p.isNotEmpty) onOpen?.call(p);
       },
     );
     final a = _plugin.resolvePlatformSpecificImplementation<AndroidFlutterLocalNotificationsPlugin>();
@@ -35,6 +40,14 @@ class Notify {
       playSound: true,
       enableVibration: true,
       audioAttributesUsage: AudioAttributesUsage.alarm,
+    ));
+    await a?.createNotificationChannel(const AndroidNotificationChannel(
+      _chatChannel,
+      'Messaggi dalla centrale',
+      description: 'Messaggi scritti dalla sala nella chat',
+      importance: Importance.high,
+      playSound: true,
+      enableVibration: true,
     ));
     await a?.createNotificationChannel(const AndroidNotificationChannel(
       _problemChannel,
@@ -51,10 +64,10 @@ class Notify {
         ?.requestNotificationsPermission();
   }
 
-  Future<int?> launchJobId() async {
+  Future<String?> launchPayload() async {
     try {
       final d = await _plugin.getNotificationAppLaunchDetails();
-      if (d != null && d.didNotificationLaunchApp) return int.tryParse(d.notificationResponse?.payload ?? '');
+      if (d != null && d.didNotificationLaunchApp) return d.notificationResponse?.payload;
     } catch (e) {
       debugPrint('apertura da notifica non leggibile: $e');
     }
@@ -104,4 +117,24 @@ class Notify {
   }
 
   Future<void> clearProblem() => cancel(problemId);
+
+  /// Messaggio della sala: suona come un messaggio, toccandolo si apre la chat.
+  Future<void> chat(String author, String text) async {
+    await init();
+    await _plugin.show(
+      id: chatId,
+      title: author.isEmpty ? 'Messaggio dalla centrale' : 'Messaggio da $author',
+      body: text,
+      notificationDetails: NotificationDetails(
+        android: AndroidNotificationDetails(_chatChannel, 'Messaggi dalla centrale',
+            importance: Importance.high,
+            priority: Priority.high,
+            category: AndroidNotificationCategory.message,
+            styleInformation: BigTextStyleInformation(text)),
+      ),
+      payload: chatPayload,
+    );
+  }
+
+  Future<void> clearChat() => cancel(chatId);
 }

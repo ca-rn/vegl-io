@@ -5,6 +5,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:veglio_core/api.dart';
+import 'package:veglio_guardie/core/outbox.dart';
 import 'package:veglio_guardie/core/queue.dart';
 import 'package:veglio_guardie/core/sender.dart';
 import 'package:veglio_guardie/core/view.dart';
@@ -23,7 +24,7 @@ http.Response json(Object body, [int status = 200]) =>
     http.Response(jsonEncode(body), status, headers: {'content-type': 'application/json'});
 
 Map<String, dynamic> state() => {
-      'api': 1,
+      'api': 2,
       'user': {'id': 7, 'username': 'g', 'full_name': 'Guardia'},
       'shift': null,
       'jobs': [
@@ -198,5 +199,72 @@ void main() {
     expect(rep.state, FlushState.done);
     expect((await q.rejected()).single.kind, 'scan');
     expect(await q.waiting(), isEmpty);
+  });
+
+  test('posizione: più spesso durante un intervento non concluso', () {
+    expect(gpsSeconds(null), 10);
+    expect(gpsSeconds({'position_seconds': 20, 'position_seconds_job': 5, 'jobs': []}), 20);
+    expect(gpsSeconds({'position_seconds': 20, 'position_seconds_job': 5, 'jobs': [{'ended_at': null}]}), 5);
+    expect(gpsSeconds({'position_seconds': 20, 'position_seconds_job': 5, 'jobs': [{'ended_at': 'x'}]}), 20);
+    expect(gpsSeconds({'position_seconds': 1, 'position_seconds_job': 0}), 10); // valori assurdi: quelli normali
+    expect(gpsSeconds({'position_seconds': 4, 'position_seconds_job': 8, 'jobs': [{'ended_at': null}]}), 4);
+  });
+
+  test('chat: messaggi della centrale senza doppioni, poi quelli ancora sul telefono', () {
+    final list = mergeChat([
+      {'id': 2, 'text': 'due', 'from_guard': false},
+      {'id': 1, 'text': 'uno', 'from_guard': true},
+      {'id': 2, 'text': 'due', 'from_guard': false},
+    ], [ChatMsg({'text': 'in coda', 'from_guard': true}, pending: true)]);
+    expect(list.map((m) => m.text), ['uno', 'due', 'in coda']);
+    expect(list.last.pending, isTrue);
+    expect(list.first.mine, isTrue);
+  });
+
+  test('messaggi e foto: una foto rifiutata non ferma i messaggi, il file si cancella dopo l\'invio', () async {
+    final out = MemoryOutbox();
+    final jpeg = [0xFF, 0xD8, 0xFF, 0xE0, 1, 2, 3, 4];
+    final files = {'/foto/a.jpg': jpeg, '/foto/b.jpg': jpeg};
+    await out.addOut(OutItem.photo(3, '/foto/a.jpg', note: 'Porta aperta'));
+    await out.addOut(OutItem.chat('Sono sul posto', jobId: 3));
+    await out.addOut(OutItem.photo(9, '/foto/b.jpg'));
+    await out.addOut(OutItem.photo(3, '/foto/sparita.jpg'));
+    final log = <String>[];
+    final types = <String?>[];
+    final rep = await flushOutbox(
+      fakeApi((r) {
+        types.add(r.headers['Content-Type']);
+        if (r.url.path.contains('/jobs/9/')) return json({'error': 'Intervento non trovato'}, 404);
+        return json({'id': 1});
+      }, log: log),
+      out,
+      read: (p) async => files[p],
+      delete: (p) async => files.remove(p),
+    );
+    expect(rep.state, OutState.done);
+    expect(rep.sent, 2);
+    expect(rep.rejected, 2);
+    expect(log, ['POST /api/guard/jobs/3/photo', 'POST /api/guard/chat', 'POST /api/guard/jobs/9/photo']);
+    expect(types.first, 'image/jpeg');
+    expect(files.containsKey('/foto/a.jpg'), isFalse); // mandata: cancellata
+    expect(files.containsKey('/foto/b.jpg'), isTrue); // rifiutata: resta finché la guardia non la toglie
+    expect((await out.outRejected()).map((m) => m.error), ['Intervento non trovato', 'La foto non è più sul telefono']);
+    expect(await out.outWaiting(), isEmpty);
+  });
+
+  test('messaggi senza rete: restano in coda nello stesso ordine', () async {
+    final out = MemoryOutbox();
+    await out.addOut(OutItem.chat('uno'));
+    await out.addOut(OutItem.chat('due'));
+    final rep = await flushOutbox(fakeApi((r) => json({'error': 'occupata'}, 503)), out,
+        read: (_) async => null, delete: (_) async {});
+    expect(rep.state, OutState.offline);
+    expect((await out.outWaiting()).map((m) => m.text), ['uno', 'due']);
+  });
+
+  test('foto: solo JPEG e PNG veri', () {
+    expect(photoType([0xFF, 0xD8, 0xFF, 0xE1, 0]), 'image/jpeg');
+    expect(photoType([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0]), 'image/png');
+    expect(photoType('<html>'.codeUnits), isNull);
   });
 }

@@ -5,14 +5,17 @@ import 'dart:async';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_foreground_task/flutter_foreground_task.dart';
 import 'package:geolocator/geolocator.dart';
+import 'package:image_picker/image_picker.dart';
 import 'package:veglio_core/api.dart';
 import 'package:veglio_core/models.dart';
 
+import 'core/outbox.dart';
 import 'core/queue.dart';
 import 'core/sender.dart';
 import 'core/view.dart';
 import 'db.dart';
 import 'notify.dart';
+import 'photos.dart';
 import 'service.dart';
 import 'session.dart';
 
@@ -58,6 +61,8 @@ class Guard extends ChangeNotifier {
     _timer?.cancel();
     _timer = Timer.periodic(const Duration(seconds: 20), (_) => unawaited(sync()));
     await sync(refresh: true);
+    unawaited(flushOut());
+    unawaited(_recoverPhoto());
     // il servizio era attivo ma il telefono è stato riavviato o l'app chiusa a forza
     if (view?.onDuty == true && !serviceOn) {
       problem = 'Il servizio sul telefono è fermo: la posizione non viene mandata. Tocca «Riprendi».';
@@ -79,6 +84,7 @@ class Guard extends ChangeNotifier {
     final q = _q;
     if (q == null) return;
     view = GuardView.build(state ?? const {}, await q.waiting(), await q.rejected());
+    await _rebuildChat();
     notifyListeners();
   }
 
@@ -94,6 +100,7 @@ class Guard extends ChangeNotifier {
         await _reload();
         return;
       }
+      unawaited(flushOut());
       final rep = await flushQueue(a, q);
       if (rep.state == FlushState.needLogin) return await _sessionEnded(rep.message);
       if (rep.state == FlushState.blocked) problem = rep.message;
@@ -180,6 +187,8 @@ class Guard extends ChangeNotifier {
     saved = await SessionStore.load();
     _q = null;
     view = null;
+    _chatSeen.clear();
+    chat = const [];
     notifyListeners();
   }
 
@@ -292,6 +301,156 @@ class Guard extends ChangeNotifier {
     final run = view?.run;
     if (run == null) return;
     await _do(Actions.runEnd(run.key, note.trim()));
+  }
+
+  // ---- chat con la sala e foto dal posto
+  /// Messaggi da mostrare: quelli della centrale più quelli ancora sul telefono.
+  List<ChatMsg> chat = const [];
+  final _chatSeen = <int, Map<String, dynamic>>{};
+  int _chatUnread = 0;
+  bool _outBusy = false;
+  int get chatUnread => _chatUnread;
+  int get chatRejected => chat.where((m) => m.error != null).length;
+
+  /// Intervento a cui legare una foto: quello sul posto, altrimenti quello accettato più recente.
+  Job? get photoJob {
+    final open = view?.openJobs ?? const <Job>[];
+    return open.where((j) => j.arrivedAt != null).firstOrNull ?? open.where((j) => j.acceptedAt != null).firstOrNull;
+  }
+
+  Future<void> _rebuildChat() async {
+    final q = _q, v = view;
+    if (q == null || v == null) return;
+    for (final m in v.chat) {
+      final id = m['id'];
+      if (id is int) _chatSeen[id] = m;
+    }
+    _chatUnread = v.chatUnread;
+    String site(int? jobId) => v.jobs.where((j) => j.id == jobId).firstOrNull?.placeName ?? '';
+    ChatMsg local(OutItem o, {String? error}) => ChatMsg({
+          'from_guard': true,
+          'text': o.text,
+          'at': o.created,
+          'file': o.file ?? '',
+          'site': site(o.jobId),
+        }, pending: error == null, error: error);
+    chat = mergeChat(_chatSeen.values.toList(), [
+      for (final o in await q.outRejected()) local(o, error: o.error),
+      for (final o in await q.outWaiting()) local(o),
+    ]);
+  }
+
+  /// Rilegge la chat dalla centrale (all'apertura e, finché è aperta, ogni pochi secondi).
+  Future<void> loadChat() async {
+    final a = api;
+    if (a == null) return;
+    try {
+      final r = await a.send('GET', '/api/guard/chat');
+      if (r is! Map) return;
+      for (final m in (r['messages'] as List? ?? const []).whereType<Map>()) {
+        final id = m['id'];
+        if (id is int) _chatSeen[id] = m.cast<String, dynamic>();
+      }
+      final unread = r['unread'];
+      await _rebuildChat();
+      if (unread is int) _setUnread(unread);
+      notifyListeners();
+    } catch (e) {
+      debugPrint('chat non letta: $e');
+    }
+  }
+
+  void _setUnread(int n) {
+    _chatUnread = n;
+    try {
+      view?.state['chat_unread'] = n; // fino al prossimo aggiornamento dalla centrale
+    } catch (_) {
+      // stato vuoto (non ancora letto dalla centrale)
+    }
+  }
+
+  /// La guardia ha letto i messaggi della sala.
+  Future<void> readChat() async {
+    unawaited(Notify.instance.clearChat());
+    if (_chatUnread == 0) return;
+    _setUnread(0);
+    notifyListeners();
+    try {
+      await api?.send('POST', '/api/guard/chat/read');
+    } catch (_) {
+      // alla prossima apertura si riprova
+    }
+  }
+
+  Future<void> sendChat(String text, {int? jobId}) async {
+    final t = text.trim();
+    if (t.isEmpty || _q == null) return;
+    await _q!.addOut(OutItem.chat(t, jobId: jobId));
+    await _rebuildChat();
+    notifyListeners();
+    unawaited(flushOut());
+  }
+
+  /// Foto appena scattata: si tiene sul telefono e parte appena possibile.
+  Future<void> sendPhoto(Job j, String path, String note) async {
+    final q = _q;
+    if (q == null) return;
+    final kept = await keepPhoto(path);
+    await q.addOut(OutItem.photo(j.id, kept, note: note));
+    await _rebuildChat();
+    notifyListeners();
+    unawaited(flushOut());
+  }
+
+  /// Ricorda per quale intervento si sta scattando la foto: se Android chiude l'app mentre la
+  /// fotocamera è aperta, al rientro la foto si recupera e va comunque a quell'intervento.
+  Future<void> photoFor(Job? j) async => _q?.put('foto_intervento', j == null ? '' : '${j.id}');
+
+  Future<void> _recoverPhoto() async {
+    final q = _q;
+    if (q == null) return;
+    try {
+      final lost = await ImagePicker().retrieveLostData();
+      final file = lost.file ?? (lost.files?.isNotEmpty == true ? lost.files!.first : null);
+      final jobId = int.tryParse(await q.get('foto_intervento') ?? '');
+      final j = view?.jobs.where((x) => x.id == jobId).firstOrNull;
+      if (file != null && j != null) await sendPhoto(j, file.path, '');
+    } catch (e) {
+      debugPrint('foto non recuperata: $e');
+    }
+  }
+
+  /// Manda messaggi e foto (anche col servizio fermo). La centrale non li raddoppia se arrivano
+  /// anche dal servizio.
+  Future<void> flushOut() async {
+    final q = _q, a = api;
+    if (_outBusy || q == null || a == null) return;
+    _outBusy = true;
+    try {
+      final rep = await flushOutbox(a, q, read: readPhoto, delete: deletePhoto);
+      if (rep.state == OutState.needLogin) return await _sessionEnded(rep.message);
+      if (rep.sent > 0) await loadChat();
+      await _rebuildChat();
+      notifyListeners();
+    } finally {
+      _outBusy = false;
+    }
+  }
+
+  /// Toglie i messaggi e le foto che la centrale non ha accettato.
+  Future<void> clearChatRejected() async {
+    final q = _q;
+    if (q == null) return;
+    for (final o in await q.outRejected()) {
+      if (o.file != null) {
+        try {
+          await deletePhoto(o.file!);
+        } catch (_) {}
+      }
+    }
+    await q.outClearRejected();
+    await _rebuildChat();
+    notifyListeners();
   }
 
   Future<void> clearRejected() async {

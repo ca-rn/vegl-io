@@ -7,7 +7,7 @@ import 'package:crypto/crypto.dart';
 import 'queue.dart';
 
 /// Versione dell'interfaccia delle guardie che questa app sa usare.
-const guardApi = 1;
+const guardApi = 2;
 
 String _s(Object? v) => v == null ? '' : '$v';
 int _i(Object? v) => v is int ? v : int.tryParse('$v') ?? 0;
@@ -19,6 +19,45 @@ DateTime? parseTime(Object? v) => DateTime.tryParse(_s(v))?.toLocal();
 
 /// Impronta del codice di un punto, come la calcola la centrale.
 String qrHash(String code) => sha256.convert(utf8.encode(code.trim())).toString();
+
+/// Ogni quanti secondi leggere la posizione: quello deciso dalla centrale, più spesso durante un
+/// intervento non ancora concluso (la sala segue la guardia mentre va sul posto).
+int gpsSeconds(Map<String, dynamic>? state) {
+  int pick(Object? v, int base) => v is int && v >= 3 ? v : base;
+  final every = pick(state?['position_seconds'], 10);
+  final job = pick(state?['position_seconds_job'], 5);
+  final jobs = state?['jobs'];
+  final busy = jobs is List && jobs.any((j) => j is Map && j['ended_at'] == null);
+  return busy && job < every ? job : every;
+}
+
+/// Un messaggio della chat con la sala (o una foto mandata dal posto).
+class ChatMsg {
+  ChatMsg(this.raw, {this.pending = false, this.error});
+  final Map<String, dynamic> raw;
+  final bool pending; // scritto sul telefono, non ancora arrivato alla centrale
+  final String? error; // non accettato dalla centrale
+  int get id => _i(raw['id']);
+  bool get mine => raw['from_guard'] == true;
+  String get author => _s(raw['author']);
+  String get text => _s(raw['text']);
+  String get site => _s(raw['site']);
+  String get photo => _s(raw['photo']); // indirizzo della foto sulla centrale
+  String get localFile => _s(raw['file']); // foto ancora sul telefono
+  bool get hasPhoto => photo.isNotEmpty || localFile.isNotEmpty;
+  DateTime? get at => parseTime(raw['at']);
+  bool get read => raw['read_at'] != null;
+}
+
+/// Unisce i messaggi arrivati dalla centrale (senza doppioni, in ordine) e quelli ancora in coda.
+List<ChatMsg> mergeChat(List<Map<String, dynamic>> server, List<ChatMsg> waiting) {
+  final byId = <int, Map<String, dynamic>>{};
+  for (final m in server) {
+    byId[_i(m['id'])] = m;
+  }
+  final ids = byId.keys.toList()..sort();
+  return [for (final id in ids) ChatMsg(byId[id]!), ...waiting];
+}
 
 class Point {
   Point(this.raw);
@@ -150,7 +189,9 @@ class GuardView {
   DateTime? get shiftStart => parseTime(shift?['started_at']);
   String get name => _s(user['full_name']).isEmpty ? _s(user['username']) : _s(user['full_name']);
   int get userId => _i(user['id']);
-  int get positionSeconds => _i(state['position_seconds']) > 0 ? _i(state['position_seconds']) : 30;
+  int get positionSeconds => gpsSeconds(state);
+  List<Map<String, dynamic>> get chat => _l(state['chat']);
+  int get chatUnread => _i(state['chat_unread']);
   String get centerName => _s(state['center_name']);
   List<Job> get openJobs => jobs.where((j) => j.endedAt == null).toList();
   Round? roundById(int id) => rounds.where((r) => r.id == id).firstOrNull;

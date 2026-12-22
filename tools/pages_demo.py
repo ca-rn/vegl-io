@@ -54,6 +54,11 @@ def record(base: str, user: str, password: str, out: str) -> None:
             g[p.split("?")[0]] = get(p)
         except Exception as e:                       # noqa: BLE001 - alcune voci possono mancare
             print("salto", p, e)
+    for gd in g.get("/api/guards", {}).get("guards", []):
+        try:
+            g[f"/api/guards/{gd['id']}/chat"] = get(f"/api/guards/{gd['id']}/chat")
+        except Exception as e:                       # noqa: BLE001
+            print("salto la chat", gd["id"], e)
     g["/api/report"] = get("/api/report?days=30")
     events = get("/api/events?limit=200")
     g["/api/events"] = events

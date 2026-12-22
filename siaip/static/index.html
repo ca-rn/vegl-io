@@ -640,6 +640,18 @@
 <div id="printQr" class="print-only"></div>
 
 <!-- utente web -->
+<!-- chat con una guardia -->
+<div id="chatSheet" class="sheet hidden">
+  <form id="chatForm" class="sheet-box chat-box" autocomplete="off">
+    <div class="chat-head"><h2 id="chatTitle">Chat</h2><button type="button" id="chatClose" class="btn ghost small">Chiudi</button></div>
+    <ul id="chatList" class="chat-list" aria-live="polite"></ul>
+    <div class="chat-send">
+      <textarea id="chatText" class="input" rows="2" maxlength="2000" placeholder="Scrivi alla guardia (Invio per mandare, Maiusc+Invio per andare a capo)"></textarea>
+      <button type="submit" class="btn primary">Manda</button>
+    </div>
+  </form>
+</div>
+
 <div id="userEditor" class="sheet hidden">
   <form id="userForm" class="sheet-box" autocomplete="off">
     <h2 id="userTitle">Utente</h2>

@@ -4,6 +4,7 @@ import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:veglio_core/api.dart';
+import 'package:veglio_guardie/core/outbox.dart';
 import 'package:veglio_guardie/core/queue.dart';
 import 'package:veglio_guardie/core/sender.dart';
 import 'package:veglio_guardie/core/view.dart';
@@ -122,6 +123,57 @@ void main() {
     await end.add(Actions.shiftEnd());
     expect((await flushQueue(g, end)).state, FlushState.done);
     expect((await guardState(g))['shift'], isNull);
+  }, skip: skip);
+
+  test('chat e foto dal posto: arrivano alla sala una volta sola, la sala risponde', () async {
+    final op = await signIn(opUser, opPass);
+    final g = await signIn(guardUser, guardPass);
+    final me = ((await guardState(g))['user'] as Map)['id'] as int;
+    final events = ((await op.send('GET', '/api/events', query: {'unacked': '1', 'limit': '50'})) as List).cast<Map>();
+    final ev = events.last;
+    await op.send('POST', '/api/events/${ev['id']}/dispatch', body: {'guard_id': me});
+    final job = ((await guardState(g))['jobs'] as List).cast<Map>().firstWhere((j) => j['event_id'] == ev['id']);
+
+    final jpeg = [0xFF, 0xD8, 0xFF, 0xE0, ...List.filled(300, 0x11), 0xFF, 0xD9];
+    final files = <String, List<int>>{'foto-1.jpg': jpeg};
+    final out = MemoryOutbox();
+    await out.addOut(OutItem.chat('Sul posto, tutto chiuso', jobId: job['id'] as int));
+    await out.addOut(OutItem.photo(job['id'] as int, 'foto-1.jpg', note: 'Porta sul retro'));
+    final copy = [...out.items]; // per il reinvio
+    final rep = await flushOutbox(g, out, read: (p) async => files[p], delete: (p) async => files.remove(p));
+    expect(rep.state, OutState.done, reason: rep.message);
+    expect(rep.sent, 2);
+    expect(files, isEmpty, reason: 'la foto mandata si cancella dal telefono');
+
+    // rete caduta prima della risposta: la stessa coda rimandata non crea doppioni
+    final again = MemoryOutbox();
+    for (final m in copy) {
+      await again.addOut(m);
+    }
+    files['foto-1.jpg'] = jpeg;
+    final rep2 = await flushOutbox(g, again, read: (p) async => files[p], delete: (p) async => files.remove(p));
+    expect(rep2.state, OutState.done, reason: rep2.message);
+
+    // la sala vede i due messaggi, la foto è anche nella scheda dell'allarme
+    final chat = (((await op.send('GET', '/api/guards/$me/chat')) as Map)['messages'] as List).cast<Map>();
+    final fromGuard = chat.where((m) => m['from_guard'] == true && m['dispatch_id'] == job['id']).toList();
+    expect(fromGuard.length, 2);
+    final photo = fromGuard.firstWhere((m) => '${m['photo']}'.isNotEmpty);
+    expect(photo['text'], 'Porta sul retro');
+    final detail = (await op.send('GET', '/api/events/${ev['id']}')) as Map;
+    expect((detail['media'] as List).where((m) => '${(m as Map)['name']}'.startsWith('Foto ')).length, 1);
+
+    // la sala risponde; la guardia legge e la sala vede «letto»
+    await op.send('POST', '/api/guards/$me/chat', body: {'text': 'Ricevuto, grazie'});
+    final st = await guardState(g);
+    expect(st['chat_unread'], greaterThanOrEqualTo(1));
+    final last = GuardView.build(st, []).chat.last;
+    expect(last['text'], 'Ricevuto, grazie');
+    expect(last['from_guard'], isFalse);
+    await g.send('POST', '/api/guard/chat/read');
+    expect((await guardState(g))['chat_unread'], 0);
+    final after = (((await op.send('GET', '/api/guards/$me/chat')) as Map)['messages'] as List).cast<Map>();
+    expect(after.last['read_at'], isNotNull);
   }, skip: skip);
 
   test('sessione scaduta a metà: la coda si ferma e resta intera', () async {

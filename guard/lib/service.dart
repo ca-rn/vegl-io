@@ -2,7 +2,8 @@
 // «Fine servizio». Finché è attivo, anche con l'app chiusa e lo schermo spento:
 //  - prende la posizione ogni N secondi (N lo decide la centrale, più spesso durante un intervento)
 //    e la manda subito: la sala la vede in tempo reale; senza rete resta in coda e parte dopo;
-//  - resta collegato in tempo reale e fa suonare i nuovi interventi finché non si accettano.
+//  - resta collegato in tempo reale: fa suonare i nuovi interventi finché non si accettano e i
+//    messaggi della sala; manda messaggi e foto della guardia.
 // Non riparte da solo dopo un riavvio del telefono: la guardia riapre l'app e lo riprende.
 import 'dart:async';
 
@@ -13,23 +14,14 @@ import 'package:geolocator/geolocator.dart';
 import 'package:veglio_core/api.dart';
 import 'package:veglio_core/live.dart';
 
+import 'core/outbox.dart';
 import 'core/queue.dart';
 import 'core/sender.dart';
 import 'core/view.dart';
 import 'db.dart';
 import 'notify.dart';
+import 'photos.dart';
 import 'session.dart';
-
-/// Ogni quanti secondi leggere la posizione: quello deciso dalla centrale, più spesso durante un
-/// intervento non ancora concluso (la sala segue la guardia mentre va sul posto).
-int gpsSeconds(Map<String, dynamic>? state) {
-  int pick(Object? v, int base) => v is int && v >= 3 ? v : base;
-  final every = pick(state?['position_seconds'], 10);
-  final job = pick(state?['position_seconds_job'], 5);
-  final jobs = state?['jobs'];
-  final busy = jobs is List && jobs.any((j) => j is Map && j['ended_at'] == null);
-  return busy && job < every ? job : every;
-}
 
 /// Messaggi dall'app al servizio.
 const msgFlush = 'manda';
@@ -105,6 +97,7 @@ class ShiftTask extends TaskHandler {
   DateTime? _lastSent;
   DateTime _lastRefresh = DateTime.fromMillisecondsSinceEpoch(0);
   bool _busy = false;
+  bool _outBusy = false;
   bool _again = false;
   bool _ending = false;
   bool _warnedLogin = false;
@@ -199,8 +192,34 @@ class ShiftTask extends TaskHandler {
   }
 
   void _onLive(Map<String, dynamic> m) {
-    // un intervento nuovo o cambiato per questa guardia (la centrale lo manda solo a lei)
-    if (m['type'] == 'assignment') unawaited(_tick(refresh: true));
+    switch (m['type']) {
+      // un intervento nuovo o cambiato per questa guardia (la centrale lo manda solo a lei)
+      case 'assignment':
+        unawaited(_tick(refresh: true));
+      // un messaggio della chat (anche quelli scritti da lei, che arrivano a conferma)
+      case 'guard_chat':
+        final msg = m['message'];
+        if (msg is Map && msg['from_guard'] != true) {
+          final text = '${msg['text'] ?? ''}'.trim();
+          unawaited(Notify.instance.chat('${msg['author'] ?? ''}', text.isEmpty ? 'Foto' : text));
+        }
+        unawaited(_tick(refresh: true));
+    }
+  }
+
+  /// Messaggi e foto per la sala: vanno per conto loro, così una foto lenta non ferma la posizione.
+  Future<void> _flushOut() async {
+    final api = _api, q = _q;
+    if (_outBusy || api == null || q == null || api.cookie == null) return;
+    _outBusy = true;
+    try {
+      final rep = await flushOutbox(api, q, read: readPhoto, delete: deletePhoto);
+      if (rep.sent > 0 || rep.rejected > 0) FlutterForegroundTask.sendDataToMain(msgState);
+    } catch (e) {
+      debugPrint('messaggi non mandati: $e');
+    } finally {
+      _outBusy = false;
+    }
   }
 
   void _onLink(LinkState s, String detail) {
@@ -224,6 +243,7 @@ class ShiftTask extends TaskHandler {
     try {
       final api = _api, q = _q;
       if (api == null || q == null) return;
+      unawaited(_flushOut());
       if (api.cookie != null) {
         final rep = await flushQueue(api, q);
         _last = rep;

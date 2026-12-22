@@ -4,6 +4,7 @@ import 'package:veglio_core/theme.dart';
 
 import '../core/view.dart';
 import '../model.dart';
+import 'chat.dart';
 import 'job.dart';
 import 'run.dart';
 import 'widgets.dart';
@@ -22,6 +23,15 @@ class HomeScreen extends StatelessWidget {
           if (v.centerName.isNotEmpty) Text(v.centerName, style: const TextStyle(fontSize: 12.5, color: C.muted)),
         ]),
         actions: [
+          IconButton(
+            tooltip: 'Chat con la centrale',
+            onPressed: () => _chat(context),
+            icon: Badge(
+              isLabelVisible: g.chatUnread > 0,
+              label: Text('${g.chatUnread}'),
+              child: const Icon(Icons.chat_bubble_outline),
+            ),
+          ),
           PopupMenuButton<String>(
             onSelected: (x) => _menu(context, x),
             itemBuilder: (_) => const [
@@ -45,6 +55,22 @@ class HomeScreen extends StatelessWidget {
                 onTap: () => _rejected(context),
               ),
             _ShiftCard(g: g),
+            Card(
+              margin: const EdgeInsets.only(top: 10),
+              child: ListTile(
+                leading: Badge(
+                  isLabelVisible: g.chatUnread > 0,
+                  label: Text('${g.chatUnread}'),
+                  child: const Icon(Icons.chat_bubble_outline, color: C.accent),
+                ),
+                title: const Text('Chat con la centrale'),
+                subtitle: Text(g.chatUnread > 0
+                    ? (g.chatUnread == 1 ? '1 messaggio nuovo' : '${g.chatUnread} messaggi nuovi')
+                    : 'Scrivi alla sala o manda una foto dal posto'),
+                trailing: const Icon(Icons.chevron_right),
+                onTap: () => _chat(context),
+              ),
+            ),
             if (v.openJobs.isNotEmpty) ...[
               const Section('Interventi'),
               for (final j in v.openJobs) _JobTile(g: g, job: j),
@@ -65,6 +91,9 @@ class HomeScreen extends StatelessWidget {
       ),
     );
   }
+
+  void _chat(BuildContext context) =>
+      Navigator.push(context, MaterialPageRoute(builder: (_) => ChatScreen(g: g)));
 
   Future<void> _menu(BuildContext context, String x) async {
     if (x == 'aggiorna') return g.sync(refresh: true);

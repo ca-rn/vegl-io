@@ -92,15 +92,24 @@ class Api {
   Future<dynamic> send(String method, String path, {Object? body, Map<String, String>? query}) =>
       _send(method, path, body: body, query: query);
 
-  Future<dynamic> _send(String method, String path, {Object? body, Map<String, String>? query}) async {
+  /// Manda dei byte senza modificarli (es. una foto), con un tempo di attesa maggiore.
+  Future<dynamic> sendBytes(String path, List<int> bytes, String contentType,
+          {Map<String, String>? query, Duration wait = const Duration(seconds: 90)}) =>
+      _send('POST', path, query: query, bytes: bytes, contentType: contentType, wait: wait);
+
+  Future<dynamic> _send(String method, String path,
+      {Object? body, Map<String, String>? query, List<int>? bytes, String? contentType, Duration? wait}) async {
     final req = http.Request(method, url(path, query))..headers.addAll(headers);
-    if (body != null) {
+    if (bytes != null) {
+      req.headers['Content-Type'] = contentType ?? 'application/octet-stream';
+      req.bodyBytes = bytes;
+    } else if (body != null) {
       req.headers['Content-Type'] = 'application/json';
       req.body = jsonEncode(body);
     }
     late http.Response r;
     try {
-      r = await http.Response.fromStream(await _http.send(req).timeout(timeout));
+      r = await http.Response.fromStream(await _http.send(req).timeout(wait ?? timeout));
     } on TimeoutException {
       throw const ApiError('La centrale non risponde');
     } on HandshakeException {

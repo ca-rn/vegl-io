@@ -10,6 +10,7 @@ import '../models.dart';
 import '../theme.dart';
 import 'common.dart';
 import 'event.dart';
+import 'guard_chat.dart';
 import 'guards.dart';
 import 'plant.dart';
 import 'system.dart';
@@ -25,6 +26,7 @@ class HomeScreen extends StatefulWidget {
 class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   int _tab = 0;
   StreamSubscription<AlarmEvent>? _sub;
+  StreamSubscription<Map<String, dynamic>>? _chatSub;
   AlarmEvent? _banner;
   bool _batteryOk = true;
 
@@ -39,6 +41,22 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         _banner = e;
         _tab = 0;
       });
+      Desktop.instance.bringToFront();
+    });
+    // messaggio di una guardia: avviso in basso con «Apri» (la scheda Guardie mostra quanti)
+    _chatSub = c.chat.listen((m) {
+      final msg = m['message'];
+      if (msg is! Map || msg['from_guard'] != true || !mounted) return;
+      final text = '${msg['text'] ?? ''}'.trim();
+      final who = '${msg['author'] ?? 'Guardia'}';
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+        duration: const Duration(seconds: 8),
+        content: Text('$who: ${text.isEmpty ? 'ha mandato una foto' : text}', maxLines: 2, overflow: TextOverflow.ellipsis),
+        action: SnackBarAction(
+          label: 'Apri',
+          onPressed: () => openGuardChat(context, c, {'id': m['guard_id'], 'name': who}),
+        ),
+      ));
       Desktop.instance.bringToFront();
     });
     _checkBattery();
@@ -60,6 +78,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    _chatSub?.cancel();
     _sub?.cancel();
     super.dispose();
   }
@@ -76,7 +95,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     // schede secondo i permessi del gruppo: chi non ha una funzione non ne vede la scheda
     final tabs = <(IconData, String, int, Widget Function())>[
       (Icons.notifications_active_outlined, 'Allarmi', count, () => _AlarmList(centrale: c, onOpen: open)),
-      if (c.can('guards.manage')) (Icons.badge_outlined, 'Guardie', 0, () => GuardsPage(centrale: c)),
+      if (c.can('guards.manage')) (Icons.badge_outlined, 'Guardie', c.chatUnreadTotal, () => GuardsPage(centrale: c)),
       (Icons.home_work_outlined, 'Impianti', 0, () => _PlantList(centrale: c)),
       (Icons.list_alt, 'Eventi', 0, () => _EventList(centrale: c, onOpen: open)),
       if (systemPerms.any(c.can)) (Icons.monitor_heart_outlined, 'Sistema', 0, () => SystemPage(centrale: c)),

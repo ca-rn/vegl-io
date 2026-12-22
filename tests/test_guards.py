@@ -250,7 +250,7 @@ class GuardsTest(AioHTTPTestCase):
         codes = [p["code"] for p in rnd["points"]]
         await self.as_user("anna")
         st = await (await self.client.get("/api/guard/state")).json()
-        self.assertEqual(st["api"], 1)
+        self.assertEqual(st["api"], 2)
         import hashlib
         self.assertEqual(st["rounds"][0]["points"][0]["qr_hash"], hashlib.sha256(codes[0].encode()).hexdigest())
         # tutto fatto senza rete: il telefono manda la coda in ordine, poi la rimanda (risposta persa)

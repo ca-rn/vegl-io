@@ -1,4 +1,5 @@
-// Archivio sul telefono: coda delle azioni, posizioni da mandare e ultimo stato letto.
+// Archivio sul telefono: coda delle azioni, posizioni da mandare, messaggi e foto per la sala
+// e ultimo stato letto.
 // Lo aprono sia l'app sia il servizio del turno (due isolate): non si chiude mai.
 // Tutto è separato per centrale e utente, così un cambio di utente non mescola i dati.
 import 'dart:convert';
@@ -6,6 +7,7 @@ import 'dart:convert';
 import 'package:path/path.dart' as p;
 import 'package:sqflite/sqflite.dart';
 
+import 'core/outbox.dart';
 import 'core/queue.dart';
 
 Database? _db;
@@ -14,7 +16,7 @@ Future<Database> openDb() async {
   if (_db != null) return _db!;
   _db = await openDatabase(
     p.join(await getDatabasesPath(), 'guardie.db'),
-    version: 1,
+    version: 2,
     singleInstance: true,
     onConfigure: (db) async {
       // l'altro isolate può avere il file occupato per un attimo: si aspetta invece di fallire
@@ -26,13 +28,22 @@ Future<Database> openDb() async {
           'grp TEXT NOT NULL DEFAULT \'\', error TEXT)');
       await db.execute('CREATE TABLE positions(id INTEGER PRIMARY KEY AUTOINCREMENT, scope TEXT NOT NULL, '
           'at TEXT NOT NULL, lat REAL NOT NULL, lon REAL NOT NULL, acc REAL, speed REAL, battery INTEGER)');
+      await _createOutbox(db);
       await db.execute('CREATE TABLE kv(scope TEXT NOT NULL, k TEXT NOT NULL, v TEXT NOT NULL, PRIMARY KEY(scope, k))');
+    },
+    onUpgrade: (db, from, _) async {
+      if (from < 2) await _createOutbox(db);
     },
   );
   return _db!;
 }
 
-class SqlQueue implements QueueStore {
+/// Messaggi e foto per la sala (dalla versione 2 dell'archivio).
+Future<void> _createOutbox(Database db) => db.execute('CREATE TABLE IF NOT EXISTS outbox(id INTEGER PRIMARY KEY '
+    'AUTOINCREMENT, scope TEXT NOT NULL, kind TEXT NOT NULL, client_id TEXT NOT NULL, text TEXT NOT NULL, '
+    'job_id INTEGER, file TEXT, created TEXT NOT NULL, error TEXT)');
+
+class SqlQueue implements QueueStore, OutboxStore {
   SqlQueue(this.db, this.scope);
   final Database db;
   final String scope;
@@ -114,6 +125,48 @@ class SqlQueue implements QueueStore {
   @override
   Future<int> positionCount() async =>
       Sqflite.firstIntValue(await db.rawQuery('SELECT COUNT(*) FROM positions WHERE scope=?', [scope])) ?? 0;
+
+  // ---- messaggi e foto per la sala
+  static OutItem _out(Map<String, Object?> r) => OutItem(
+        id: r['id'] as int,
+        kind: r['kind'] as String,
+        clientId: r['client_id'] as String,
+        text: r['text'] as String,
+        jobId: r['job_id'] as int?,
+        file: r['file'] as String?,
+        created: r['created'] as String,
+        error: r['error'] as String?,
+      );
+
+  @override
+  Future<void> addOut(OutItem m) => db.insert('outbox', {
+        'scope': scope,
+        'kind': m.kind,
+        'client_id': m.clientId,
+        'text': m.text,
+        'job_id': m.jobId,
+        'file': m.file,
+        'created': m.created,
+      });
+
+  @override
+  Future<List<OutItem>> outWaiting() async =>
+      (await db.query('outbox', where: 'scope=? AND error IS NULL', whereArgs: [scope], orderBy: 'id')).map(_out).toList();
+
+  @override
+  Future<List<OutItem>> outRejected() async =>
+      (await db.query('outbox', where: 'scope=? AND error IS NOT NULL', whereArgs: [scope], orderBy: 'id'))
+          .map(_out)
+          .toList();
+
+  @override
+  Future<void> outRemove(int id) => db.delete('outbox', where: 'id=?', whereArgs: [id]);
+
+  @override
+  Future<void> outReject(int id, String why) => db.update('outbox', {'error': why}, where: 'id=?', whereArgs: [id]);
+
+  @override
+  Future<void> outClearRejected() => db.delete('outbox', where: 'scope=? AND error IS NOT NULL', whereArgs: [scope]);
 
   // ---- valori salvati (ultimo stato letto, ecc.)
   Future<String?> get(String k) async {

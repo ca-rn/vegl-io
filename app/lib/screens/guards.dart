@@ -1,10 +1,13 @@
 // Guardie in servizio e giri ronda, aggiornati in tempo reale.
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 
 import '../centrale.dart';
 import '../models.dart';
 import '../theme.dart';
 import 'common.dart';
+import 'guard_chat.dart';
 import 'loader.dart';
 
 /// Stato di una guardia in parole, con il colore da usare.
@@ -55,20 +58,28 @@ class _GuardListState extends State<_GuardList> with LiveLoad {
   @override
   Centrale get centrale => widget.centrale;
   @override
-  Set<String> get topics => const {'guards', 'guard_pos', 'dispatch', 'round_run', 'reload'};
+  Set<String> get topics => const {'guards', 'dispatch', 'round_run', 'reload'};
 
   List<Map<String, dynamic>> guards = [];
   bool positions = true;
-  int every = 30;
+  int every = 10;
+  StreamSubscription<Map<String, dynamic>>? _pos;
 
   @override
   void initState() {
     super.initState();
     startLive();
+    // posizione nuova: si aggiorna solo quella guardia (arrivano ogni pochi secondi)
+    _pos = centrale.guardPos.listen((m) {
+      final g = guards.where((x) => x['id'] == m['user_id']).firstOrNull;
+      if (g == null || m['pos'] is! Map || !positions) return;
+      setState(() => g['position'] = (m['pos'] as Map).cast<String, dynamic>());
+    });
   }
 
   @override
   void dispose() {
+    _pos?.cancel();
     stopLive();
     super.dispose();
   }
@@ -78,7 +89,7 @@ class _GuardListState extends State<_GuardList> with LiveLoad {
     final d = (await centrale.api!.send('GET', '/api/guards') as Map).cast<String, dynamic>();
     guards = rows(d['guards']);
     positions = d['positions'] != false;
-    every = (d['position_seconds'] as num?)?.toInt() ?? 30;
+    every = (d['position_seconds'] as num?)?.toInt() ?? 10;
     // prima chi è al lavoro, poi chi è libero, infine chi è fuori servizio
     int rank(Map<String, dynamic> g) => g['shift'] == null ? 3 : (rows(g['jobs']).isNotEmpty ? 0 : (g['run'] != null ? 1 : 2));
     guards.sort((a, b) {
@@ -114,14 +125,15 @@ class _GuardListState extends State<_GuardList> with LiveLoad {
             child: Text('Le posizioni le vede solo chi segue tutti gli impianti: il tuo gruppo ne segue solo alcuni.',
                 style: TextStyle(color: C.warn, fontSize: 13)),
           ),
-        for (final g in guards) _GuardTile(g: g, positions: positions, every: every),
+        for (final g in guards) _GuardTile(centrale: centrale, g: g, positions: positions, every: every),
       ]),
     );
   }
 }
 
 class _GuardTile extends StatelessWidget {
-  const _GuardTile({required this.g, required this.positions, required this.every});
+  const _GuardTile({required this.centrale, required this.g, required this.positions, required this.every});
+  final Centrale centrale;
   final Map<String, dynamic> g;
   final bool positions;
   final int every;
@@ -173,6 +185,24 @@ class _GuardTile extends StatelessWidget {
               const Text('Posizione non aggiornata: telefono spento, senza rete o GPS fermo',
                   style: TextStyle(color: C.warn, fontSize: 12.5)),
           ]),
+        ),
+        // la chat è per chi segue tutti gli impianti (come le posizioni)
+        if (positions)
+        ListenableBuilder(
+          listenable: centrale,
+          builder: (context, _) {
+            final n = centrale.chatUnread[g['id']] ?? 0;
+            return IconButton(
+              tooltip: 'Chat con ${g['name'] ?? g['username']}',
+              icon: Badge(
+                isLabelVisible: n > 0,
+                label: Text('$n'),
+                backgroundColor: C.alarm,
+                child: const Icon(Icons.chat_bubble_outline, color: C.accent),
+              ),
+              onPressed: () => openGuardChat(context, centrale, g),
+            );
+          },
         ),
         if (positions && lat != null && lon != null)
           IconButton(
