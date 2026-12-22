@@ -77,7 +77,7 @@ void main() {
       Actions.scan(run, '  ${codes[1]}  ', round.pointFor(codes[1])!.id, t: at(6)),
       Actions.runEnd(run, 'Prova di giro', at(8)),
       Actions.arrive(job['id'] as int, t: at(10)),
-      Actions.jobEnd(job['id'] as int, 'Porta chiusa, nessun segno di effrazione', at(12)),
+      Actions.jobEnd(job['id'] as int, 'Porta chiusa, nessun segno di effrazione', t: at(12)),
     ];
     for (final a in actions) {
       await q.add(a);
