@@ -1,0 +1,45 @@
+# Ricostruisce la demo online (cartella docs/) dalla centrale dimostrativa di tools/demo.py.
+# Parte da sola quando cambiano gli strumenti della demo, o a mano; il risultato è un pacchetto "demo-online" da copiare in docs/ e controllare prima di pubblicarlo.
+name: Demo online
+
+on:
+  workflow_dispatch:
+  push:
+    paths: ['tools/pages_demo.py', 'tools/pages_mock.js', 'tools/demo.py', '.github/workflows/demo.yml']
+
+permissions:
+  contents: read
+
+jobs:
+  demo:
+    name: Registra e costruisci la demo
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: '3.12' }
+      - name: Dipendenze
+        run: pip install "aiohttp>=3.9,<4" "cryptography>=42" "segno>=1.6" tzdata
+      - name: Avvio della centrale demo
+        run: |
+          mkdir -p "$RUNNER_TEMP/demo"
+          nohup python tools/demo.py "$RUNNER_TEMP/demo" > "$RUNNER_TEMP/demo.log" 2>&1 &
+          for i in $(seq 1 60); do grep -q "DEMO PRONTA" "$RUNNER_TEMP/demo.log" && break; sleep 1; done
+          grep -q "DEMO PRONTA" "$RUNNER_TEMP/demo.log" || { cat "$RUNNER_TEMP/demo.log"; exit 1; }
+      - name: Registrazione e costruzione
+        run: |
+          creds="$RUNNER_TEMP/demo/credenziali-demo.txt"
+          user=$(grep -m1 '^utente:' "$creds" | cut -d: -f2- | xargs)
+          pass=$(grep -m1 '^password:' "$creds" | cut -d: -f2- | xargs)
+          python tools/pages_demo.py record http://127.0.0.1:8099 "$user" "$pass" "$RUNNER_TEMP/snapshot.json"
+          mkdir -p out && cp -r docs/img out/ 2>/dev/null || true
+          python tools/pages_demo.py build "$RUNNER_TEMP/snapshot.json" out
+      - uses: actions/upload-artifact@v4
+        with:
+          name: demo-online
+          path: out/
+          include-hidden-files: true
+          retention-days: 7
+      - name: Registro della centrale
+        if: failure()
+        run: tail -n 80 "$RUNNER_TEMP/demo.log"
