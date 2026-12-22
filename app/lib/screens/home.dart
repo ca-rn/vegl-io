@@ -88,6 +88,22 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     Navigator.of(context).push(MaterialPageRoute(builder: (_) => EventScreen(centrale: c, event: e)));
   }
 
+  /// Per passare a un'altra centrale si esce da questa: l'indirizzo si scrive nella schermata di accesso.
+  Future<bool> _changeServer(BuildContext context) async =>
+      await showDialog<bool>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          title: const Text('Cambiare centrale?'),
+          content: Text('Esci da ${c.saved?.server.host ?? 'questa centrale'} e smetti di ricevere i suoi allarmi. '
+              'Nella schermata di accesso scrivi l\'indirizzo della nuova centrale, il nome utente e la password.'),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Annulla')),
+            FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Cambia')),
+          ],
+        ),
+      ) ==
+      true;
+
   @override
   Widget build(BuildContext context) {
     final wide = MediaQuery.sizeOf(context).width >= 900;
@@ -136,10 +152,12 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
             onSelected: (v) async {
               if (v == 'web' && c.saved != null && context.mounted) await openLink(context, c.saved!.server);
               if (v == 'esci') await c.logout();
+              if (v == 'centrale' && context.mounted && await _changeServer(context)) await c.logout();
             },
             itemBuilder: (_) => [
               PopupMenuItem(enabled: false, child: Text('${c.me?.fullName ?? ''} · ${c.saved?.server.host ?? ''}')),
               if (c.saved != null) const PopupMenuItem(value: 'web', child: Text('Apri la pagina web della centrale')),
+              const PopupMenuItem(value: 'centrale', child: Text('Cambia centrale')),
               const PopupMenuItem(value: 'esci', child: Text('Esci (non ricevi più gli allarmi)')),
             ],
           ),

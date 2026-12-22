@@ -37,6 +37,7 @@ class HomeScreen extends StatelessWidget {
             onSelected: (x) => _menu(context, x),
             itemBuilder: (_) => const [
               PopupMenuItem(value: 'aggiorna', child: Text('Aggiorna adesso')),
+              PopupMenuItem(value: 'centrale', child: Text('Cambia centrale')),
               PopupMenuItem(value: 'esci', child: Text('Esci')),
             ],
           ),
@@ -120,9 +121,15 @@ class HomeScreen extends StatelessWidget {
       return info(context,
           'Ci sono ${v.waiting.length} azioni non ancora arrivate alla centrale. Aspetta che torni la rete prima di uscire.');
     }
-    if (await confirm(context, 'Uscire da Vegl-IO Guardie?', 'Per rientrare serviranno nome utente e password.', 'Esci')) {
-      await g.logout();
-    }
+    final ok = x == 'centrale'
+        ? await confirm(
+            context,
+            'Cambiare centrale?',
+            'Esci da ${g.saved?.server.host ?? 'questa centrale'}. Nella schermata di accesso scrivi l\'indirizzo '
+                'della nuova centrale e il nome utente e la password che ti ha dato.',
+            'Cambia')
+        : await confirm(context, 'Uscire da Vegl-IO Guardie?', 'Per rientrare serviranno nome utente e password.', 'Esci');
+    if (ok) await g.logout();
   }
 
   void _rejected(BuildContext context) {
