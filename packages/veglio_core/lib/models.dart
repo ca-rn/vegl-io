@@ -63,7 +63,7 @@ class AlarmEvent {
   String get whereText {
     final parts = <String>[];
     if (zone.isNotEmpty) parts.add('Zona $zone${zoneName.isNotEmpty ? ' $zoneName' : ''}');
-    if (area.isNotEmpty) parts.add('Part. $area${areaName.isNotEmpty ? ' $areaName' : ''}');
+    if (area.isNotEmpty) parts.add('Partizione $area${areaName.isNotEmpty ? ' $areaName' : ''}');
     if (user.isNotEmpty) parts.add('Utente $user');
     return parts.join(' · ');
   }
