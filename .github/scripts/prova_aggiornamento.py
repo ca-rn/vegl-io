@@ -19,7 +19,8 @@ BASE = "http://127.0.0.1:8099"
 def counts(db: Path) -> dict:
     con = sqlite3.connect(db)
     try:
-        return {t: con.execute(f"SELECT COUNT(*) FROM {t}").fetchone()[0] for t in ("customers", "events", "users")}
+        return {t: con.execute(f"SELECT COUNT(*) FROM {t}").fetchone()[0] for t in ("customers", "customer_contacts", "zones", "partitions", "events", "event_notes",
+                                                                     "event_media", "web_users", "groups", "receivers", "settings")}
     finally:
         con.close()
 
