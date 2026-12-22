@@ -262,8 +262,11 @@ def main():
     seen = gps.new_after(swiped, 45, timeout=150)
     if gone and not seen:
         failures.append("tolta l'app dalle recenti, la centrale non riceve più posizioni")
-    elif seen:
+    elif gone:
         print(f"OK posizioni dopo aver tolto l'app dalle recenti: {len(seen)}")
+    else:
+        print("NON PROVATO: l'app non è uscita dalle recenti, da provare su un telefono vero"
+              f" (intanto le posizioni continuano: {len(seen)})")
     wake()
 
     if failures:

@@ -124,11 +124,13 @@ class _PickerState extends State<_Picker> {
       // prima le libere, poi chi è in giro, poi chi ha già un intervento
       int rank(Map<String, dynamic> g) => rows(g['jobs']).isNotEmpty ? 2 : (g['run'] != null ? 1 : 0);
       on.sort((a, b) => rank(a).compareTo(rank(b)));
+      if (!mounted) return;
       setState(() {
         guards = on;
         note = on.isEmpty ? 'Nessuna guardia in servizio con l\'app in questo momento.' : null;
       });
     } catch (e) {
+      if (!mounted) return;
       setState(() {
         guards = [];
         note = errorText(e);

@@ -94,22 +94,33 @@ jobs:
           BT=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
           "$BT/apksigner" verify --print-certs Veglio-Android.apk | grep -E "DN|SHA-256"
           "$BT/apksigner" verify --print-certs Veglio-Android-arm64.apk | grep -E "SHA-256"
+      - uses: actions/setup-python@v5
+        with: { python-version: '3.12' }
+      - name: Avvio della centrale demo (per il giro delle schermate)
+        run: |
+          pip install "aiohttp>=3.9,<4" "cryptography>=42" "segno>=1.6" tzdata
+          mkdir -p "$RUNNER_TEMP/demo"
+          nohup python tools/demo.py "$RUNNER_TEMP/demo" > "$RUNNER_TEMP/demo.log" 2>&1 &
+          for i in $(seq 1 60); do grep -q "DEMO PRONTA" "$RUNNER_TEMP/demo.log" && break; sleep 1; done
+          grep -q "DEMO PRONTA" "$RUNNER_TEMP/demo.log" || { cat "$RUNNER_TEMP/demo.log"; exit 1; }
       - name: Abilita l'emulatore
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
-      - name: Prova di avvio su Android 14 (emulatore)
+      - name: Prova di avvio su Android 14 (emulatore) e giro delle schermate
         uses: reactivecircus/android-emulator-runner@v2
         with:
           api-level: 34
           arch: x86_64
           target: google_apis
           disable-animations: true
-          script: bash .github/scripts/android-avvio.sh Veglio-Android.apk
+          script: |
+            bash .github/scripts/android-avvio.sh Veglio-Android.apk
+            python .github/scripts/sala_schermate.py Veglio-Android.apk "$RUNNER_TEMP/demo/credenziali-demo.txt"
       - uses: actions/upload-artifact@v4
         if: always()
-        with: { name: Android-prova-avvio, path: "android-avvio.png\nlogcat.txt", if-no-files-found: ignore }
+        with: { name: Android-prova-avvio, path: "android-avvio.png\nlogcat.txt\ntelefono-*.png\nlargo-*.png\nsala-*.png\nguardie-errore.png", if-no-files-found: ignore }
       - uses: actions/upload-artifact@v4
         with: { name: Veglio-Android, path: "Veglio-Android.apk\nVeglio-Android-arm64.apk", if-no-files-found: error }
 

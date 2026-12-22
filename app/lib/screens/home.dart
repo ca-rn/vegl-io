@@ -357,11 +357,13 @@ class _EventListState extends State<_EventList> {
     });
     try {
       final page = await c.api!.events(before: all.last.id, limit: 200);
+      if (!mounted) return;
       setState(() {
         _older.addAll(page);
         _end = page.length < 200;
       });
     } catch (e) {
+      if (!mounted) return;
       setState(() => _error = errorText(e));
     } finally {
       if (mounted) setState(() => _loading = false);
