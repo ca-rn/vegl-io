@@ -16,7 +16,8 @@ g.PKG = "com.carn.veglio"
 
 
 def tab(name: str):
-    g.tap(g.wait_for(rf"^{name}(\n|$)", 30))
+    # la scheda può avere il numero degli allarmi davanti al nome
+    g.tap(g.wait_for(rf"(^|\n){name}(\n|$)", 30))
     time.sleep(3)
 
 
@@ -93,7 +94,7 @@ def main():
         g.type_text(text)
         g.hide_keyboard()
     g.tap(g.wait_for(r"^Accedi$"))
-    g.wait_for(r"^Allarmi(\n|$)", 60)
+    g.wait_for(r"(^|\n)Allarmi(\n|$)", 60)
     time.sleep(3)
 
     tour("telefono", site, plant)
