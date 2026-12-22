@@ -24,7 +24,7 @@ fi
 
 P=ios/Runner/Info.plist
 pb() { /usr/libexec/PlistBuddy -c "$1" "$P" >/dev/null 2>&1 || true; }
-set_str() { pb "Delete :$1"; /usr/libexec/PlistBuddy -c "Add :$1 string $2" "$P"; }
+set_str() { plutil -replace "$1" -string "$2" "$P"; }   # plutil: gli apostrofi nel testo non rompono il comando
 set_str CFBundleDisplayName "Vegl-IO Guardie"
 set_str NSLocationWhenInUseUsageDescription "Durante il servizio la posizione va alla centrale operativa, che vede dove sei e ti manda all'intervento più vicino."
 set_str NSLocationAlwaysAndWhenInUseUsageDescription "Durante il servizio la posizione continua ad andare alla centrale anche con lo schermo spento o con un'altra app aperta. Fuori servizio non viene usata."

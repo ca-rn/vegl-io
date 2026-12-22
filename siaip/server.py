@@ -2136,7 +2136,7 @@ def make_app(rx: Centrale, cfg: Config) -> web.Application:
                 # nomi neutri: il nome del file può contenere quello della guardia, che al cliente non va
                 mime = m["mime"] or "image/jpeg"
                 ext = {"image/png": ".png", "image/webp": ".webp", "image/gif": ".gif"}.get(mime, ".jpg")
-                name = "firma.png" if m["id"] in signatures else f"foto-{len(attachments) + 1}{ext}"
+                name = "firma.png" if m["id"] in signatures else f"foto-{sum(1 for a in attachments if a[0].startswith('foto-')) + 1}{ext}"
                 attachments.append((name, mime, data))
         rows = await rx.send_customer_report(e, items, subject, text, short, attachments, who(request))
         audit(request, "rapporto_cliente", f"evento {e['id']}: " + ", ".join(
