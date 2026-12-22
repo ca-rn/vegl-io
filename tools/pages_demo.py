@@ -91,7 +91,7 @@ BANNER = ('<div id="demoBar" style="position:fixed;z-index:50;left:50%;transform
           'box-shadow:0 6px 20px rgba(0,0,0,.4);max-width:94vw;text-align:center">'
           'Demo di Vegl-IO con dati finti: prova a prendere in carico e chiudere gli allarmi. '
           '<a href="https://github.com/ca-rn/vegl-io" style="color:inherit">Installa Vegl-IO</a></div>'
-          '<style>html.foto #demoBar { display: none; }</style>')
+          '<style>html.foto #demoBar { display: none; } @media (max-width: 760px) { #demoBar { bottom: calc(84px + env(safe-area-inset-bottom)) !important; } }</style>')
 
 
 def build(snapshot: str, outdir: str) -> None:

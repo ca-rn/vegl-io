@@ -64,6 +64,33 @@
   const sorted = () => [...events.values()].sort((a, b) => b.id - a.id);
   const pending = () => sorted().filter((e) => !e.acked_at && ATT.has(e.category) && !e.in_test);
 
+  /* --- la demo viene registrata in pochi secondi: qui gli eventi si distribuiscono sulle ultime ore
+         e qualche allarme risulta già preso in carico o chiuso da un collega, come in un turno vero --- */
+  (function realistic() {
+    const iso = (ms) => new Date(ms).toISOString().replace(/\.\d+Z$/, "+00:00");
+    const list = [...events.values()].sort((a, b) => b.id - a.id);
+    let t = Date.now() - 70 * 1000;
+    list.forEach((e, i) => { e.received_at = iso(t); t -= (3 + ((i * 7) % 11)) * 60 * 1000; });
+    // il sollecito resta solo sull'allarme che aspetta da più tempo, come succederebbe davvero
+    list.forEach((e) => { e.escalated_at = null; });
+    const al = list.filter((e) => ATT.has(e.category) && !e.acked_at && !e.in_test);
+    for (const i of [2, 4]) {
+      const e = al[i];
+      if (e) { e.taken_by = "laura"; e.taken_at = iso(Date.parse(e.received_at) + 50 * 1000); }
+    }
+    const c = al[al.length - 1];
+    if (c && al.length > 5) {
+      Object.assign(c, { taken_by: "laura", taken_at: iso(Date.parse(c.received_at) + 40 * 1000),
+        acked_at: iso(Date.parse(c.received_at) + 6 * 60 * 1000), acked_by: "laura", outcome: "false" });
+    }
+    const late = al.filter((e) => !e.taken_by).slice(-1)[0];
+    if (late) late.escalated_at = iso(Date.parse(late.received_at) + 5 * 60 * 1000);
+    if (!journal.length) {
+      journal.push({ id: nextJournal++, at: iso(Date.now() - 95 * 60 * 1000), user: "laura",
+        text: "Villa Rossi: i proprietari sono via fino al 6 gennaio, le chiavi le ha il vicino al civico 12." });
+    }
+  })();
+
   function synoptic() {
     const s = JSON.parse(JSON.stringify(G["/api/synoptic"] || { items: [], recent: [] }));
     for (const it of s.items || []) {

@@ -93,12 +93,10 @@
   <main>
     <!-- ================= cruscotto ================= -->
     <section id="view-home" class="view active">
-      <!-- spie di stato: una per ogni cosa da tenere d'occhio -->
+      <!-- quattro spie: allarmi, collegamento, inserimenti, giornata. Ognuna dice una cosa sola -->
       <div class="ann" role="group" aria-label="Situazione">
-        <button type="button" class="lamp" id="annOpen" data-go="pending"><b id="annOpenN">0</b><span>Allarmi aperti</span><small id="annOpenSub">nessuno</small></button>
-        <button type="button" class="lamp" id="annFree" data-go="pending"><b id="annFreeN">0</b><span>Da prendere in carico</span><small id="annFreeSub">—</small></button>
+        <button type="button" class="lamp" id="annOpen" data-go="pending"><b id="annOpenN">0</b><span>Allarmi da gestire</span><small id="annOpenSub">nessuno</small></button>
         <button type="button" class="lamp" id="annLine" data-go="customers" data-filter=""><b><span id="annOnN">0</span><small>/<span id="annRegN">0</span></small></b><span>Impianti in linea</span><small id="annLineSub">—</small></button>
-        <button type="button" class="lamp" id="annOff" data-go="customers" data-filter="offline"><b id="annOffN">0</b><span>Non in linea</span><small id="annOffSub">—</small></button>
         <button type="button" class="lamp" id="annArm" data-go="customers" data-filter="armed"><b id="annArmN">0</b><span>Inseriti</span><small id="annArmSub">—</small></button>
         <button type="button" class="lamp" id="annDay" data-go="all"><b id="annDayN">0</b><span>Eventi oggi</span><small id="annDaySub">—</small></button>
       </div>
@@ -112,45 +110,31 @@
           </section>
 
           <section class="panel">
-            <header class="panel-head"><h2>Ultimi eventi</h2><span class="panel-note">tutto quello che arriva, in tempo reale</span><button class="link" data-go="all">Registro completo</button></header>
-            <div class="evr-cols log" aria-hidden="true"><span>Ora</span><span>Tipo</span><span>Evento</span><span>Impianto</span><span></span></div>
+            <header class="panel-head"><h2>Altri eventi</h2><span class="panel-note">quelli in coda non sono ripetuti</span><button class="link" data-go="all">Registro completo</button></header>
+            <div class="evr-cols log" aria-hidden="true"><span>Ora</span><span>Tipo</span><span>Evento</span><span>Impianto</span><span>Stato</span></div>
             <ul id="homeLog" class="evlist log"></ul>
           </section>
         </div>
 
         <aside class="desk-side">
           <section class="panel">
-            <header class="panel-head"><h2>Turno</h2><span class="panel-note" id="opsNote"></span></header>
-            <div class="feed-tabs" role="tablist"><button class="on" data-feed="journal">Consegne</button><button data-feed="ops">Operatori</button></div>
-            <form id="journalForm" class="journal-form hidden" data-perm="journal"><input name="text" class="input" maxlength="2000" placeholder="Nota per chi fa il turno dopo: chiavi, avvisi…" autocomplete="off"><button class="btn small">Scrivi</button></form>
+            <header class="panel-head"><h2>Consegne del turno</h2><span class="panel-note" id="opsNote"></span></header>
+            <form id="journalForm" class="journal-form hidden" data-perm="journal"><input name="text" class="input" maxlength="2000" placeholder="Nota per chi fa il turno dopo" autocomplete="off"><button class="btn small">Scrivi</button></form>
             <ul id="feedList" class="feed-list"></ul>
           </section>
 
-          <section class="panel">
+          <section class="panel hidden" id="dispPanel">
             <header class="panel-head"><h2>Pattuglie in intervento</h2></header>
             <ul id="homeDisp" class="disp-mini"></ul>
           </section>
 
-          <section class="panel">
+          <section class="panel hidden" id="noticePanel">
             <header class="panel-head"><h2>Avvisi sugli impianti</h2><span class="mini-pill" id="noticeN">0</span></header>
             <div class="notice-strip" id="homeNotices"></div>
-          </section>
-
-          <section class="panel">
-            <header class="panel-head"><h2 id="statTitle">Oggi</h2>
-              <div class="seg-toggle" role="tablist"><button class="on" data-range="today">Oggi</button><button data-range="week">Settimana</button></div>
-            </header>
-            <dl class="figures" id="statFig"></dl>
-            <div class="cal">
-              <header><h3 id="calTitle">—</h3><div><button class="round sm" id="calPrev" aria-label="Settimana prima"><svg viewBox="0 0 24 24"><path d="m15 18-6-6 6-6"/></svg></button><button class="round sm" id="calNext" aria-label="Settimana dopo"><svg viewBox="0 0 24 24"><path d="m9 18 6-6-6-6"/></svg></button></div></header>
-              <div class="days" id="calDays"></div>
-              <p class="cal-info" id="calInfo"></p>
-            </div>
           </section>
         </aside>
       </div>
     </section>
-
     <!-- ================= allarmi ================= -->
     <section id="view-pending" class="view">
       <div class="toolbar">
@@ -161,8 +145,7 @@
         <div class="evr-cols queue" aria-hidden="true"><span>Ora</span><span>Tipo</span><span>Evento</span><span>Impianto</span><span>Stato</span></div>
         <ul id="pendingList" class="evlist queue"></ul>
       </section>
-      <h3 class="section-title" id="statusTitle">Stato impianti</h3>
-      <div id="summary" class="tiles"></div>
+      <div id="summary" class="tiles hidden"></div>
     </section>
 
     <!-- ================= registro ================= -->
@@ -198,6 +181,19 @@
 
     <!-- ================= report ================= -->
     <section id="view-report" class="view">
+      <div class="rep-top">
+        <section class="panel">
+          <header class="panel-head"><h2 id="statTitle">Oggi</h2>
+            <div class="seg-toggle" role="tablist"><button class="on" data-range="today">Oggi</button><button data-range="week">Settimana</button></div>
+          </header>
+          <dl class="figures" id="statFig"></dl>
+        </section>
+        <section class="panel cal">
+          <header><h3 id="calTitle">—</h3><div><button class="round sm" id="calPrev" aria-label="Settimana prima"><svg viewBox="0 0 24 24"><path d="m15 18-6-6 6-6"/></svg></button><button class="round sm" id="calNext" aria-label="Settimana dopo"><svg viewBox="0 0 24 24"><path d="m9 18 6-6-6-6"/></svg></button></div></header>
+          <div class="days" id="calDays"></div>
+          <p class="cal-info" id="calInfo"></p>
+        </section>
+      </div>
       <form id="repForm" class="filters card">
         <label>Dal<input name="from" type="date" class="input"></label>
         <label>Al<input name="to" type="date" class="input"></label>
@@ -741,6 +737,6 @@
 <script src="static/demo-data.js"></script>
 <script src="static/demo-mock.js"></script>
 <script src="static/app.js"></script>
-<div id="demoBar" style="position:fixed;z-index:50;left:50%;transform:translateX(-50%);bottom:12px;background:#6cc9e0;color:#06222b;font:600 13px/1.3 system-ui,sans-serif;padding:8px 14px;border-radius:8px;box-shadow:0 6px 20px rgba(0,0,0,.4);max-width:94vw;text-align:center">Demo di Vegl-IO con dati finti: prova a prendere in carico e chiudere gli allarmi. <a href="https://github.com/ca-rn/vegl-io" style="color:inherit">Installa Vegl-IO</a></div><style>html.foto #demoBar { display: none; }</style>
+<div id="demoBar" style="position:fixed;z-index:50;left:50%;transform:translateX(-50%);bottom:12px;background:#6cc9e0;color:#06222b;font:600 13px/1.3 system-ui,sans-serif;padding:8px 14px;border-radius:8px;box-shadow:0 6px 20px rgba(0,0,0,.4);max-width:94vw;text-align:center">Demo di Vegl-IO con dati finti: prova a prendere in carico e chiudere gli allarmi. <a href="https://github.com/ca-rn/vegl-io" style="color:inherit">Installa Vegl-IO</a></div><style>html.foto #demoBar { display: none; } @media (max-width: 760px) { #demoBar { bottom: calc(84px + env(safe-area-inset-bottom)) !important; } }</style>
 </body>
 </html>

@@ -37,7 +37,7 @@ const QUICK_NOTES = ["Nessuna risposta", "Cliente avvisato", "Parola d'ordine co
   "Inviata vigilanza", "Chiamato il 112"];
 const VIEW_INFO = {
   home: ["Cruscotto", "Centrale operativa"],
-  pending: ["Allarmi", "Da gestire, in ordine di gravità"],
+  pending: ["Allarmi", "In ordine di gravità"],
   all: ["Registro eventi", "Tutto quello che arriva dalle centrali"],
   customers: ["Impianti", "Clienti, zone, partizioni e stato in tempo reale"],
   report: ["Report", "Statistiche, esiti e tempi di intervento"],
@@ -125,8 +125,8 @@ function where(e) {
   const p = [e.site];
   if (e.zone) p.push(`Zona ${e.zone}${e.zone_name ? " · " + e.zone_name : ""}`);
   if (hasArea(e)) p.push(partLabel(e));
-  if (e.user) p.push(`Utente ${e.user}`);
-  if (e.text) {   // solo la prima riga: il testo completo è nella scheda dell'allarme
+  if (e.user && p.length < 2) p.push(`Utente ${e.user}`);
+  if (e.text && !e.zone) {   // solo la prima riga: il testo completo è nella scheda dell'allarme
     const t = e.text.split("\n")[0];
     p.push(t.length > 110 ? t.slice(0, 108) + "…" : t);
   }
@@ -216,8 +216,8 @@ function evDetail(e) {
   const p = [];
   if (e.zone) p.push(`Zona ${e.zone}${e.zone_name ? " " + e.zone_name : ""}`);
   if (hasArea(e)) p.push(partLabel(e));
-  if (e.user) p.push(`Utente ${e.user}`);
-  if (e.text) {   // solo la prima riga: il testo completo è nella scheda dell'allarme
+  if (e.user && p.length < 2) p.push(`Utente ${e.user}`);
+  if (e.text && !e.zone) {   // solo la prima riga: il testo completo è nella scheda dell'allarme
     const t = e.text.split("\n")[0];
     p.push(t.length > 110 ? t.slice(0, 108) + "…" : t);
   }
@@ -229,23 +229,22 @@ function evState(e) {
   if (e.acked_at) return `<span class="st done">${esc(state.outcomes[e.outcome] || "Chiuso")}</span><small>${esc(e.acked_by || "")}</small>`;
   if (e.in_test) return `<span class="st">In test</span>`;
   if (e.taken_by) return `<span class="st taken">In gestione</span><small>${esc(e.taken_by)}</small>`;
-  return `<span class="st free">Da prendere</span><small>da ${esc(minsSince(e.received_at))}</small>`;
+  return `<span class="st free">Da prendere</span><small>${esc(minsSince(e.received_at))}</small>`;
 }
 function evItem(e) {
   const d = e.received_at ? new Date(e.received_at) : null;
   const today = d && new Date().toDateString() === d.toDateString();
   const hm = d ? d.toLocaleTimeString("it-IT", { hour: "2-digit", minute: "2-digit" }) : "";
-  const ss = d ? String(d.getSeconds()).padStart(2, "0") : "";
-  const day = !d ? "" : today ? "oggi" : d.toLocaleDateString("it-IT", { day: "2-digit", month: "2-digit", year: "2-digit" });
+  const day = !d || today ? "" : d.toLocaleDateString("it-IT", { day: "2-digit", month: "2-digit" });
   const li = document.createElement("li");
   li.className = `evr c-${e.category}` + (needsAck(e) ? " pending" : "") + (needsAck(e) && !e.taken_by ? " untaken" : "") +
     (e.acked_at ? " acked" : "") + (e.in_test ? " intest" : "");
   li.tabIndex = 0;
   li.innerHTML = `
-    <time class="when" datetime="${esc(e.received_at || "")}"><b>${hm}<span>:${ss}</span></b><small>${day}</small></time>
+    <time class="when" datetime="${esc(e.received_at || "")}" title="${esc(fmtFull(e.received_at))}"><b>${hm}</b>${day ? `<small>${day}</small>` : ""}</time>
     <span class="cat"><i></i>${esc(CAT_LABEL[e.category] || e.category)}</span>
     <div class="what"><b>${esc(e.description)}</b>${pills(e)}<small class="det">${evDetail(e)}</small></div>
-    <div class="site"><b>${esc(e.site || "")}</b><small>${e.account ? "Account " + esc(e.account) : ""}</small></div>
+    <div class="site" title="${e.account ? "Account " + esc(e.account) : ""}"><b>${esc(e.site || "")}</b></div>
     <div class="state">${evState(e)}</div>`;
   li.addEventListener("click", () => openIncident(e.id));
   li.addEventListener("keydown", (ev) => { if (ev.key === "Enter") openIncident(e.id); });
@@ -336,17 +335,14 @@ function renderHome() {
   const dis = regs.filter((a) => a.arm_state === "disarmed").length;
   const today = (state.dash && state.dash.today) || {};
 
-  const taken = items.length - untaken.length;
-  setLamp("#annOpen", items.length, untaken.length ? "alarm" : items.length ? "warn" : "ok",
-    items.length ? (taken ? `${taken} in gestione` : "nessuno in gestione") : "nessun allarme aperto");
   const oldest = untaken.reduce((m, e) => (!m || e.received_at < m.received_at ? e : m), null);
-  setLamp("#annFree", untaken.length, untaken.length ? "alarm" : null,
-    oldest ? `il primo attende da ${minsSince(oldest.received_at)}` : items.length ? "tutti presi in carico" : "niente in attesa");
-  setLamp("#annLine", null, regs.length && on === regs.length ? "ok" : null,
-    !regs.length ? "nessun impianto registrato" : never ? `${never} mai collegati` : on === regs.length ? "tutti in linea" : `${Math.round((on * 100) / regs.length)}%`);
+  setLamp("#annOpen", items.length, untaken.length ? "alarm" : items.length ? "warn" : "ok",
+    !items.length ? "nessun allarme aperto" : untaken.length ? `${untaken.length} da prendere, il primo da ${minsSince(oldest.received_at)}` : "tutti presi in carico");
+  setLamp("#annLine", null, off ? "alarm" : regs.length && on === regs.length ? "ok" : null,
+    !regs.length ? "nessun impianto registrato" : off ? `${off} non in linea` : never ? `${never} mai collegati` : "tutti in linea");
   countUp($("#annOnN"), on);
   $("#annRegN").textContent = regs.length;
-  setLamp("#annOff", off, off ? "alarm" : null, off ? "da controllare" : "nessuno");
+  $("#annLine").dataset.filter = off ? "offline" : "";
   setLamp("#annArm", armed, null, dis ? `${dis} disinseriti` : regs.length ? "nessuno disinserito" : "—");
   setLamp("#annDay", today.events || 0, null, `${today.alarms || 0} allarmi, ${today.closed || 0} chiusi`);
 
@@ -366,8 +362,8 @@ function renderHome() {
 function renderHomeLog() {
   if (state.view !== "home") return;
   const ul = $("#homeLog");
-  ul.replaceChildren(...state.all.slice(0, 14).map(evItem));
-  if (!state.all.length) ul.innerHTML = `<li class="empty">Nessun evento ricevuto finora.</li>`;
+  ul.replaceChildren(...state.all.filter((e) => !state.pending.has(e.id)).slice(0, 10).map(evItem));
+  if (!ul.children.length) ul.innerHTML = `<li class="empty">Nessun altro evento recente.</li>`;
 }
 // operatori collegati: piccole iniziali in alto, solo se ce ne sono
 function renderOps() {
@@ -462,6 +458,7 @@ async function loadDashboard() {
   } catch { return; }
   renderOps();
   renderHome();
+  renderStats();
   renderCustomers();
 }
 let dashTimer = null;
@@ -496,7 +493,7 @@ function renderCalendar() {
   const sel = by[state.cal.sel];
   if (sel) {
     const d = new Date(state.cal.sel + "T12:00");
-    $("#calInfo").innerHTML = `${esc(d.toLocaleDateString("it-IT", { weekday: "long", day: "numeric" }))}: <b>${sel.events}</b> eventi · <b>${sel.alarms}</b> allarmi
+    $("#calInfo").innerHTML = `${esc(d.toLocaleDateString("it-IT", { weekday: "long", day: "numeric" }))}: <b>${sel.events}</b> ${sel.events === 1 ? "evento" : "eventi"} · <b>${sel.alarms}</b> ${sel.alarms === 1 ? "allarme" : "allarmi"}
       <button class="link" data-rep="${state.cal.sel}">Apri nel report</button>`;
   } else {
     $("#calInfo").textContent = "Tocca un giorno per vedere quanti eventi e allarmi ci sono stati.";
