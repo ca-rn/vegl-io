@@ -66,10 +66,10 @@ class Desktop with WindowListener, TrayListener {
   void onTrayIconRightMouseDown() => trayManager.popUpContextMenu();
 
   @override
-  void onTrayMenuItemClick(MenuItem item) async {
-    if (item.key == 'apri') {
+  void onTrayMenuItemClick(MenuItem menuItem) async {
+    if (menuItem.key == 'apri') {
       await bringToFront();
-    } else if (item.key == 'esci') {
+    } else if (menuItem.key == 'esci') {
       _quitting = true;
       await trayManager.destroy();
       await windowManager.setPreventClose(false);
