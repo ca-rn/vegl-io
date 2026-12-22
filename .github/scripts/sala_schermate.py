@@ -27,6 +27,16 @@ def scroll_down():
     time.sleep(2)
 
 
+def find_scrolling(pattern: str, tries: int = 4) -> dict:
+    # sul telefono l'impianto può essere più in basso nell'elenco: si scorre finché compare
+    for _ in range(tries):
+        try:
+            return g.wait_for(pattern, 8)
+        except SystemExit:
+            scroll_down()
+    return g.wait_for(pattern, 8)
+
+
 def back():
     g.adb("shell", "input", "keyevent", "KEYCODE_BACK")
     time.sleep(2)
@@ -56,7 +66,8 @@ def tour(prefix: str, site: str, plant: str):
         tab("Guardie")
         g.shot(f"{prefix}-5-guardie.png")
         g.tap(g.wait_for(r"(^|\n)Chat con ", 20))
-        g.wait_for(r"Scrivi a ", 20)
+        # il campo vuoto («Scrivi a …») non sempre si legge: si aspetta un testo che la chat mostra sempre
+        g.wait_for(r"Nessun messaggio con |Letto dalla guardia|Arrivato", 20)
         time.sleep(3)
         g.shot(f"{prefix}-5b-chat-guardia.png")
         g.hide_keyboard()
@@ -71,7 +82,7 @@ def tour(prefix: str, site: str, plant: str):
     def plants():
         tab("Impianti")
         g.shot(f"{prefix}-7-impianti.png")
-        g.tap(g.wait_for(re.escape(plant), 30))
+        g.tap(find_scrolling(re.escape(plant)))
         time.sleep(4)
         g.shot(f"{prefix}-8-impianto.png")
         back()
