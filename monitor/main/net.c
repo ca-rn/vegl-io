@@ -28,6 +28,7 @@
 #include "esp_netif_sntp.h"
 #include "esp_random.h"
 #include "esp_system.h"
+#include "esp_tls.h"
 #include "esp_wifi.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/event_groups.h"
@@ -61,6 +62,7 @@ typedef struct {
     bool overflow;
     char cookie[80];
     char location[160];
+    int tls_flags;      // errore del certificato nell'ultima richiesta
 } resp_t;
 
 static cfg_t s_cfg;
@@ -283,7 +285,11 @@ static esp_err_t http_event(esp_http_client_event_t *e)
     if (!r) {
         return ESP_OK;
     }
-    if (e->event_id == HTTP_EVENT_ON_HEADER) {
+    if (e->event_id == HTTP_EVENT_ERROR && e->data) {
+        int code = 0, flags = 0;
+        esp_tls_get_and_clear_last_error((esp_tls_error_handle_t)e->data, &code, &flags);
+        r->tls_flags = flags;
+    } else if (e->event_id == HTTP_EVENT_ON_HEADER) {
         if (!strcasecmp(e->header_key, "Set-Cookie") && !strncmp(e->header_value, "siaip_monitor=", 14)) {
             const char *v = e->header_value + 14;
             size_t n = strcspn(v, ";");
@@ -305,11 +311,9 @@ static esp_err_t http_event(esp_http_client_event_t *e)
     return ESP_OK;
 }
 
-static void http_error_text(esp_http_client_handle_t c, esp_err_t err, char *out, size_t n)
+static void http_error_text(const resp_t *r, esp_err_t err, char *out, size_t n)
 {
-    int tls_code = 0, tls_flags = 0;
-    esp_http_client_get_and_clear_last_tls_error(c, &tls_code, &tls_flags);
-    if (tls_flags) {
+    if (r->tls_flags) {
         snprintf(out, n, "il certificato HTTPS della centrale non è valido (scaduto, di un altro nome o non "
                          "firmato da un'autorità riconosciuta)");
     } else if (err == ESP_ERR_HTTP_CONNECT) {
@@ -345,7 +349,7 @@ static pair_t pair(const char *base, const char *code, char *err, size_t errn)
     esp_err_t e = esp_http_client_perform(cli);
     int status = esp_http_client_get_status_code(cli);
     if (e != ESP_OK) {
-        http_error_text(cli, e, err, errn);
+        http_error_text(&r, e, err, errn);
     }
     esp_http_client_cleanup(cli);
     memset(url, 0, sizeof url);
@@ -851,10 +855,11 @@ static void run_mode(bool connected)
         } else if (cli) {
             s_resp.len = 0;
             s_resp.overflow = false;
+            s_resp.tls_flags = 0;
             esp_err_t e = esp_http_client_perform(cli);
             int status = esp_http_client_get_status_code(cli);
             if (e != ESP_OK) {
-                http_error_text(cli, e, err, sizeof err);
+                http_error_text(&s_resp, e, err, sizeof err);
             } else if (status == 401) {
                 ESP_LOGW(TAG, "la centrale non riconosce più il monitor (401)");
                 tok_erase();
