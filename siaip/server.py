@@ -264,7 +264,7 @@ class Centrale:
     def presence_info(self) -> list[dict]:
         # solo chi lavora in sala: le guardie collegate dall'app non sono «operatori presenti»
         seen = {u["username"]: {"username": u["username"], "full_name": u["full_name"]} for u in self.clients.values()
-                if "events.view" in u.get("perms", ())}
+                if not ("guard" in u.get("perms", ()) and "events.view" not in u.get("perms", ()))}
         return sorted(seen.values(), key=lambda u: u["username"].lower())
 
     def push_presence(self):

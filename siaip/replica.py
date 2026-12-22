@@ -38,7 +38,7 @@ class Replica:
         self.last_ok = time.monotonic()        # all'avvio si concede il tempo di contattare il principale
         self.last_ok_at: str | None = None
         self.last_copy_at: str | None = None
-        self.last_copy = 0.0
+        self.last_copy: float | None = None    # mai copiato: la prima copia si fa subito
         self.last_error = ""
         self.primary_version = None
         self.kick = asyncio.Event()
@@ -90,7 +90,8 @@ class Replica:
             log.warning("il nodo principale è tornato: la riserva torna in sola lettura")
             self.core.broadcast({"type": "node", "node": self.core.node_info()})
         changed = st.get("data_version") != self.primary_version
-        if now - self.last_copy > self.interval or (changed and now - self.last_copy > 60):
+        ago = None if self.last_copy is None else now - self.last_copy
+        if ago is None or ago > self.interval or (changed and ago > 60):
             if await self.copy(s):
                 self.primary_version = st.get("data_version")
 
