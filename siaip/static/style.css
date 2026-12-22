@@ -896,6 +896,8 @@ pre.cmd { white-space: pre-wrap; word-break: break-all; font-size: 12.5px; backg
 /* ------------------------------------------------------------ guardie e giri ronda */
 .section-title.flat { margin: 0; }
 #view-guards .accounts { margin-bottom: 22px; }
+#view-guards .card { overflow-x: auto; }
+#runTable { min-width: 640px; }
 .link-dot { width: 9px; height: 9px; border-radius: 50%; background: var(--dim); flex: none; }
 .link-dot.ok { background: var(--green); box-shadow: 0 0 0 3px var(--green-soft); }
 .warn-txt { color: var(--amber); }
@@ -905,7 +907,8 @@ pre.cmd { white-space: pre-wrap; word-break: break-all; font-size: 12.5px; backg
 .guard.g-busy { border-left-color: var(--accent); }
 .guard.g-off { opacity: .72; }
 .guard .acc-foot { flex-wrap: wrap; }
-.round.off { opacity: .6; }
+.rnd { cursor: pointer; }
+.rnd.off { opacity: .6; }
 .guard-pick { display: grid; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); gap: 6px; margin-bottom: 10px; }
 .guard-pick > p { grid-column: 1 / -1; margin: 0 0 2px; }
 .gp { display: grid; grid-template-columns: 9px 1fr; align-items: center; gap: 2px 8px; text-align: left; padding: 8px 10px;

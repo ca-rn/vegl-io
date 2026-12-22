@@ -51,13 +51,13 @@ def main(folder: str, out: str) -> int:
         # sezione Guardie: elenco, giri, storico
         page.click('.tab[data-view="guards"]')
         page.wait_for_selector("#guardList .guard")
-        page.wait_for_selector("#roundList .round")
+        page.wait_for_selector("#roundList .rnd")
         assert page.locator("#guardList .guard").count() == 3, "attese 3 guardie"
         assert page.locator("#runTable tbody tr").count() >= 2, "attesi i giri fatti"
         step(page, "2-guardie")
 
         # giro ronda aperto per la modifica
-        page.locator("#roundList .round").first.click()
+        page.locator("#roundList .rnd").first.click()
         page.wait_for_selector("#roundEditor:not(.hidden)")
         assert page.locator("#pointRows tr").count() >= 3
         step(page, "3-giro")

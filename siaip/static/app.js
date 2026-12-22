@@ -2275,11 +2275,12 @@ function renderGuards() {
     return `<li class="acc guard g-${st.cls}">
       <div class="acc-top">${avatarHtml(g.username, g.name)}<div><h3>${esc(g.name)}</h3><p>${esc(st.txt)}</p></div>
         <span class="link-dot ${g.connected ? "ok" : ""}" title="${g.connected ? "App collegata adesso" : "App non collegata"}"></span></div>
-      <div class="acc-foot">${g.shift ? `<span>In servizio dalle ${esc(hhmm(g.shift.started_at))}</span>` : "<span></span>"}${posLine(g)}</div>
+      ${g.shift || posLine(g) ? `<div class="acc-foot">${g.shift ? `<span>In servizio dalle ${esc(hhmm(g.shift.started_at))}</span>` : "<span></span>"}${posLine(g)}</div>` : ""}
     </li>`;
   }).join("") : `<li class="empty">Nessuna guardia. Crea gli utenti delle guardie in Gestione › Utenti, nel gruppo «Guardie»: poi entrano dall'app sul telefono.</li>`;
 }
 
+function whenShort(iso) { const f = fmtTime(iso); return f.d === "oggi" ? `oggi alle ${f.t.slice(0, 5)}` : `${f.d} ${f.t.slice(0, 5)}`; }
 function roundWhen(r) {
   const parts = [];
   parts.push(r.every_minutes ? `ogni ${r.every_minutes >= 60 && r.every_minutes % 60 === 0 ? r.every_minutes / 60 + " ore" : r.every_minutes + " min"}` : "quando serve");
@@ -2295,10 +2296,10 @@ function renderRounds() {
   $("#roundList").innerHTML = rounds.length ? rounds.map((r) => {
     const last = r.last_run;
     const lastTxt = !last ? "Mai fatto" : last.ended_at
-      ? `Ultimo ${fmtTime(last.started_at)} · ${esc(last.guard_name)} · ${last.done}/${last.points} punti`
+      ? `Ultimo ${whenShort(last.started_at)} · ${esc(last.guard_name)} · ${last.done}/${last.points} punti`
       : `In corso · ${esc(last.guard_name)} · ${last.done}/${last.points} punti`;
     const cust = r.account ? (state.accounts.find((a) => a.account === r.account) || {}).name || r.account : "";
-    return `<li class="acc round${r.enabled ? "" : " off"}" data-round="${r.id}">
+    return `<li class="acc rnd${r.enabled ? "" : " off"}" data-round="${r.id}">
       <div class="acc-top"><div><h3>${esc(r.name)}</h3><p>${esc(cust ? cust + " · " : "")}${r.points.length} punti, ${esc(roundWhen(r))}</p></div>
         ${!r.enabled ? `<span class="pill closed">Sospeso</span>` : r.late_minutes != null ? `<span class="pill late">In ritardo di ${r.late_minutes} min</span>` : ""}</div>
       <div class="acc-foot"><span>${lastTxt}</span>${r.due_at && r.late_minutes == null ? `<span>Prossimo entro le ${esc(r.due_at.slice(11, 16))}</span>` : ""}</div>
