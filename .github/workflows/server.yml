@@ -2,7 +2,7 @@ name: Server
 
 on:
   push:
-    paths: ["siaip/**", "tests/**", "tools/**", ".github/workflows/server.yml"]
+    paths: ["siaip/**", "tests/**", "tools/**", ".github/workflows/server.yml", ".github/scripts/prova_aggiornamento.py"]
   pull_request:
     paths: ["siaip/**", "tests/**", "tools/**"]
   workflow_dispatch:
@@ -52,3 +52,33 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with: { name: schermate-pagina, path: schermate, retention-days: 7 }
+
+  aggiornamento:
+    name: Aggiornamento di una centrale esistente
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: '3.12' }
+      - name: Dipendenze
+        run: pip install "aiohttp>=3.9,<4" "cryptography>=42" "segno>=1.6" tzdata
+      - name: Centrale creata con la versione pubblicata (main)
+        run: |
+          git fetch --depth=1 origin main
+          git worktree add "$RUNNER_TEMP/vecchia" FETCH_HEAD
+          mkdir -p "$RUNNER_TEMP/demo"
+          (cd "$RUNNER_TEMP/vecchia" && nohup python tools/demo.py "$RUNNER_TEMP/demo" > "$RUNNER_TEMP/vecchia.log" 2>&1 &)
+          for i in $(seq 1 60); do grep -q "DEMO PRONTA" "$RUNNER_TEMP/vecchia.log" && break; sleep 1; done
+          grep -q "DEMO PRONTA" "$RUNNER_TEMP/vecchia.log" || { cat "$RUNNER_TEMP/vecchia.log"; exit 1; }
+          pkill -f "tools/demo.py" || true
+          pkill -f "siaip.server" || true
+          for i in $(seq 1 20); do pgrep -f "siaip.server" > /dev/null || break; sleep 1; done
+          python .github/scripts/prova_aggiornamento.py prima "$RUNNER_TEMP/demo"
+      - name: La stessa centrale aperta con la versione nuova
+        run: |
+          nohup python -m siaip.server -c "$RUNNER_TEMP/demo/config.toml" > "$RUNNER_TEMP/nuova.log" 2>&1 &
+          for i in $(seq 1 60); do curl -fs -o /dev/null http://127.0.0.1:8099/login && break; sleep 1; done
+          python .github/scripts/prova_aggiornamento.py dopo "$RUNNER_TEMP/demo"
+      - name: Registro della centrale
+        if: failure()
+        run: tail -n 60 "$RUNNER_TEMP/vecchia.log" "$RUNNER_TEMP/nuova.log" 2>/dev/null
