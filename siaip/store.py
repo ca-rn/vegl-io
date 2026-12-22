@@ -373,6 +373,20 @@ CREATE TABLE IF NOT EXISTS round_scans (
     distance    REAL,
     far         INTEGER NOT NULL DEFAULT 0
 );
+-- rapporti d'intervento mandati ai clienti (email, SMS, WhatsApp): uno per destinatario, con l'esito
+CREATE TABLE IF NOT EXISTS customer_reports (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    event_id    INTEGER NOT NULL,
+    account     TEXT,
+    at          TEXT NOT NULL,
+    by          TEXT NOT NULL,
+    channel     TEXT NOT NULL,
+    recipient   TEXT NOT NULL,
+    ok          INTEGER NOT NULL DEFAULT 0,
+    error       TEXT DEFAULT '',
+    auto        INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS ix_creport_event ON customer_reports(event_id);
 """
 
 # indici creati dopo le migrazioni (usano colonne aggiunte nel tempo)
@@ -427,6 +441,9 @@ MIGRATIONS = [
     ("sessions", "user_agent", "TEXT DEFAULT ''"),
     ("sessions", "last_seen", "TEXT"),                # scadenza per inattività
     ("web_users", "pw_changed_at", "TEXT"),
+    # recapiti per il codice di riserva quando l'app di autenticazione non è a portata di mano
+    ("web_users", "mfa_email", "TEXT DEFAULT ''"),
+    ("web_users", "mfa_phone", "TEXT DEFAULT ''"),
     ("audit", "prev_hash", "TEXT"),                   # registro a catena: modifiche e cancellazioni si vedono
     ("audit", "hash", "TEXT"),
     ("dispatches", "guard_id", "INTEGER"),          # guardia (utente) a cui è assegnato l'intervento
@@ -434,16 +451,33 @@ MIGRATIONS = [
     ("dispatches", "arrive_lat", "REAL"),
     ("dispatches", "arrive_lon", "REAL"),
     ("dispatches", "auto", "INTEGER NOT NULL DEFAULT 0"),  # mandato dall'invio automatico alla guardia più vicina
+    ("dispatches", "support_at", "TEXT"),            # la guardia ha chiesto una macchina di supporto
+    ("dispatches", "support_note", "TEXT DEFAULT ''"),
+    ("dispatches", "signature_id", "INTEGER"),       # firma della guardia alla chiusura (immagine dell'evento)
+    # codice della chiave dell'impianto custodita dalla vigilanza (es. numero del portachiavi)
+    ("customers", "key_code", "TEXT DEFAULT ''"),
     ("customers", "lat", "REAL"),                     # posizione dell'impianto, per le guardie e la mappa
     ("customers", "lon", "REAL"),
     ("monitors", "show_services", "INTEGER NOT NULL DEFAULT 0"),   # il monitor vede anche lo stato dei servizi
     ("monitors", "show_guards", "INTEGER NOT NULL DEFAULT 0"),     # ... e le guardie in servizio (mai di serie)
+    # rapporto d'intervento al cliente: a chi mandarlo e se mandarlo da solo (mai di serie)
+    ("customers", "report_emails", "TEXT DEFAULT ''"),
+    ("customers", "report_phones", "TEXT DEFAULT ''"),      # SMS
+    ("customers", "report_whatsapp", "TEXT DEFAULT ''"),
+    ("customers", "report_auto", "INTEGER NOT NULL DEFAULT 0"),
+    # da dove viene la posizione: 'auto' (calcolata dall'indirizzo), 'manual', 'guard' (GPS all'arrivo);
+    # vuota per le posizioni scritte prima, che contano come scritte a mano. pos_key: indirizzo già cercato
+    ("customers", "pos_source", "TEXT DEFAULT ''"),
+    ("customers", "pos_label", "TEXT DEFAULT ''"),
+    ("customers", "pos_key", "TEXT DEFAULT ''"),
 ]
 USER_PUBLIC = "u.id,u.username,u.full_name,u.role,u.enabled,u.created_at,u.last_login,u.group_id,u.totp_enabled"
 
 CUSTOMER_FIELDS = ("account", "name", "address", "city", "phone", "email", "contacts",
                    "notes", "aes_key", "supervision_timeout", "procedure", "keyword",
-                   "schedule", "schedule_grace", "check_open", "closed_days", "cameras", "lat", "lon")
+                   "schedule", "schedule_grace", "check_open", "closed_days", "cameras", "lat", "lon",
+                   "report_emails", "report_phones", "report_whatsapp", "report_auto",
+                   "pos_source", "pos_label", "pos_key", "key_code")
 ATTENTION = ("alarm", "fire", "panic", "tamper", "schedule", "fault")
 ATTENTION_SQL = "('alarm','fire','panic','tamper','schedule','fault')"
 PRIORITY = {"fire": 1, "panic": 1, "alarm": 2, "tamper": 3, "schedule": 3, "fault": 4}
@@ -847,8 +881,11 @@ class Store:
             f["schedule_grace"] = int(f["schedule_grace"] if f["schedule_grace"] not in ("", None) else 30)
         if "check_open" in f:
             f["check_open"] = 1 if f["check_open"] else 0
+        if "report_auto" in f:
+            f["report_auto"] = 1 if f["report_auto"] else 0
         for k in ("address", "city", "phone", "email", "contacts", "notes", "aes_key", "procedure", "keyword",
-                  "schedule", "closed_days", "cameras"):
+                  "schedule", "closed_days", "cameras", "report_emails", "report_phones", "report_whatsapp",
+                  "pos_source", "pos_label", "pos_key", "key_code"):
             if k in f:
                 f[k] = str(f[k] or "").strip()
         for k, lim in (("lat", 90), ("lon", 180)):
@@ -1013,6 +1050,21 @@ class Store:
                            f"Intervento {d['patrol']} concluso" + (f": {report}" if report else ""))
         return d
 
+    def dispatch_support(self, did: int, by: str, note: str, at: str | None = None) -> tuple[dict | None, bool]:
+        """La guardia chiede una macchina di supporto: (intervento, prima richiesta)."""
+        with self.lock, self.db:
+            cur = self.db.execute("UPDATE dispatches SET support_at=?, support_note=? WHERE id=? AND support_at IS NULL "
+                                  "AND ended_at IS NULL", (at or now_iso(), note, did))
+            d = self.get_dispatch(did)
+            if cur.rowcount and d:
+                self._note(d["event_id"], by, "dispatch", f"{d['patrol']} chiede una macchina di supporto"
+                           + (f": {note}" if note else ""))
+        return d, bool(cur.rowcount)
+
+    def set_dispatch_signature(self, did: int, media_id: int) -> None:
+        with self.lock, self.db:
+            self.db.execute("UPDATE dispatches SET signature_id=? WHERE id=?", (media_id, did))
+
     def list_dispatches(self, event_id: int | None = None, open_only: bool = False,
                         since: str | None = None, until: str | None = None) -> list[dict]:
         q, a = "SELECT * FROM dispatches WHERE 1=1", []
@@ -1061,10 +1113,65 @@ class Store:
         return self._rows(q + " ORDER BY id DESC LIMIT 50", (user_id,))
 
     def set_customer_position(self, account: str, lat: float, lon: float) -> bool:
-        """Posizione dell'impianto presa dalla guardia arrivata sul posto, solo se non era già scritta."""
+        """Posizione dell'impianto presa dalla guardia arrivata sul posto: se non c'era o se era solo calcolata
+        dall'indirizzo (il GPS sul posto è più preciso). Una posizione scritta a mano non si tocca."""
         with self.lock, self.db:
-            return self.db.execute("UPDATE customers SET lat=?, lon=? WHERE account=? AND lat IS NULL",
+            return self.db.execute("UPDATE customers SET lat=?, lon=?, pos_source='guard', pos_label='' "
+                                   "WHERE account=? AND (lat IS NULL OR pos_source='auto')",
                                    (lat, lon, account)).rowcount > 0
+
+    def customers_to_geocode(self, key_of) -> list[dict]:
+        """Impianti con via e città la cui posizione manca, o era calcolata da un indirizzo poi cambiato.
+        Un indirizzo già cercato (trovato o no) non si ricerca finché non cambia."""
+        rows = self._rows("SELECT id, account, name, address, city, lat, pos_source, pos_key FROM customers "
+                          "WHERE TRIM(address) != '' AND TRIM(city) != '' AND (lat IS NULL OR pos_source='auto') "
+                          "ORDER BY id")
+        return [r for r in rows if r["pos_key"] != key_of(r["address"], r["city"])]
+
+    def set_customer_geo(self, cid: int, key: str, key_of, found: dict | None) -> bool:
+        """Scrive la posizione calcolata, solo se l'indirizzo è ancora quello cercato e nessuno ha scritto
+        nel frattempo una posizione a mano o dalla guardia. Se non trovata, si ricorda di averla cercata."""
+        with self.lock, self.db:
+            r = self.db.execute("SELECT address, city, lat, pos_source FROM customers WHERE id=?", (cid,)).fetchone()
+            if not r or key_of(r["address"], r["city"]) != key:
+                return False
+            if r["lat"] is not None and r["pos_source"] != "auto":
+                return False
+            if found:
+                self.db.execute("UPDATE customers SET lat=?, lon=?, pos_source='auto', pos_label=?, pos_key=? "
+                                "WHERE id=?", (found["lat"], found["lon"],
+                                               ("approssimata: " if found.get("approx") else "") + found["label"],
+                                               key, cid))
+            else:          # non trovata: la vecchia posizione calcolata era di un altro indirizzo, si toglie
+                self.db.execute("UPDATE customers SET pos_key=?, lat=CASE WHEN pos_source='auto' THEN NULL "
+                                "ELSE lat END, lon=CASE WHEN pos_source='auto' THEN NULL ELSE lon END, "
+                                "pos_label='' WHERE id=?", (key, cid))
+            return bool(found)
+
+    # ------------------------------------------------------------------ rapporti d'intervento ai clienti
+    def add_customer_report(self, event_id: int, account: str, by: str, channel: str, recipient: str,
+                            ok: bool, error: str = "", auto: bool = False) -> dict:
+        with self.lock, self.db:
+            cur = self.db.execute(
+                "INSERT INTO customer_reports(event_id,account,at,by,channel,recipient,ok,error,auto) "
+                "VALUES(?,?,?,?,?,?,?,?,?)",
+                (event_id, account, now_iso(), by, channel, recipient[:200], 1 if ok else 0, (error or "")[:400],
+                 1 if auto else 0))
+        return dict(self.db.execute("SELECT * FROM customer_reports WHERE id=?", (cur.lastrowid,)).fetchone())
+
+    def list_customer_reports(self, event_id: int) -> list[dict]:
+        return self._rows("SELECT * FROM customer_reports WHERE event_id=? ORDER BY id", (event_id,))
+
+    def has_auto_report(self, event_id: int) -> bool:
+        return self.db.execute("SELECT 1 FROM customer_reports WHERE event_id=? AND auto=1",
+                               (event_id,)).fetchone() is not None
+
+    def close_note(self, event_id: int) -> str:
+        """Nota scritta alla chiusura dell'allarme (senza la parte «Chiuso: esito»)."""
+        r = self.db.execute("SELECT text FROM event_notes WHERE event_id=? AND kind='close' ORDER BY id DESC LIMIT 1",
+                            (event_id,)).fetchone()
+        t = r[0] if r else ""
+        return t.split(" — ", 1)[1].strip() if " — " in t else ""
 
     # ------------------------------------------------------------------ guardie: servizio e posizione
     def guard_users(self) -> list[dict]:
@@ -1594,7 +1701,7 @@ class Store:
             f["pw_changed_at"] = now_iso()
         f = {k: v for k, v in f.items() if k in ("full_name", "pw_hash", "group_id", "enabled", "last_login",
                                                   "totp_secret", "totp_enabled", "totp_last", "recovery",
-                                                  "pw_changed_at")}
+                                                  "pw_changed_at", "mfa_email", "mfa_phone")}
         if not f:
             return
         if "group_id" in f:

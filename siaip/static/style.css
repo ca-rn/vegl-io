@@ -1079,3 +1079,22 @@ table.rota { width: 100%; min-width: 900px; border-collapse: collapse; table-lay
 @media (hover: none) { .radd { opacity: .6; } }
 .rota-presets { display: flex; align-items: flex-end; gap: 6px; flex-wrap: wrap; padding-bottom: 2px; }
 .rota-presets .muted { width: 100%; }
+
+/* posizione dell'impianto: pulsante «Trova la posizione» e da dove viene */
+.pos-row { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+/* rapporto d'intervento al cliente (scheda allarme) */
+.rep-sent { list-style: none; margin: 0 0 10px; padding: 0; display: flex; flex-direction: column; gap: 5px; font-size: 13.5px; }
+.rep-sent li { border-left: 3px solid var(--green); padding: 1px 9px; color: var(--text); }
+.rep-sent li.ko { border-color: var(--red); }
+.rep-body { display: flex; flex-direction: column; gap: 10px; margin-top: 8px; }
+.rep-body label:not(.check) { display: flex; flex-direction: column; gap: 4px; }
+.rep-to { border: 1px solid var(--line); border-radius: var(--radius); padding: 8px 10px; margin: 0; }
+.rep-to > div { display: flex; flex-direction: column; gap: 6px; }
+.rep-act { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+.rep-body a { color: var(--accent); }
+/* la guardia chiede una macchina di supporto */
+.dsp-support { color: var(--amber); font-weight: 600; margin: 4px 0; }
+/* codice di riserva all'accesso */
+.fallback { margin-top: 14px; }
+.fallback-btns { display: flex; flex-direction: column; gap: 8px; margin-top: 6px; }
+.me-act { display: flex; align-items: flex-end; }

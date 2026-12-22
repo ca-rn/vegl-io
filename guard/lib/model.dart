@@ -276,7 +276,10 @@ class Guard extends ChangeNotifier {
     await _do(Actions.arrive(j.id, lat: lat, lon: lon));
   }
 
-  Future<void> endJob(Job j, String report) => _do(Actions.jobEnd(j.id, report.trim()));
+  Future<void> endJob(Job j, String report, {String? signature}) =>
+      _do(Actions.jobEnd(j.id, report.trim(), signature: signature));
+
+  Future<void> askSupport(Job j, String note) => _do(Actions.jobSupport(j.id, note.trim()));
 
   Future<String?> startRound(Round r) async {
     final v = view;

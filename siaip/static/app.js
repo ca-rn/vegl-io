@@ -182,12 +182,12 @@ function countUp(el, to) {
   requestAnimationFrame(step);
 }
 
-function toast(msg) {
+function toast(msg, ms = 2800) {
   const t = $("#toast");
   t.textContent = msg;
   t.classList.remove("hidden");
   clearTimeout(toast.timer);
-  toast.timer = setTimeout(() => t.classList.add("hidden"), 2800);
+  toast.timer = setTimeout(() => t.classList.add("hidden"), ms);
 }
 
 async function api(path, { method = "GET", body } = {}) {
@@ -662,6 +662,7 @@ function renderIncident() {
   }));
 
   renderIncidentDispatches();
+  renderIncidentReport();
   renderIncidentMedia();
 
   // cronologia
@@ -748,12 +749,91 @@ function renderIncidentDispatches() {
         ${step("Arrivata", d.arrived_at, d.arrived_at ? "done" : d.ended_at ? "" : "now")}
         ${step("Conclusa", d.ended_at, d.ended_at ? "done" : d.arrived_at ? "now" : "")}</div>
       ${d.report ? `<p>${esc(d.report)}</p>` : ""}
+      ${d.support_at ? `<p class="dsp-support">Ha chiesto una macchina di supporto alle ${esc(hhmm(d.support_at))}${d.support_note ? ": " + esc(d.support_note) : ""}</p>` : ""}
+      ${d.signature_id ? `<p class="muted small"><a href="/api/media/${d.signature_id}" target="_blank" rel="noopener">Firma della guardia</a></p>` : ""}
       ${!d.ended_at && can("dispatch") ? `<div class="dsp-act">
         ${!d.arrived_at ? `<button type="button" class="btn small ok" data-arr="${d.id}">Arrivata sul posto</button>` : ""}
         <button type="button" class="btn small dark" data-end="${d.id}">Intervento concluso…</button></div>` : ""}
     </li>`;
   }).join("");
 }
+
+// rapporto d'intervento al cliente: anteprima modificabile, destinatari dalla scheda, invii già fatti
+const REP_CH = { email: "Email", sms: "SMS", whatsapp: "WhatsApp" };
+function renderIncidentReport() {
+  const { event: e, customer: c, dispatches = [] } = state.incident;
+  const show = !!c && can("events.handle") && (dispatches.length > 0 || !!e.acked_at) && ATTENTION.has(e.category);
+  $("#incReportBox").classList.toggle("hidden", !show);
+  if (!show) return;
+  const has = c.report_emails || c.report_phones || c.report_whatsapp;
+  $("#repInfo").textContent = has
+    ? (c.report_auto ? "Per questo impianto il rapporto parte da solo quando l'allarme con intervento viene chiuso." : "")
+    : "Nella scheda del cliente non ci sono destinatari per il rapporto: aggiungili in «Rapporto d'intervento al cliente».";
+  if (state.repEvent !== e.id) {
+    state.repEvent = e.id;
+    $("#repBody").classList.add("hidden");
+    $("#repOpen").classList.remove("hidden");
+    $("#repSent").innerHTML = "";
+    loadReportSent(e.id);
+  }
+}
+function renderRepSent(rows) {
+  $("#repSent").innerHTML = rows.map((r) => `<li class="${r.ok ? "ok" : "ko"}">${esc(fmtFull(r.at))} · ${esc(REP_CH[r.channel] || r.channel)}
+    a ${esc(r.recipient)} · ${r.ok ? "inviato" : "NON inviato: " + esc(r.error)}${r.auto ? " · automatico" : ` · da ${esc(r.by)}`}</li>`).join("");
+}
+async function loadReportSent(eid) {
+  try {
+    const r = await api(`/api/events/${eid}/report`);
+    if (state.repEvent === eid) { state.rep = r; renderRepSent(r.sent); }
+  } catch { /* scheda cliente mancante: il riquadro resta senza storico */ }
+}
+async function openReport() {
+  const e = state.incident.event;
+  let r;
+  try { r = state.rep = await api(`/api/events/${e.id}/report`); } catch (err) { toast(err.message); return; }
+  $("#repSubject").value = r.subject;
+  $("#repText").value = r.text;
+  $("#repShort").value = r.short;
+  const opts = [];
+  for (const ch of ["email", "sms", "whatsapp"]) {
+    for (const to of r.recipients[ch] || []) {
+      const ok = r.channels[ch];
+      opts.push(`<label class="check${ok ? "" : " muted"}"><input type="checkbox" data-ch="${ch}" value="${esc(to)}" ${ok ? "checked" : "disabled"}>
+        ${esc(REP_CH[ch])}: ${esc(to)}${ok ? "" : ch === "email" ? " (email non configurata nelle impostazioni)" : " (Twilio non configurato nelle impostazioni)"}</label>`);
+    }
+  }
+  $("#repTo").innerHTML = opts.join("") || `<p class="muted small">Nessun destinatario nella scheda del cliente.</p>`;
+  $("#repPhotosBox").classList.toggle("hidden", !r.photos.length);
+  $("#repPhotos").innerHTML = r.photos.map((p) => `<label class="check"><input type="checkbox" data-photo="${p.id}">
+    <a href="${esc(p.url)}" target="_blank" rel="noopener">${esc(p.name || "foto")}</a></label>`).join("");
+  // senza Twilio: collegamenti che aprono WhatsApp o gli SMS di questo dispositivo con il testo già scritto
+  const links = [];
+  for (const to of r.recipients.whatsapp || []) if (!r.channels.whatsapp) links.push(`<a href="https://wa.me/${to.replace(/\D/g, "")}?text=${encodeURIComponent(r.text)}" target="_blank" rel="noopener">WhatsApp a ${esc(to)}</a>`);
+  for (const to of r.recipients.sms || []) if (!r.channels.sms) links.push(`<a href="sms:${esc(to)}?body=${encodeURIComponent(r.short)}">SMS a ${esc(to)}</a>`);
+  $("#repLinks").innerHTML = links.length ? `Manda dal tuo telefono o PC: ${links.join(" · ")}` : "";
+  renderRepSent(r.sent);
+  $("#repBody").classList.remove("hidden");
+  $("#repOpen").classList.add("hidden");
+}
+async function sendReport() {
+  const e = state.incident.event;
+  const to = [...$("#repTo").querySelectorAll("input:checked")].map((i) => ({ channel: i.dataset.ch, to: i.value }));
+  if (!to.length) { toast("Scegli almeno un destinatario"); return; }
+  const photos = [...$("#repPhotos").querySelectorAll("input:checked")].map((i) => Number(i.dataset.photo));
+  const btn = $("#repSend");
+  btn.disabled = true;
+  try {
+    const r = await api(`/api/events/${e.id}/report`, { method: "POST", body: {
+      subject: $("#repSubject").value, text: $("#repText").value, short: $("#repShort").value, to, photos } });
+    const ko = r.sent.filter((x) => !x.ok).length;
+    toast(ko ? `Rapporto: ${r.sent.length - ko} inviati, ${ko} non riusciti (vedi sotto)` : "Rapporto inviato al cliente", 5000);
+    renderRepSent(r.all);
+    if (!ko) { $("#repBody").classList.add("hidden"); $("#repOpen").classList.remove("hidden"); }
+  } catch (err) { toast(err.message, 5000); } finally { btn.disabled = false; }
+}
+$("#repOpen").addEventListener("click", openReport);
+$("#repSend").addEventListener("click", sendReport);
+$("#repClose").addEventListener("click", () => { $("#repBody").classList.add("hidden"); $("#repOpen").classList.remove("hidden"); });
 
 async function addNote(text) {
   const e = state.incident && state.incident.event;
@@ -853,6 +933,22 @@ async function onNotices(account) {
 function notifyBrowser(e) {
   if (!("Notification" in window) || Notification.permission !== "granted" || !document.hidden || state.pushOn) return;
   try { new Notification(`${CAT_LABEL[e.category] || ""}: ${e.description}`, { body: where(e), tag: "ev" + e.id, requireInteraction: true }); } catch {}
+}
+
+// una guardia sul posto chiede una macchina di supporto: avviso ben visibile, suono breve e notifica
+function onSupport(msg) {
+  const d = msg.dispatch || {};
+  const text = `${d.patrol || "La guardia"} chiede una macchina di supporto a ${d.site || d.account}` + (msg.note ? `: ${msg.note}` : "");
+  toast(text, 15000);
+  try {
+    sound.ctx = sound.ctx || new AudioContext(); sound.ctx.resume();
+    const o = sound.ctx.createOscillator(), g = sound.ctx.createGain();
+    o.type = "square"; o.frequency.value = 880; g.gain.value = 0.2;
+    o.connect(g).connect(sound.ctx.destination); o.start(); o.stop(sound.ctx.currentTime + 1.2);
+  } catch {}
+  if ("Notification" in window && Notification.permission === "granted" && document.hidden && !state.pushOn) {
+    try { new Notification("Supporto richiesto", { body: text, tag: "sup" + d.id, requireInteraction: true }); } catch {}
+  }
 }
 
 /* ------------------------------------------------------------------ clienti */
@@ -1022,7 +1118,8 @@ const rowsData = (tbody, key = "number") => [...tbody.querySelectorAll("tr")].ma
   .filter((r) => r[key] || r.name || r.phone);
 const nextNumber = (tbody) => Math.max(0, ...rowsData(tbody).map((r) => parseInt(r.number, 10) || 0)) + 1;
 const CUST_FIELDS = ["name", "account", "address", "city", "phone", "email", "keyword", "notes", "procedure", "aes_key",
-  "supervision_timeout", "schedule_grace", "closed_days", "cameras", "lat", "lon"];
+  "supervision_timeout", "schedule_grace", "closed_days", "cameras", "lat", "lon", "key_code", "report_emails",
+  "report_phones", "report_whatsapp"];
 
 // orari di apertura: una riga per giorno, giorno vuoto = chiuso
 function renderSchedule(raw) {
@@ -1055,8 +1152,11 @@ async function openCustomer(id, account = "") {
   }
   state.editing = c;
   const f = $("#custForm");
+  state.geoFound = null;
   for (const k of CUST_FIELDS) f.elements[k].value = c[k] ?? "";
   f.elements.check_open.checked = !!c.check_open;
+  f.elements.report_auto.checked = !!c.report_auto;
+  renderPosInfo(c);
   $("#custTitle").textContent = id ? c.name : "Nuovo impianto";
   $("#custErr").textContent = "";
   renderCustLive();
@@ -1201,6 +1301,9 @@ async function saveCustomer(ev) {
   const data = Object.fromEntries(CUST_FIELDS.map((k) => [k, f.elements[k].value.trim()]));
   data.supervision_timeout = parseInt(data.supervision_timeout || "0", 10) || 0;
   data.schedule_grace = data.schedule_grace === "" ? 30 : parseInt(data.schedule_grace, 10);
+  data.report_auto = f.elements.report_auto.checked;
+  const gf = state.geoFound;
+  if (gf && gf.lat === data.lat && gf.lon === data.lon) data.pos_auto = gf.label;
   data.check_open = f.elements.check_open.checked;
   try { data.schedule = scheduleData(); } catch (err) {
     $("#custErr").textContent = err.message;
@@ -1352,6 +1455,8 @@ function openUser(u) {
   f.elements.username.value = u ? u.username : "";
   f.elements.username.disabled = !!u;
   f.elements.full_name.value = u ? u.full_name || "" : "";
+  f.elements.mfa_email.value = u ? u.mfa_email || "" : "";
+  f.elements.mfa_phone.value = u ? u.mfa_phone || "" : "";
   const op = (state.groups || []).find((g) => g.key === "operator");
   f.elements.group_id.value = u ? u.group_id : (op ? op.id : "");
   f.elements.enabled.checked = u ? !!u.enabled : true;
@@ -1370,7 +1475,8 @@ function openUser(u) {
 async function saveUser(ev) {
   ev.preventDefault();
   const f = $("#userForm");
-  const data = { full_name: f.elements.full_name.value.trim(), group_id: Number(f.elements.group_id.value), enabled: f.elements.enabled.checked };
+  const data = { full_name: f.elements.full_name.value.trim(), group_id: Number(f.elements.group_id.value), enabled: f.elements.enabled.checked,
+    mfa_email: f.elements.mfa_email.value.trim(), mfa_phone: f.elements.mfa_phone.value.trim() };
   if (f.elements.password.value) data.password = f.elements.password.value;
   try {
     if (state.editingUser) await api(`/api/users/${state.editingUser.id}`, { method: "PUT", body: data });
@@ -2048,6 +2154,8 @@ function openMe() {
   $("#swSound").checked = !state.muted;
   $("#swVoice").checked = state.voice;
   $("#swDark").checked = state.theme === "dark";
+  $("#meMfaEmail").value = state.me.mfa_email || "";
+  $("#meMfaPhone").value = state.me.mfa_phone || "";
   renderPushBox();
   $("#meSheet").classList.remove("hidden");
 }
@@ -2060,6 +2168,17 @@ async function changePassword(ev) {
     toast("Password cambiata");
   } catch (err) { $("#meErr").textContent = err.message; }
 }
+async function saveMyContacts() {
+  try {
+    state.me = { ...state.me, ...(await api("/api/me/contacts", { method: "POST", body: {
+      mfa_email: $("#meMfaEmail").value.trim(), mfa_phone: $("#meMfaPhone").value.trim(), password: $("#meMfaPw").value } })) };
+    $("#meMfaPw").value = "";
+    $("#meMfaPhone").value = state.me.mfa_phone || "";
+    $("#meErr").textContent = "";
+    toast("Recapiti per il codice di riserva salvati");
+  } catch (err) { $("#meErr").textContent = err.message; }
+}
+$("#meMfaSave").addEventListener("click", saveMyContacts);
 async function refreshMe() {
   try { state.me = { ...state.me, ...(await api("/api/me")) }; } catch { /* resta com'era */ }
 }
@@ -2222,6 +2341,10 @@ function connect() {
     } else if (msg.type === "journal_deleted") {
       state.journal = state.journal.filter((j) => j.id !== msg.id);
       renderFeed();
+    } else if (msg.type === "customers") {
+      if (state.view === "customers" || state.view === "map") loadCustomers().catch(() => {});
+    } else if (msg.type === "support") {
+      onSupport(msg);
     } else if (msg.type === "accounts") {
       const sig = (l) => l.map((a) => a.account + a.registered).join();
       const changed = sig(state.accounts) !== sig(msg.accounts);
@@ -3042,6 +3165,31 @@ $("#custForm").elements.lat.addEventListener("input", (ev) => {
   const m = ev.target.value.match(/^\s*(-?\d{1,2}\.\d+)\s*[,;\s]\s*(-?\d{1,3}\.\d+)\s*$/);
   if (m) { ev.target.value = m[1]; $("#custForm").elements.lon.value = m[2]; }
 });
+// posizione: da dove viene (calcolata, scritta a mano, GPS della guardia) e ricerca dall'indirizzo
+const POS_SOURCE = { auto: "calcolata dall'indirizzo", manual: "scritta a mano", guard: "presa dal GPS della guardia sul posto" };
+function renderPosInfo(c) {
+  const src = c && c.lat != null ? (POS_SOURCE[c.pos_source] || "scritta a mano") : "";
+  const approx = c && c.pos_source === "auto" && String(c.pos_label || "").startsWith("approssimata");
+  $("#custPosInfo").textContent = !c || c.lat == null
+    ? (c && c.address && c.city ? "Posizione non ancora calcolata." : "")
+    : `Posizione ${src}${approx ? " (approssimata: controllala sulla mappa)" : ""}.`;
+  $("#custGeo").classList.toggle("hidden", !can("customers.edit"));
+}
+async function findPosition() {
+  const f = $("#custForm");
+  const address = f.elements.address.value.trim(), city = f.elements.city.value.trim();
+  if (!address || !city) { toast("Scrivi prima indirizzo e città"); return; }
+  const btn = $("#custGeo");
+  btn.disabled = true;
+  try {
+    const r = await api("/api/geocode", { method: "POST", body: { address, city } });
+    f.elements.lat.value = r.lat;
+    f.elements.lon.value = r.lon;
+    state.geoFound = { lat: String(r.lat), lon: String(r.lon), label: (r.approx ? "approssimata: " : "") + r.label };
+    $("#custPosInfo").textContent = `Trovata: ${r.label}${r.approx ? " (approssimata: controllala sulla mappa)" : ""}. Salva per tenerla. © OpenStreetMap`;
+  } catch (err) { toast(err.message); } finally { btn.disabled = false; }
+}
+$("#custGeo").addEventListener("click", findPosition);
 $("#custDelete").addEventListener("click", deleteCustomer);
 $("#noticeAdd").addEventListener("click", addNotice);
 $("#noticeText").addEventListener("keydown", (ev) => { if (ev.key === "Enter") { ev.preventDefault(); addNotice(); } });

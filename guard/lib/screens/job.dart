@@ -6,6 +6,7 @@ import 'package:veglio_core/theme.dart';
 import '../core/view.dart';
 import '../model.dart';
 import 'chat.dart';
+import 'report.dart';
 import 'widgets.dart';
 
 class JobScreen extends StatefulWidget {
@@ -69,6 +70,19 @@ class _JobScreenState extends State<JobScreen> {
             padding: EdgeInsets.only(top: 6),
             child: Text('Senza rete: la centrale lo saprà appena torna la connessione.', style: TextStyle(color: C.warn)),
           ),
+        if (j.supportAt != null)
+          Padding(
+            padding: const EdgeInsets.only(top: 10),
+            child: Notice(
+              text: 'Supporto chiesto alle ${hm(j.supportAt)}${j.supportNote.isEmpty ? '' : ': ${j.supportNote}'}. '
+                  'La sala ha l\'avviso.',
+              color: C.warn,
+            ),
+          ),
+        if (j.keyCode.isNotEmpty) ...[
+          const SizedBox(height: 12),
+          _keyCode(j.keyCode),
+        ],
         const SizedBox(height: 18),
         _mainButton(context, j),
         const SizedBox(height: 10),
@@ -101,8 +115,17 @@ class _JobScreenState extends State<JobScreen> {
             ),
           ),
         ]),
+        if (j.acceptedAt != null && j.endedAt == null && j.supportAt == null) ...[
+          const SizedBox(height: 10),
+          OutlinedButton.icon(
+            onPressed: _busy ? null : () => _support(context, j),
+            icon: const Icon(Icons.local_police_outlined, color: C.warn),
+            label: const Text('Chiedi una macchina di supporto'),
+            style: OutlinedButton.styleFrom(minimumSize: const Size.fromHeight(48), foregroundColor: C.warn),
+          ),
+        ],
         if (j.contacts.isNotEmpty) ...[
-          const Section('Da chiamare'),
+          const Section('Referenti da chiamare'),
           for (final c in j.contacts) _contact(context, c),
         ],
         if (j.procedure.isNotEmpty) ...[
@@ -140,16 +163,51 @@ class _JobScreenState extends State<JobScreen> {
       onPressed: _busy
           ? null
           : () async {
-              final report = await askText(context, 'Rapporto dell\'intervento',
-                  'Cosa hai trovato e cosa hai fatto', 'Concludi', required: true);
-              if (report == null || report.isEmpty) return;
-              await _act(() => g.endJob(j, report));
+              final v = g.view;
+              final r = await Navigator.push<ReportResult>(
+                  context,
+                  MaterialPageRoute(
+                      builder: (_) => ReportScreen(
+                          place: j.placeName, choices: v?.reportChoices ?? const [], signer: v?.name ?? '')));
+              if (r == null || r.text.isEmpty) return;
+              await _act(() => g.endJob(j, r.text, signature: r.signature));
               if (context.mounted) Navigator.pop(context);
             },
       icon: const Icon(Icons.assignment_turned_in),
-      label: const Text('Concludi con il rapporto'),
+      label: const Text('Rapporto e firma'),
       style: style,
     );
+  }
+
+  /// Codice della chiave, grande e leggibile: compare solo finché l'intervento è in corso.
+  Widget _keyCode(String code) => Container(
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+        decoration: BoxDecoration(
+          color: C.accent.withValues(alpha: .12),
+          borderRadius: BorderRadius.circular(10),
+          border: Border.all(color: C.accent),
+        ),
+        child: Row(children: [
+          const Icon(Icons.key, color: C.accent),
+          const SizedBox(width: 12),
+          const Text('Chiave', style: TextStyle(color: C.muted)),
+          const SizedBox(width: 12),
+          Expanded(
+            child: SelectableText(code,
+                style: const TextStyle(color: C.ink, fontSize: 22, fontWeight: FontWeight.w700, letterSpacing: 1)),
+          ),
+        ]),
+      );
+
+  Future<void> _support(BuildContext context, Job j) async {
+    final note = await askText(context, 'Macchina di supporto',
+        'Perché serve (facoltativo): es. porta forzata, persone dentro', 'Chiedi supporto');
+    if (note == null) return;
+    await _act(() => widget.g.askSupport(j, note));
+    if (context.mounted) {
+      ScaffoldMessenger.of(context)
+          .showSnackBar(const SnackBar(content: Text('Richiesta mandata: la sala ha l\'avviso')));
+    }
   }
 
   Widget _contact(BuildContext context, Map<String, dynamic> c) {

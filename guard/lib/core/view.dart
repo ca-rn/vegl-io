@@ -7,7 +7,7 @@ import 'package:crypto/crypto.dart';
 import 'queue.dart';
 
 /// Versione dell'interfaccia delle guardie che questa app sa usare.
-const guardApi = 3;
+const guardApi = 4;
 
 String _s(Object? v) => v == null ? '' : '$v';
 int _i(Object? v) => v is int ? v : int.tryParse('$v') ?? 0;
@@ -130,6 +130,12 @@ class Job {
   String get procedure => _s(place['procedure']);
   String get notes => _s(place['notes']);
   List<Map<String, dynamic>> get contacts => _l(place['contacts']);
+
+  /// Codice della chiave: la centrale lo manda solo a intervento accettato e non concluso.
+  String get keyCode => _s(place['key_code']);
+  DateTime? get supportAt => parseTime(raw['support_at']);
+  String get supportNote => _s(raw['support_note']);
+  bool get signed => raw['signed'] == true;
   String get what {
     final e = event;
     final d = _s(e['description']);
@@ -207,6 +213,11 @@ class GuardView {
   int get chatUnread => _i(state['chat_unread']);
   String get centerName => _s(state['center_name']);
 
+  /// Frasi pronte per il rapporto, decise dalla centrale.
+  List<String> get reportChoices => state['report_choices'] is List
+      ? (state['report_choices'] as List).map(_s).where((x) => x.trim().isNotEmpty).toList()
+      : const [];
+
   /// I turni inviati dalla centrale, dal più vicino; quelli già finiti non si mostrano.
   List<RotaShift> get rota {
     final now = DateTime.now();
@@ -245,7 +256,14 @@ class GuardView {
           if (a.kind == 'job_end') {
             j['ended_at'] ??= at;
             j['report'] = a.body['report'];
+            if (a.body['signature'] != null) j['signed'] = true;
           }
+        case 'job_support':
+          final j = jobs[jobId];
+          if (j == null) break;
+          pendingJobs.add(jobId!);
+          j['support_at'] ??= at;
+          j['support_note'] ??= a.body['note'];
         case 'run_start':
           if (run == null) {
             final r = rounds.where((x) => x.id == _i(a.body['round_id'])).firstOrNull;

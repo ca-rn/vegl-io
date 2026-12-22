@@ -86,6 +86,21 @@ void main() {
     expect(GuardView.build(state(), await q.waiting()).onDuty, isFalse);
   });
 
+  test('supporto e firma senza rete: la vista li mostra subito, scelte rapide dalla centrale', () async {
+    final q = MemoryQueue();
+    await q.add(Actions.accept(3));
+    await q.add(Actions.jobSupport(3, 'porta forzata'));
+    var v = GuardView.build(state(), await q.waiting());
+    expect(v.openJobs.single.supportAt, isNotNull);
+    expect(v.openJobs.single.supportNote, 'porta forzata');
+    await q.add(Actions.jobEnd(3, 'Falso allarme', signature: 'iVBORw0KGgo='));
+    v = GuardView.build(state(), await q.waiting());
+    expect(v.jobs.single.signed, isTrue);
+    expect((await q.waiting()).last.body['signature'], 'iVBORw0KGgo=');
+    final s = state()..['report_choices'] = ['Tutto in ordine', ' ', 'Falso allarme'];
+    expect(GuardView.build(s, []).reportChoices, ['Tutto in ordine', 'Falso allarme']);
+  });
+
   test('il giro arrivato dalla centrale continua con le letture in coda', () async {
     final s = state()
       ..['shift'] = {'started_at': '2026-12-20T09:00:00+00:00'}

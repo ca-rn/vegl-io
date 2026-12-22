@@ -155,10 +155,19 @@ class Actions {
       created: nowIso(t),
       group: 'job$job');
 
-  static QAction jobEnd(int job, String report, [DateTime? t]) => QAction(
+  /// Fine intervento con il rapporto e, se c'è, la firma della guardia (PNG in base64).
+  /// Richiesta di una macchina di supporto durante l'intervento.
+  static QAction jobSupport(int job, String note, [DateTime? t]) => QAction(
+      kind: 'job_support',
+      path: '/api/guard/jobs/$job/support',
+      body: {'at': nowIso(t), 'note': note},
+      created: nowIso(t),
+      group: 'job$job');
+
+    static QAction jobEnd(int job, String report, {String? signature, DateTime? t}) => QAction(
       kind: 'job_end',
       path: '/api/guard/jobs/$job/end',
-      body: {'at': nowIso(t), 'report': report},
+      body: {'at': nowIso(t), 'report': report, if (signature != null) 'signature': signature},
       created: nowIso(t),
       group: 'job$job');
 

@@ -117,7 +117,7 @@ $("#login").addEventListener("submit", async (e) => {
   err.textContent = "";
   try {
     const d = await post("/api/login", { username: f.username.value, password: f.password.value });
-    if (d.need_2fa) { ticket = d.ticket; step("code"); return; }
+    if (d.need_2fa) { ticket = d.ticket; step("code"); showFallback(d.fallback || []); return; }
     if (d.setup_2fa) {
       ticket = d.ticket;
       showSetup(await post("/api/login/2fa/setup", { ticket }));
@@ -132,6 +132,35 @@ $("#login").addEventListener("submit", async (e) => {
     busy(f, false);
   }
 });
+
+// codice di riserva per email, SMS o WhatsApp, se l'amministratore lo permette e l'utente ha un recapito
+const FB_LABEL = { email: "per email", sms: "per SMS", whatsapp: "su WhatsApp" };
+function showFallback(list) {
+  $("#fallback").classList.toggle("hidden", !list.length);
+  $("#fallbackMsg").textContent = "";
+  $("#fallbackBtns").replaceChildren(...list.map((c) => {
+    const b = document.createElement("button");
+    b.type = "button";
+    b.className = "btn ghost small";
+    b.textContent = `Mandami un codice ${FB_LABEL[c.channel] || c.channel} (${c.to})`;
+    b.addEventListener("click", () => askCode(c.channel, b));
+    return b;
+  }));
+}
+async function askCode(channel, btn) {
+  btn.disabled = true;
+  err.textContent = "";
+  try {
+    const r = await post("/api/login/2fa/send", { ticket, channel });
+    $("#fallbackMsg").textContent = `${r.message}. Scrivilo qui sopra.`;
+    $("#code").code.focus();
+  } catch (ex) {
+    err.textContent = ex.message;
+    if (/rifai l'accesso|scadut/i.test(ex.message)) setTimeout(() => step("login"), 1500);
+  } finally {
+    setTimeout(() => { btn.disabled = false; }, 30000);
+  }
+}
 
 async function sendCode(f) {
   if (f.dataset.sending) return;

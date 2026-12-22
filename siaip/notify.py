@@ -31,6 +31,11 @@ DEFAULTS = {
     "backup_keep": 14,
     # sicurezza (NIS2 art. 21, ISO/IEC 27001 Allegato A)
     "mfa_privileged": True,        # doppia verifica obbligatoria per chi ha permessi di amministrazione
+    "mfa_fallback": True,          # codice di riserva per email, SMS o WhatsApp a chi non ha l'app sotto mano
+    # scelte rapide per il rapporto delle guardie (una per riga)
+    "guard_report_choices": "Tutto in ordine, nessuna anomalia\nFalso allarme\nPorta o finestra trovata aperta, richiusa\n"
+                            "Segni di effrazione\nPresente il cliente o un referente\nAvvisate le forze dell'ordine\n"
+                            "Impianto reinserito\nControllo solo dall'esterno, locali chiusi",
     "password_min_length": 12,
     "session_idle_minutes": 120,   # sessione chiusa dopo questo tempo senza collegamento (0 = mai)
     "inactive_days": 90,           # utenti che non entrano da tanti giorni vengono disattivati (0 = mai)
@@ -60,8 +65,18 @@ DEFAULTS = {
     # mappa delle guardie nel pannello: servizio di tasselli (deve essere https con {z} {x} {y}) e la sua attribuzione
     "map_tiles": "https://tile.openstreetmap.org/{z}/{x}/{y}.png",
     "map_attribution": "© OpenStreetMap",
+    # posizione degli impianti calcolata dall'indirizzo (vuoto = spento); al servizio vanno solo via e città
+    "geocoder_url": "https://nominatim.openstreetmap.org/search",
+    "geocoder_country": "it",       # solo risultati in questo paese (codici ISO separati da virgola)
+    # rapporto d'intervento al cliente: email con il server SMTP qui sopra, SMS e WhatsApp con Twilio
+    "phone_prefix": "+39",          # prefisso aggiunto ai numeri scritti senza
+    "twilio_sid": "",
+    "twilio_token": "",
+    "twilio_sms_from": "",          # numero Twilio o nome mittente (max 11 caratteri)
+    "twilio_whatsapp_from": "",     # numero WhatsApp Business collegato a Twilio
+    "twilio_whatsapp_template": "", # modello approvato da Meta (Content SID HX…) con la variabile {{1}}
 }
-SECRET_KEYS = ("telegram_token", "smtp_password")
+SECRET_KEYS = ("telegram_token", "smtp_password", "twilio_token")
 
 
 def settings_with_defaults(stored: dict) -> dict:
@@ -125,12 +140,17 @@ async def send_telegram(token: str, chats: list[str], text: str) -> list[str]:
     return errors
 
 
-def _send_email_sync(cfg: dict, subject: str, body: str) -> None:
+def _send_email_sync(cfg: dict, subject: str, body: str, to: str | None = None,
+                     attachments: list[tuple[str, str, bytes]] | None = None) -> None:
+    """Email con il server SMTP della centrale: alla sala (email_to) o a un destinatario scelto, con allegati."""
     msg = EmailMessage()
     msg["Subject"] = subject
     msg["From"] = cfg["email_from"] or cfg["smtp_user"]
-    msg["To"] = cfg["email_to"]
+    msg["To"] = to or cfg["email_to"]
     msg.set_content(body)
+    for name, mime, data in attachments or []:
+        main, _, sub = (mime or "application/octet-stream").partition("/")
+        msg.add_attachment(data, maintype=main, subtype=sub or "octet-stream", filename=name)
     port = int(cfg["smtp_port"] or 0)
     sec = cfg["smtp_security"]
     ctx = ssl.create_default_context()
@@ -146,9 +166,10 @@ def _send_email_sync(cfg: dict, subject: str, body: str) -> None:
         srv.send_message(msg)
 
 
-async def send_email(cfg: dict, subject: str, body: str) -> list[str]:
+async def send_email(cfg: dict, subject: str, body: str, to: str | None = None,
+                     attachments: list[tuple[str, str, bytes]] | None = None) -> list[str]:
     try:
-        await asyncio.get_running_loop().run_in_executor(None, _send_email_sync, cfg, subject, body)
+        await asyncio.get_running_loop().run_in_executor(None, _send_email_sync, cfg, subject, body, to, attachments)
         return []
     except (OSError, smtplib.SMTPException) as e:
         return [f"Email: {e}"]

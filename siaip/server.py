@@ -9,6 +9,8 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import base64
+import binascii
 import csv
 import functools
 import gzip
@@ -40,10 +42,10 @@ try:
 except ModuleNotFoundError:
     import tomli as tomllib             # Python 3.10: pacchetto python3-tomli
 
-from . import __version__, auth, codes, notify, rounds, schedule, smtp, webpush
+from . import __version__, auth, codes, geocode, notify, report, rounds, schedule, smtp, webpush
 from . import receiver as rxmod
 from .replica import Replica
-from .store import ATTENTION, OUTCOMES, Store, distance_m, norm_num, now_iso
+from .store import ATTENTION, OUTCOMES, Store, coord, distance_m, norm_num, now_iso
 from .store import parse_ts as store_parse_ts
 
 log = logging.getLogger("siaip")
@@ -55,7 +57,7 @@ MONITOR_COOKIE = "siaip_monitor"
 REVALIDATE_PATHS = ("/api/logout", "/api/me/", "/api/users", "/api/groups", "/api/monitors", "/api/restore",
                     "/api/backups")
 ACCOUNT_RE = re.compile(r"^[0-9A-F]{1,16}$")
-GUARD_API = 3                         # versione delle funzioni per l'app delle guardie (l'app la controlla)
+GUARD_API = 4                         # versione delle funzioni per l'app delle guardie (l'app la controlla)
 SYSTEM_ACCOUNT = "SISTEMA"            # eventi della centrale stessa: ricevitori, nodo di riserva
 ZONE_TYPES = ("", "furto", "perimetrale", "volumetrica", "24h", "incendio", "gas", "allagamento",
               "panico", "tecnica", "manomissione", "altro")
@@ -177,6 +179,9 @@ class Centrale:
         self.started_mono = time.monotonic()
         self._acc_pending = False
         self.replica: Replica | None = None
+        self.geocoder = geocode.Geocoder()
+        self.geo_wake = asyncio.Event()        # svegliato quando un indirizzo cambia
+        self._auto_reported: set[int] = set()
         # ricevitore "integrato" (e per le prove): stessa logica del ricevitore separato, consegna diretta
         self.local = rxmod.FrameHandler(self._local_sink, self._local_seen)
         self.guard = self.local.guard
@@ -283,6 +288,106 @@ class Centrale:
         t = asyncio.ensure_future(coro)
         self.tasks.add(t)
         t.add_done_callback(self.tasks.discard)
+
+    # ---- posizione degli impianti calcolata dall'indirizzo
+    async def geocode_loop(self):
+        """In sottofondo: all'avvio, quando un indirizzo cambia e poi ogni ora. Ogni indirizzo si cerca una volta."""
+        self.geo_wake.set()
+        while True:
+            try:
+                await asyncio.wait_for(self.geo_wake.wait(), 3600)
+            except asyncio.TimeoutError:
+                pass
+            self.geo_wake.clear()
+            try:
+                await self.geocode_pending()
+            except Exception:
+                log.exception("calcolo delle posizioni degli impianti non riuscito")
+
+    async def geocode_pending(self, limit: int = 100) -> int:
+        url = str(self.settings.get("geocoder_url") or "")
+        if not url or not self.writable:         # la riserva in attesa non scrive
+            return 0
+        n = 0
+        for c in self.store.customers_to_geocode(geocode.address_key)[:limit]:
+            key = geocode.address_key(c["address"], c["city"])
+            try:
+                found = await self.geocoder.lookup(url, c["address"], c["city"],
+                                                   str(self.settings.get("geocoder_country") or ""))
+            except geocode.GeoError as e:
+                log.warning("posizione di %s non calcolata: %s (riprovo più tardi)", c["account"], e)
+                break
+            if self.store.set_customer_geo(c["id"], key, geocode.address_key, found):
+                n += 1
+                self.store.audit("sistema", "-", "posizione_impianto",
+                                 f"{c['account']}: calcolata dall'indirizzo" + (" (approssimata)" if found["approx"] else ""))
+            elif found is None:
+                log.info("posizione di %s: indirizzo non trovato dal servizio", c["account"])
+        if n:
+            self.reload_customers()
+            self.broadcast({"type": "customers"})
+        return n
+
+    # ---- rapporto d'intervento al cliente
+    REPORT_LABEL = {"email": "email", "sms": "SMS", "whatsapp": "WhatsApp"}
+
+    def report_channels(self) -> dict:
+        s = self.settings
+        return {"email": bool(s.get("smtp_host")), "sms": report.twilio_ready(s, "sms"),
+                "whatsapp": report.twilio_ready(s, "whatsapp")}
+
+    def report_draft(self, ev: dict, cust: dict) -> dict:
+        return report.build(ev, cust, self.store.list_dispatches(event_id=ev["id"]),
+                            OUTCOMES.get(ev.get("outcome"), ev.get("outcome") or ""),
+                            self.store.close_note(ev["id"]), notify.brand(self.settings), self.tz)
+
+    async def send_customer_report(self, ev: dict, items: list[tuple[str, str]], subject: str, text: str,
+                                   short: str, attachments: list, by: str, auto: bool = False) -> list[dict]:
+        """Manda il rapporto a ogni destinatario e scrive l'esito, uno per uno, nel registro e nella cronologia."""
+        avail = self.report_channels()
+        rows = []
+        for channel, to in items:
+            if not avail.get(channel):
+                err = "canale non configurato nelle impostazioni"
+            elif channel == "email":
+                errs = await notify.send_email(self.settings, subject, text, to=to, attachments=attachments)
+                err = "; ".join(errs).removeprefix("Email: ") if errs else None
+            else:
+                err = await report.send_twilio(self.settings, channel, to, short if channel == "sms" else text)
+            rows.append(self.store.add_customer_report(ev["id"], ev["account"], by, channel, to, err is None,
+                                                       err or "", auto))
+        ok = [f"{self.REPORT_LABEL[r['channel']]} a {r['recipient']}" for r in rows if r["ok"]]
+        ko = [f"{self.REPORT_LABEL[r['channel']]} a {r['recipient']} ({r['error']})" for r in rows if not r["ok"]]
+        if rows:
+            line = ("Rapporto inviato al cliente" + (" in automatico" if auto else "") + ": " + ", ".join(ok)) if ok else ""
+            if ko:
+                line += ("; " if line else "Rapporto al cliente ") + "NON inviato: " + ", ".join(ko)
+            n = self.store.add_note(ev["id"], by, line[:2000])
+            self.broadcast({"type": "note", "note": n, "account": ev["account"]})
+        return rows
+
+    def maybe_auto_report(self, eid: int):
+        """Rapporto automatico (se acceso nella scheda del cliente): quando un allarme con un intervento concluso
+        viene chiuso. Una volta sola per allarme, mai per impianti in prova o chiusure in blocco."""
+        ev = self.store.get_event(eid)
+        if (not ev or not ev.get("acked_at") or ev.get("in_test") or ev.get("outcome") in ("bulk", "test")
+                or not self.writable or eid in self._auto_reported or self.store.has_auto_report(eid)):
+            return
+        cust = self.store.customer_by_account(ev["account"])
+        if not cust or not cust.get("report_auto"):
+            return
+        disp = self.store.list_dispatches(event_id=eid)
+        if not disp or any(not d.get("ended_at") for d in disp):
+            return
+        to = report.recipients(cust, str(self.settings.get("phone_prefix") or "+39"))
+        avail = self.report_channels()
+        items = [(ch, t) for ch in ("email", "sms", "whatsapp") if avail[ch] for t in to[ch]]
+        if not items:
+            return
+        self._auto_reported.add(eid)
+        draft = self.report_draft(ev, cust)
+        self.spawn(self.send_customer_report(ev, items, draft["subject"], draft["text"], draft["short"], [],
+                                             "automatico", auto=True))
 
     # ---- configurazione dei ricevitori
     def local_row(self) -> dict | None:
@@ -684,18 +789,21 @@ class Centrale:
     AUTO_MAX_TRIES = 3           # guardie provate dall'invio automatico per lo stesso allarme
 
     def guard_job(self, d: dict) -> dict:
-        """Quello che serve alla guardia per l'intervento: dove andare, cosa è successo, chi chiamare.
-        Niente chiavi, parola d'ordine o accessi dell'impianto."""
+        """Quello che serve alla guardia per l'intervento: dove andare, cosa è successo, chi chiamare e, solo dopo
+        che ha accettato e finché l'intervento è aperto, il codice della chiave. Mai parola d'ordine o codici
+        dell'impianto."""
         e = self.store.get_event(d["event_id"]) or {}
         c = self.store.customer_by_account(d["account"]) or {}
+        key = c.get("key_code", "") if d.get("accepted_at") and not d.get("ended_at") else ""
         return {"id": d["id"], "event_id": d["event_id"], "account": d["account"], "site": d["site"],
                 "sent_at": d["sent_at"], "sent_by": d["sent_by"], "accepted_at": d.get("accepted_at"),
                 "arrived_at": d["arrived_at"], "ended_at": d["ended_at"], "report": d.get("report") or "",
+                "support_at": d.get("support_at"), "signed": bool(d.get("signature_id")),
                 "event": {k: e.get(k) for k in ("received_at", "category", "description", "code", "zone", "zone_name",
                                                 "area", "area_name", "text")},
                 "place": {"name": c.get("name") or d["site"], "address": c.get("address", ""), "city": c.get("city", ""),
                           "lat": c.get("lat"), "lon": c.get("lon"), "procedure": c.get("procedure", ""),
-                          "notes": c.get("notes", ""), "contacts": c.get("contact_list", [])}}
+                          "notes": c.get("notes", ""), "contacts": c.get("contact_list", []), "key_code": key}}
 
     def push_assignment(self, d: dict) -> None:
         """Incarico nuovo o cambiato: la sala, il telefono della guardia e l'elenco delle guardie."""
@@ -1009,7 +1117,7 @@ class Centrale:
             return dict(msg, events=evs) if evs else None
         if t == "accounts":
             return dict(msg, accounts=[a for a in msg["accounts"] if a["account"] in sc])
-        if t == "dispatch":
+        if t in ("dispatch", "support"):
             return msg if msg["dispatch"].get("account") in sc else None
         if t in ("notices", "note"):
             return msg if msg.get("account") in sc else None
@@ -1019,7 +1127,7 @@ class Centrale:
             return msg if msg.get("account") in sc else None
         return msg
 
-    EVENT_MSGS = ("event", "update", "note", "dispatch", "notices", "journal", "journal_deleted")
+    EVENT_MSGS = ("event", "update", "note", "dispatch", "support", "notices", "journal", "journal_deleted")
     # posizioni e giri delle guardie: solo per chi le segue (mai al sinottico senza accesso)
     GUARD_MSGS = ("guard_pos", "guards", "round_run", "chat", "rota")
 
@@ -1114,11 +1222,12 @@ def catalog(path: Path, refresh: bool = False) -> dict:
 
 # --------------------------------------------------------------------------- web
 MONITOR_PERMS = ["synoptic"]
-PUBLIC = ("/login", "/healthz", "/api/login", "/api/login/2fa", "/api/login/2fa/setup", "/api/brand", "/sw.js")
+PUBLIC = ("/login", "/healthz", "/api/login", "/api/login/2fa", "/api/login/2fa/send", "/api/login/2fa/setup",
+          "/api/brand", "/sw.js")
 MONITOR_API = ("/api/me", "/api/synoptic")
 MFA_SETUP_OK = ("/api/me", "/api/meta", "/api/brand", "/api/logout", "/api/me/2fa/setup", "/api/me/2fa/enable",
                 "/api/me/password")
-WRITE_OK_ON_STANDBY = ("/api/login", "/api/login/2fa", "/api/login/2fa/setup", "/api/logout")
+WRITE_OK_ON_STANDBY = ("/api/login", "/api/login/2fa", "/api/login/2fa/send", "/api/login/2fa/setup", "/api/logout")
 MASK = "••••"
 
 
@@ -1142,6 +1251,8 @@ def public_user(u: dict) -> dict:
     out["group"] = u.get("group") or {}
     out["scoped"] = bool(u.get("accounts"))
     out["totp_enabled"] = bool(u.get("totp_enabled"))
+    out["mfa_email"] = u.get("mfa_email") or ""
+    out["mfa_phone"] = u.get("mfa_phone") or ""
     return out
 
 
@@ -1528,7 +1639,8 @@ def make_app(rx: Centrale, cfg: Config) -> web.Application:
             return bad("Nome utente o password errati", 401)
         throttle.ok(ip)
         if u["totp_enabled"]:
-            return web.json_response({"need_2fa": True, "ticket": new_ticket(u, ip, "verify")})
+            return web.json_response({"need_2fa": True, "ticket": new_ticket(u, ip, "verify"),
+                                      "fallback": fallback_channels(u)})
         if needs_mfa(u):
             return web.json_response({"setup_2fa": True, "ticket": new_ticket(u, ip, "setup")})
         throttle_user.ok(name.lower())
@@ -1552,6 +1664,72 @@ def make_app(rx: Centrale, cfg: Config) -> web.Application:
         t["secret"] = t["secret"] or auth.totp_secret()
         uri = auth.totp_uri(t["secret"], u["username"], notify.brand(rx.settings))
         return web.json_response({"secret": t["secret"], "uri": uri, "qr": auth.qr_image(uri)})
+
+    # ---- codice di riserva via email, SMS o WhatsApp (quando l'app di autenticazione non è a portata di mano)
+    # Solo per chi ha già la doppia verifica attiva e un recapito scritto nella sua scheda utente. Il codice vale
+    # 5 minuti e una volta sola; al massimo 3 invii per accesso e 6 all'ora per utente (contro l'abuso di SMS).
+    otp_sends: dict[int, list[float]] = {}
+
+    def mask_email(e: str) -> str:
+        user, _, dom = e.partition("@")
+        name, _, tld = dom.rpartition(".")
+        return f"{user[:1]}•••@{name[:1]}•••.{tld}"
+
+    def mask_phone(p: str) -> str:
+        return f"{p[:3]} ••• ••• {p[-2:]}" if len(p) > 6 else "•••"
+
+    def fallback_channels(u: dict) -> list[dict]:
+        if not rx.settings.get("mfa_fallback", True):
+            return []
+        avail = rx.report_channels()
+        out = []
+        if avail["email"] and u.get("mfa_email"):
+            out.append({"channel": "email", "to": mask_email(u["mfa_email"])})
+        if u.get("mfa_phone"):
+            for ch in ("sms", "whatsapp"):
+                if avail[ch]:
+                    out.append({"channel": ch, "to": mask_phone(u["mfa_phone"])})
+        return out
+
+    async def login_2fa_send(request):
+        ip = client_ip(request)
+        d = await body(request)
+        t, err = ticket_of(request, d)
+        if err:
+            return err
+        if t["mode"] != "verify":
+            return bad("Richiesta non valida")
+        u = store.get_user(t["uid"])
+        if not u or not u["enabled"]:
+            return bad("Utente non attivo", 401)
+        ch = str(d.get("channel") or "")
+        if ch not in {c["channel"] for c in fallback_channels(u)}:
+            return bad("Questo modo di ricevere il codice non è disponibile per il tuo utente")
+        now = time.monotonic()
+        recent = [x for x in otp_sends.get(u["id"], []) if now - x < 3600]
+        if t.get("sends", 0) >= 3 or len(recent) >= 6:
+            return bad("Troppi codici richiesti: usa un codice di recupero o chiedi all'amministratore", 429)
+        if now - t.get("sent_at", 0) < 30:
+            return bad("Aspetta qualche secondo prima di chiedere un altro codice", 429)
+        code = f"{secrets.randbelow(10 ** 6):06d}"
+        brand = notify.brand(rx.settings)
+        text = (f"{brand}: il tuo codice di accesso è {code}. Vale 5 minuti. "
+                "Se non stai entrando tu, avvisa subito l'amministratore.")
+        if ch == "email":
+            errs = await notify.send_email(rx.settings, f"{brand}: codice di accesso", text, to=u["mfa_email"])
+            send_err = "; ".join(errs) if errs else None
+        else:
+            send_err = await report.send_twilio(rx.settings, ch, u["mfa_phone"], text)
+        if send_err:
+            store.audit(u["username"], ip, "2fa_codice_non_inviato", f"{ch}: {send_err}")
+            return bad("Invio del codice non riuscito: prova un altro modo o un codice di recupero", 502)
+        recent.append(now)
+        otp_sends[u["id"]] = recent
+        t.update(otp=hashlib.sha256(code.encode()).hexdigest(), otp_exp=now + 300, otp_ch=ch,
+                 sends=t.get("sends", 0) + 1, sent_at=now, exp=max(t["exp"], now + 300))
+        store.audit(u["username"], ip, "2fa_codice_inviato", ch)
+        label = {"email": "per email", "sms": "per SMS", "whatsapp": "su WhatsApp"}[ch]
+        return web.json_response({"ok": True, "message": f"Codice inviato {label}: vale 5 minuti"})
 
     async def login_2fa(request):
         ip = client_ip(request)
@@ -1596,8 +1774,12 @@ def make_app(rx: Centrale, cfg: Config) -> web.Application:
             store.audit(u["username"], ip, "2fa_attivata")
             tickets.pop(str(d.get("ticket")), None)
             return start_session(request, store.get_user(u["id"]), {"recovery_codes": codes_})
-        # verifica: codice dell'app oppure codice di recupero
-        if re.fullmatch(r"\d{6}", code.replace(" ", "")):
+        # verifica: codice di riserva appena mandato, codice dell'app oppure codice di recupero
+        digits = code.replace(" ", "")
+        if (t.get("otp") and re.fullmatch(r"\d{6}", digits) and time.monotonic() < t["otp_exp"]
+                and hmac.compare_digest(hashlib.sha256(digits.encode()).hexdigest(), t["otp"])):
+            store.audit(u["username"], ip, "2fa_codice_riserva", t["otp_ch"])
+        elif re.fullmatch(r"\d{6}", digits):
             step = auth.totp_verify(u.get("totp_secret") or "", code, int(u.get("totp_last") or 0))
             if not step:
                 return await wrong("Codice non valido o già usato")
@@ -1653,6 +1835,23 @@ def make_app(rx: Centrale, cfg: Config) -> web.Application:
         resp = web.json_response({"ok": True})
         set_session_cookie(request, resp, tok)
         return resp
+
+    async def change_my_contacts(request):
+        """L'utente cambia i suoi recapiti per il codice di riserva: serve la password attuale."""
+        u = request[USER_KEY]
+        if u["role"] == "monitor":
+            return bad("Il monitor non ha recapiti", 403)
+        d = await body(request)
+        if not auth.verify_password(str(d.get("password", "")), u["pw_hash"]):
+            await asyncio.sleep(0.5)
+            return bad("Password attuale errata")
+        f: dict = {}
+        err = mfa_contacts({k: d[k] for k in ("mfa_email", "mfa_phone") if k in d}, f)
+        if err:
+            return bad(err)
+        store.update_user(u["id"], **f)
+        audit(request, "recapiti_codice_riserva", ", ".join(f"{k}={'sì' if v else 'tolto'}" for k, v in f.items()))
+        return web.json_response(public_user(store.get_user(u["id"])))
 
     async def logout_others(request):
         u = request[USER_KEY]
@@ -1860,7 +2059,98 @@ def make_app(rx: Centrale, cfg: Config) -> web.Application:
         ids = store.close_event(event_id(request), who(request), outcome, note)
         audit(request, "chiusura", f"evento {event_id(request)} esito {outcome} {note}")
         push_event_update(ids)
+        for i in ids:
+            rx.maybe_auto_report(i)
         return web.json_response({"ok": True, "ids": ids})
+
+    # ---- rapporto d'intervento al cliente
+    @need("events.handle")
+    async def event_report_get(request):
+        """Bozza del rapporto, destinatari dalla scheda del cliente, canali pronti e invii già fatti."""
+        e = visible_event(request, event_id(request))
+        if not e:
+            return bad("Evento non trovato", 404)
+        cust = store.customer_by_account(e["account"])
+        if not cust:
+            return bad("Questo impianto non ha una scheda cliente: aggiungila per mandare il rapporto", 404)
+        draft = rx.report_draft(e, cust)
+        return web.json_response({
+            **draft, "recipients": report.recipients(cust, str(rx.settings.get("phone_prefix") or "+39")),
+            "channels": rx.report_channels(), "auto": bool(cust.get("report_auto")),
+            "photos": [{"id": m["id"], "name": m["name"], "url": f"/api/media/{m['id']}"}
+                       for m in store.list_media(e["id"])],
+            "sent": store.list_customer_reports(e["id"])})
+
+    @need("events.handle")
+    async def event_report_send(request):
+        """Manda il rapporto (testo rivisto dall'operatore) ai destinatari scelti tra quelli della scheda."""
+        e = visible_event(request, event_id(request))
+        if not e:
+            return bad("Evento non trovato", 404)
+        if not rx.writable:
+            return bad("Nodo di riserva in sola lettura", 503)
+        cust = store.customer_by_account(e["account"])
+        if not cust:
+            return bad("Questo impianto non ha una scheda cliente", 404)
+        b = await body(request)
+        text = str(b.get("text") or "").strip()[:6000]
+        short = str(b.get("short") or "").strip()[:1500] or text[:report.SHORT_MAX]
+        subject = " ".join(str(b.get("subject") or "").split())[:200]
+        if not text:
+            return bad("Il testo del rapporto è vuoto")
+        if not subject:
+            subject = rx.report_draft(e, cust)["subject"]
+        # solo destinatari della scheda del cliente: dalla sala non si scrive a numeri o indirizzi qualsiasi
+        allowed = report.recipients(cust, str(rx.settings.get("phone_prefix") or "+39"))
+        want = b.get("to") if isinstance(b.get("to"), list) else []
+        items, seen = [], set()
+        for it in want:
+            if not isinstance(it, dict):
+                continue
+            ch, to = str(it.get("channel") or ""), str(it.get("to") or "").strip()
+            if ch in allowed and to in allowed[ch] and (ch, to) not in seen:
+                seen.add((ch, to))
+                items.append((ch, to))
+        if not items:
+            return bad("Scegli almeno un destinatario (si prendono dalla scheda del cliente)")
+        attachments, total = [], 0
+        if any(ch == "email" for ch, _ in items):
+            media_ids = {int(x) for x in (b.get("photos") or []) if str(x).isdigit()}
+            root = rx.smtp.media_dir.resolve()
+            for m0 in store.list_media(e["id"]):
+                m = store.get_media(m0["id"]) if m0["id"] in media_ids else None
+                if not m:
+                    continue
+                path = (root / m["path"]).resolve()
+                if root not in path.parents or not path.is_file():
+                    continue
+                data = path.read_bytes()
+                total += len(data)
+                if total > 15 * 1024 * 1024:
+                    return bad("Foto troppo pesanti per un'email (massimo 15 MB in tutto)")
+                attachments.append((m["name"] or f"foto-{m['id']}.jpg", m["mime"] or "image/jpeg", data))
+        rows = await rx.send_customer_report(e, items, subject, text, short, attachments, who(request))
+        audit(request, "rapporto_cliente", f"evento {e['id']}: " + ", ".join(
+            f"{r['channel']} {r['recipient']} {'ok' if r['ok'] else 'errore'}" for r in rows))
+        return web.json_response({"sent": rows, "all": store.list_customer_reports(e["id"])})
+
+    @need("customers.edit")
+    async def geocode_lookup(request):
+        """«Trova la posizione» nella scheda: via e città al servizio di posizione, nient'altro."""
+        url = str(rx.settings.get("geocoder_url") or "")
+        if not url:
+            return bad("Calcolo della posizione spento nelle impostazioni (Notifiche › Posizione degli impianti)")
+        b = await body(request)
+        street, city = str(b.get("address") or "").strip(), str(b.get("city") or "").strip()
+        if not street or not city:
+            return bad("Scrivi indirizzo e città")
+        try:
+            found = await rx.geocoder.lookup(url, street, city, str(rx.settings.get("geocoder_country") or ""))
+        except geocode.GeoError as err:
+            return bad(str(err), 502)
+        if not found:
+            return bad("Indirizzo non trovato: controlla via e città, oppure copia la posizione da una mappa", 404)
+        return web.json_response(found)
 
     @need("events.handle")
     async def event_note(request):
@@ -2052,6 +2342,29 @@ def make_app(rx: Centrale, cfg: Config) -> web.Application:
             d["schedule_grace"] = g
         if "check_open" in d:
             d["check_open"] = bool(d["check_open"])
+        # da dove viene la posizione lo decide il server, mai il modulo
+        for k in ("pos_source", "pos_label", "pos_key"):
+            d.pop(k, None)
+        prefix = str(rx.settings.get("phone_prefix") or "+39")
+        if "report_emails" in d:
+            em = report.split_emails(d.get("report_emails"))
+            bad_em = [e for e in em if not report.EMAIL_RE.match(e)]
+            if bad_em:
+                return None, f"Email per il rapporto non valida: {bad_em[0]}"
+            if len(em) > report.MAX_TO:
+                return None, f"Al massimo {report.MAX_TO} email per il rapporto"
+            d["report_emails"] = ", ".join(em)
+        for k, label in (("report_phones", "SMS"), ("report_whatsapp", "WhatsApp")):
+            if k in d:
+                ph = report.split_phones(d.get(k))
+                bad_ph = [p for p in ph if not report.norm_phone(p, prefix)]
+                if bad_ph:
+                    return None, f"Numero {label} non valido: {bad_ph[0]} (es. 333 1234567 o +39 333 1234567)"
+                if len(ph) > report.MAX_TO:
+                    return None, f"Al massimo {report.MAX_TO} numeri {label}"
+                d[k] = ", ".join(report.norm_phone(p, prefix) for p in ph)
+        if "report_auto" in d:
+            d["report_auto"] = bool(d["report_auto"])
         return d, None
 
     def customer_out(c: dict, request) -> dict:
@@ -2095,6 +2408,19 @@ def make_app(rx: Centrale, cfg: Config) -> web.Application:
             d.pop("aes_key", None)           # senza il permesso la chiave resta quella che c'è
         elif not has(request, "customers.secrets"):
             d["aes_key"] = ""
+        # posizione: cambiata a mano = «manual» (il calcolo dall'indirizzo non la tocca più); tolta = si ricalcola
+        old = store.get_customer(cid) if cid else None
+        if "lat" in d or "lon" in d:
+            lat, lon = coord(d.get("lat"), 90), coord(d.get("lon"), 180)
+            if lat is None or lon is None:
+                d.update(lat=None, lon=None, pos_source="", pos_label="", pos_key="")
+            elif isinstance(d.get("pos_auto"), str) and d["pos_auto"]:
+                # trovata col pulsante «Trova la posizione»: resta calcolata (la guardia potrà correggerla)
+                d.update(pos_source="auto", pos_label=d["pos_auto"][:240],
+                         pos_key=geocode.address_key(d.get("address"), d.get("city")))
+            elif not old or (lat, lon) != (old.get("lat"), old.get("lon")):
+                d.update(pos_source="manual", pos_label="")
+        d.pop("pos_auto", None)
         try:
             cid = store.save_customer(d, cid)
         except sqlite3.IntegrityError:
@@ -2102,6 +2428,7 @@ def make_app(rx: Centrale, cfg: Config) -> web.Application:
         audit(request, "cliente_salvato", f"{d['account']} {d['name']}")
         rx.reload_customers()
         rx.schedule_accounts()
+        rx.geo_wake.set()
         return web.json_response(customer_out(store.get_customer(cid), request))
 
     @need("customers.edit")
@@ -2238,6 +2565,7 @@ def make_app(rx: Centrale, cfg: Config) -> web.Application:
         audit(request, "intervento_concluso", f"{d['site']}: {d['patrol']} {report_text}")
         push_dispatch(d)
         push_guard_job(d)
+        rx.maybe_auto_report(d["event_id"])
         return web.json_response(d)
 
     # ---- guardie: app delle guardie (permesso «guard»: solo i propri interventi e giri)
@@ -2320,6 +2648,8 @@ def make_app(rx: Centrale, cfg: Config) -> web.Application:
             "chat": [chat_out(m, True) for m in store.chat_list(u["id"], limit=30)],
             "chat_unread": store.chat_unread(True, u["id"]).get(u["id"], 0),
             "rota": rota_for_guard(u["id"]),
+            "report_choices": [x.strip()[:120] for x in str(rx.settings.get("guard_report_choices") or "").splitlines()
+                               if x.strip()][:20],
             "center_name": rx.settings.get("center_name", ""),
         })
 
@@ -2406,10 +2736,33 @@ def make_app(rx: Centrale, cfg: Config) -> web.Application:
             if lat is not None and lon is not None and store.set_customer_position(d["account"], lat, lon):
                 audit(request, "posizione_impianto", f"{d['site']}: presa dalla guardia all'arrivo")
                 rx.reload_customers()
+                rx.broadcast({"type": "customers"})
             audit(request, "pattuglia_arrivata", f"{d['site']}: {d['patrol']}")
             push_dispatch(d)
             push_guard_job(d)
         return web.json_response(guard_job(d))
+
+    SIGNATURE_MAX = 300 * 1024
+
+    def save_signature(d: dict, u: dict, raw) -> tuple[int | None, str | None]:
+        """Firma disegnata sul telefono (PNG in base64): va tra le immagini dell'allarme."""
+        if not raw:
+            return None, None
+        try:
+            data = base64.b64decode(str(raw), validate=True)
+        except (ValueError, binascii.Error):
+            return None, "Firma non leggibile"
+        if len(data) > SIGNATURE_MAX or photo_ext(data) != "png":
+            return None, "Firma non valida (immagine PNG fino a 300 KB)"
+        media_dir = rx.smtp.media_dir
+        folder = media_dir / datetime.now(timezone.utc).strftime("%Y-%m")
+        folder.mkdir(parents=True, exist_ok=True)
+        path = folder / f"firma-{d['id']}-{secrets.token_hex(6)}.png"
+        path.write_bytes(data)
+        mid = store.add_media_item(d["event_id"], {"name": f"Firma {guard_name(u)}.png", "mime": "image/png",
+                                                   "size": len(data), "path": str(path.relative_to(media_dir))})
+        store.set_dispatch_signature(d["id"], mid)
+        return mid, None
 
     @need("guard")
     async def guard_job_end(request):
@@ -2422,10 +2775,37 @@ def make_app(rx: Centrale, cfg: Config) -> web.Application:
         report_text = str(b.get("report", "")).strip()[:2000]
         if not report_text:
             return bad("Scrivi il rapporto: cosa hai trovato e cosa hai fatto")
+        u = me_user(request)
+        _, err = save_signature(d, u, b.get("signature"))
+        if err:
+            return bad(err)
         d = store.dispatch_end(d["id"], who(request), report_text, when(b.get("at"), d["sent_at"]))
-        audit(request, "intervento_concluso", f"{d['site']}: {d['patrol']} {report_text}")
+        audit(request, "intervento_concluso", f"{d['site']}: {d['patrol']} {report_text}"
+              + (" (firmato)" if d.get("signature_id") else ""))
         push_dispatch(d)
         push_guard_job(d)
+        rx.maybe_auto_report(d["event_id"])
+        return web.json_response(guard_job(d))
+
+    @need("guard")
+    async def guard_job_support(request):
+        """La guardia chiede una macchina di supporto: la sala lo vede subito (avviso, nota e notifiche)."""
+        d = own_dispatch(request)
+        if not d:
+            return bad("Intervento non trovato", 404)
+        if d.get("ended_at"):
+            return bad("Intervento già concluso")
+        b = await body(request)
+        note = str(b.get("note", "")).strip()[:500]
+        d, first = store.dispatch_support(d["id"], who(request), note, when(b.get("at"), d["sent_at"]))
+        if first:
+            audit(request, "richiesta_supporto", f"{d['site']}: {d['patrol']} {note}")
+            push_dispatch(d)
+            push_guard_job(d)
+            ev = store.get_event(d["event_id"])
+            rx.broadcast({"type": "support", "dispatch": d, "account": d["account"], "note": note})
+            if ev:
+                rx.notify(ev, prefix=f"SUPPORTO RICHIESTO da {d['patrol']}: ")
         return web.json_response(guard_job(d))
 
     # ---- chat guardia - sala e foto dal posto
@@ -3098,11 +3478,32 @@ def make_app(rx: Centrale, cfg: Config) -> web.Application:
         err = pw_err(str(d.get("password", "")), username)
         if err:
             return bad(err)
+        contacts: dict = {}
+        err = mfa_contacts(d, contacts)
+        if err:
+            return bad(err)
         if store.get_user(username=username):
             return bad("Nome utente già esistente", 409)
         uid = store.create_user(username, auth.hash_password(d["password"]), gid, str(d.get("full_name", "")))
+        if contacts:
+            store.update_user(uid, **contacts)
         audit(request, "utente_creato", f"{username} ({store.get_group(gid)['name']})")
         return web.json_response(public_user(store.get_user(uid)))
+
+    def mfa_contacts(d: dict, f: dict) -> str | None:
+        """Recapiti per il codice di riserva (email e cellulare per SMS o WhatsApp), controllati."""
+        if "mfa_email" in d:
+            e = str(d["mfa_email"] or "").strip()
+            if e and not report.EMAIL_RE.match(e):
+                return "Email per il codice di riserva non valida"
+            f["mfa_email"] = e
+        if "mfa_phone" in d:
+            raw = str(d["mfa_phone"] or "").strip()
+            p = report.norm_phone(raw, str(rx.settings.get("phone_prefix") or "+39")) if raw else ""
+            if p is None:
+                return "Cellulare per il codice di riserva non valido (es. 333 1234567 o +39 333 1234567)"
+            f["mfa_phone"] = p
+        return None
 
     @need("users")
     async def user_update(request):
@@ -3123,6 +3524,9 @@ def make_app(rx: Centrale, cfg: Config) -> web.Application:
             if not group_ok(request, gid):
                 return bad(NOT_YOURS, 403)
             f["group_id"] = gid
+        err = mfa_contacts(d, f)
+        if err:
+            return bad(err)
         if "enabled" in d:
             f["enabled"] = 1 if d["enabled"] else 0
         if d.get("password"):
@@ -3365,6 +3769,26 @@ def make_app(rx: Centrale, cfg: Config) -> web.Application:
                 return bad("Fuso orario non valido (es. Europe/Rome)")
         if "center_name" in vals:
             vals["center_name"] = vals["center_name"][:80]
+        if vals.get("geocoder_url") and not geocode.url_ok(vals["geocoder_url"]):
+            return bad("Servizio di posizione: serve un indirizzo https (vuoto = calcolo spento)")
+        if "geocoder_country" in vals:
+            gc = vals["geocoder_country"].lower().replace(" ", "")
+            if gc and not re.fullmatch(r"[a-z]{2}(,[a-z]{2})*", gc):
+                return bad("Paesi per la posizione: codici di due lettere separati da virgola (es. it oppure it,sm)")
+            vals["geocoder_country"] = gc
+        if "phone_prefix" in vals and not re.fullmatch(r"\+\d{1,4}", vals["phone_prefix"] or "+39"):
+            return bad("Prefisso telefonico non valido (es. +39)")
+        if vals.get("twilio_sid") and not report.SID_RE.match(vals["twilio_sid"]):
+            return bad("Twilio Account SID non valido: inizia con AC ed è lungo 34 caratteri")
+        if vals.get("twilio_whatsapp_template") and not report.TEMPLATE_RE.match(vals["twilio_whatsapp_template"]):
+            return bad("Modello WhatsApp non valido: è un Content SID che inizia con HX (vuoto = testo libero)")
+        for k in ("twilio_sms_from", "twilio_whatsapp_from"):
+            v = vals.get(k, "").removeprefix("whatsapp:").replace(" ", "")
+            alpha = k == "twilio_sms_from" and re.fullmatch(r"[A-Za-z0-9]{1,11}", v)
+            if v and not (re.fullmatch(r"\+\d{8,15}", v) or alpha):
+                return bad("Mittente SMS/WhatsApp non valido: numero +39… (per gli SMS anche un nome fino a 11 caratteri)")
+            if k in vals:
+                vals[k] = v
         if "map_tiles" in vals:
             vals["map_tiles"] = vals["map_tiles"] or notify.DEFAULTS["map_tiles"]
             if not map_tiles_ok(vals["map_tiles"]):
@@ -3372,10 +3796,15 @@ def make_app(rx: Centrale, cfg: Config) -> web.Application:
                            "https://tile.openstreetmap.org/{z}/{x}/{y}.png")
         if "map_attribution" in vals:
             vals["map_attribution"] = vals["map_attribution"][:200] or notify.DEFAULTS["map_attribution"]
+        if "guard_report_choices" in vals:
+            vals["guard_report_choices"] = "\n".join(
+                x.strip()[:120] for x in vals["guard_report_choices"].splitlines() if x.strip())[:3000]
         if "patrols" in vals:
             vals["patrols"] = "\n".join(p.strip()[:80] for p in vals["patrols"].splitlines() if p.strip())[:4000]
         store.set_settings(vals)
         rx.reload_settings()
+        if {"geocoder_url", "geocoder_country"} & set(vals):
+            rx.geo_wake.set()
         audit(request, "impostazioni", ", ".join(sorted(vals)))
         return web.json_response(settings_out() if has(request, "settings") else {"ok": True})
 
@@ -4119,10 +4548,12 @@ def make_app(rx: Centrale, cfg: Config) -> web.Application:
         web.get("/healthz", healthz),
         web.post("/api/login", login),
         web.post("/api/login/2fa", login_2fa),
+        web.post("/api/login/2fa/send", login_2fa_send),
         web.post("/api/login/2fa/setup", login_2fa_setup),
         web.post("/api/logout", logout),
         web.get("/api/me", me),
         web.post("/api/me/password", change_my_password),
+        web.post("/api/me/contacts", change_my_contacts),
         web.post("/api/me/logout_others", logout_others),
         web.post("/api/me/2fa/setup", my_2fa_setup),
         web.post("/api/me/2fa/enable", my_2fa_enable),
@@ -4136,6 +4567,9 @@ def make_app(rx: Centrale, cfg: Config) -> web.Application:
         web.post("/api/events/{id:\\d+}/take", event_take),
         web.post("/api/events/{id:\\d+}/close", event_close),
         web.post("/api/events/{id:\\d+}/notes", event_note),
+        web.get("/api/events/{id:\\d+}/report", event_report_get),
+        web.post("/api/events/{id:\\d+}/report", event_report_send),
+        web.post("/api/geocode", geocode_lookup),
         web.post("/api/events/{id:\\d+}/ack", ack),
         web.post("/api/ack_all", ack_all),
         web.get("/api/accounts", accounts),
@@ -4164,6 +4598,7 @@ def make_app(rx: Centrale, cfg: Config) -> web.Application:
         web.post("/api/guard/jobs/{id:\\d+}/accept", guard_job_accept),
         web.post("/api/guard/jobs/{id:\\d+}/arrive", guard_job_arrive),
         web.post("/api/guard/jobs/{id:\\d+}/end", guard_job_end),
+        web.post("/api/guard/jobs/{id:\\d+}/support", guard_job_support),
         web.post("/api/guard/jobs/{id:\\d+}/photo", guard_job_photo),
         web.get("/api/guard/chat", guard_chat_list),
         web.post("/api/guard/chat", guard_chat_send),
@@ -4339,6 +4774,7 @@ async def main_async(cfg: Config):
         log.warning("NESSUN UTENTE: crealo con  python -m siaip.admin add admin --group admin")
 
     tasks = [asyncio.create_task(rx.supervision_loop())]
+    tasks.append(asyncio.create_task(rx.geocode_loop()))
     if rx.replica:
         tasks.append(asyncio.create_task(rx.replica.loop()))
     await stop.wait()

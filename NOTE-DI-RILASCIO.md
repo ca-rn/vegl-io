@@ -5,7 +5,7 @@ Tutte le versioni, dalla più recente. Il sistema si è chiamato **Alarmio** (1.
 
 | Versione | Data | In breve |
 |---|---|---|
-| [1.3.0](#vegl-io-130--guardie) | non ancora pubblicata | guardie, mappa, pattuglia più vicina, turni, app native, monitor ESP32 |
+| [1.3.0](#vegl-io-130--guardie) | non ancora pubblicata | guardie, mappa, turni, rapporto al cliente, posizione dall'indirizzo, codice di riserva, app native, monitor ESP32 |
 | [1.2.0](#veglio-120--sicurezza-e-ridondanza) | 21 dicembre 2026 | gruppi e permessi, doppia verifica, ricevitore separato, riserva, NIS2 e ISO 27001 |
 | [1.1.0](#veglio-110--sala-operativa) | 21 dicembre 2026 | nuovo nome Veglio, grafica da sala operativa, demo online, app Windows nuova, licenza gratuita |
 | [1.0.0](#alarmio-100--prima-versione) | 21 dicembre 2026 | prima versione: ricezione SIA DC-09 ed email, centrale operativa web |
@@ -27,8 +27,30 @@ Escono anche le prime app installabili (sala operativa e guardie) e il firmware 
   al massimo tre volte. Non parte mai per impianti in prova, allarmi arrivati in ritardo, impianti che
   hanno già una pattuglia o sul nodo di riserva in attesa; quando non può, lo scrive nelle note.
 - Nella scheda del cliente c'è la **posizione dell'impianto** (latitudine e longitudine). Se manca, la
-  salva la prima guardia che arriva sul posto con l'app.
+  **calcola da sola dall'indirizzo** (con OpenStreetMap, a cui vanno solo via e città, uno alla volta e
+  con i risultati salvati) oppure col pulsante *Trova la posizione dall'indirizzo*. La prima guardia
+  arrivata sul posto la corregge col GPS. Una posizione scritta a mano non viene mai cambiata. Il
+  servizio si cambia o si spegne in *Impostazioni → Posizione degli impianti*.
+- **Codice chiave** nella scheda del cliente: la guardia lo vede solo dopo aver accettato l'intervento,
+  e sparisce quando lo conclude.
+- Quando una guardia **chiede una macchina di supporto**, la sala ha un avviso con suono, una nota
+  nell'allarme e le notifiche sui canali attivi.
 - **Chat** con ogni guardia, con suono e numero di messaggi da leggere. La guardia può mandare foto dal posto.
+
+**Rapporto d'intervento al cliente**
+- Nella scheda del cliente si scrivono gli indirizzi email e i numeri per SMS e WhatsApp a cui mandare il rapporto.
+- Nella scheda dell'allarme il riquadro **Rapporto al cliente** prepara il testo: impianto, allarme, orari
+  della guardia, rapporto della guardia ed esito. L'operatore lo rivede e lo cambia, sceglie i
+  destinatari e le foto da allegare all'email, poi lo manda. Ogni invio, riuscito o no, resta
+  nella cronologia.
+- Si può mandare solo ai recapiti della scheda del cliente. Il rapporto non contiene mai la parola d'ordine,
+  la procedura, il codice chiave o il nome della guardia.
+- **Invio automatico** (scelta per ogni cliente): il rapporto parte da solo quando si chiude un allarme
+  con l'intervento concluso. Una volta sola, mai per impianti in prova.
+- Le email usano il server SMTP delle impostazioni. SMS e WhatsApp passano da un account
+  [Twilio](https://www.twilio.com/) (*Impostazioni → SMS e WhatsApp*). Per scrivere su WhatsApp a chi non
+  ha scritto nelle ultime 24 ore serve un modello di messaggio approvato. Senza Twilio, la scheda offre i
+  collegamenti per mandare il messaggio dal proprio telefono o PC.
 
 **Mappa**
 - Nuova vista **Mappa**: le guardie in servizio con il cerchio di precisione del telefono, verdi se
@@ -52,6 +74,17 @@ Escono anche le prime app installabili (sala operativa e guardie) e il firmware 
 - Giri con punti di controllo QR da stampare, fascia oraria e giorni.
 - Avviso in centrale per un giro saltato, non finito in tempo o finito con punti mancanti.
 
+**Accesso**
+- **Codice di riserva**: chi non ha a portata il telefono con l'app di autenticazione può farsi mandare
+  un codice di 6 cifre per email, SMS o WhatsApp. Le regole:
+  - vale 5 minuti;
+  - al massimo 3 codici per accesso e 6 all'ora;
+  - il recapito compare mascherato;
+  - ogni invio finisce nel registro attività.
+  I recapiti li imposta l'amministratore nella scheda utente o l'utente stesso nel profilo, con la password.
+  Si spegne in *Gestione → Sicurezza*. Un codice per SMS è meno sicuro dell'app: per gli amministratori
+  meglio l'app e i codici di recupero.
+
 **Altro**
 - Sinottico più chiaro: numero di allarmi, partizioni e stato scritti per esteso, «In prova» al posto di TEST.
 - Monitor abbinati: per ognuno si possono attivare lo stato dei servizi e le guardie in servizio
@@ -63,6 +96,11 @@ Escono anche le prime app installabili (sala operativa e guardie) e il firmware 
   durante un intervento.
 - Interventi: notifica che suona anche a schermo spento finché non si accetta, poi *Accetta*,
   *Sono arrivato* e rapporto finale.
+- **Rapporto più veloce**: frasi pronte da toccare (si cambiano in *Impostazioni → Rapporto della
+  guardia*) e due parole in più se servono. A fine intervento la guardia **firma col dito**; la firma
+  resta tra le immagini dell'allarme.
+- **Chiedi una macchina di supporto** durante l'intervento, con il motivo.
+- **Codice chiave** ben visibile a intervento accettato e **referenti da chiamare** con un tocco.
 - Giri ronda con lettura dei QR; il QR giusto si riconosce anche senza rete.
 - Chat con la sala e foto dal posto.
 - **I miei turni**: il turno in corso o il prossimo nella schermata principale e un avviso quando ne
@@ -130,7 +168,10 @@ Escono anche le prime app installabili (sala operativa e guardie) e il firmware 
   posizione a schermo spento.
 - **Impianti**: aggiungi la posizione nella scheda del cliente, così compaiono sulla mappa e la
   pattuglia più vicina si calcola bene.
-- Le app delle guardie di prova installate prima funzionano ancora, ma senza i turni: aggiornale.
+- Le app delle guardie di prova installate prima funzionano ancora, ma senza turni, scelte rapide,
+  supporto e firma: aggiornale.
+- **Rapporto al cliente e codice di riserva**: per le email basta il server SMTP già impostato; per SMS e
+  WhatsApp inserisci i dati Twilio in *Impostazioni*. Poi aggiungi i recapiti nelle schede dei clienti e degli utenti.
 
 ---
 

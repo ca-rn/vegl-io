@@ -179,7 +179,7 @@ def main():
     smtp_pw = {}
     if fresh:
         st = Store(str(db))
-        st.set_settings({"mfa_privileged": False})   # demo: si entra senza app di autenticazione
+        st.set_settings({"mfa_privileged": False, "geocoder_url": ""})   # demo: si entra senza app di autenticazione
         pw = secrets.token_urlsafe(12)
         st.create_user("demo", auth.hash_password(pw), "admin", "Operatore demo")
         cred = f"utente: demo\npassword: {pw}\n"

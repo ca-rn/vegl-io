@@ -349,6 +349,27 @@
           <label class="span2">Destinatari (separati da virgola)<input name="email_to" class="input"></label>
         </fieldset>
         <fieldset class="grid">
+          <legend>Rapporto della guardia</legend>
+          <label class="span2">Scelte rapide nell'app delle guardie (una per riga)<textarea name="guard_report_choices" class="input" rows="6" maxlength="3000"></textarea></label>
+          <p class="span2 muted small">La guardia tocca le frasi che valgono e, se serve, aggiunge due parole. A fine intervento firma sul telefono: la firma resta tra le foto dell'allarme.</p>
+        </fieldset>
+        <fieldset class="grid">
+          <legend>Posizione degli impianti</legend>
+          <label class="span2">Servizio che trova la posizione dall'indirizzo<input name="geocoder_url" class="input mono" spellcheck="false" placeholder="https://nominatim.openstreetmap.org/search (vuoto = spento)"></label>
+          <label>Paesi in cui cercare<input name="geocoder_country" class="input mono" spellcheck="false" placeholder="it (oppure it,sm)"></label>
+          <p class="span2 muted small">Per gli impianti senza posizione la centrale la calcola da sola, uno alla volta, mandando al servizio solo via e città (mai nomi o altri dati). Di serie usa OpenStreetMap, gratuito per un uso moderato; i risultati restano salvati. Lascia vuoto per spegnerlo.</p>
+        </fieldset>
+        <fieldset class="grid">
+          <legend>SMS e WhatsApp (Twilio)</legend>
+          <label>Prefisso per i numeri senza prefisso<input name="phone_prefix" class="input mono" placeholder="+39"></label>
+          <label>Account SID<input name="twilio_sid" class="input mono" spellcheck="false" autocomplete="off" placeholder="AC…"></label>
+          <label>Auth token<input name="twilio_token" class="input" type="password" autocomplete="new-password"></label>
+          <label>Mittente SMS<input name="twilio_sms_from" class="input mono" placeholder="+39… oppure un nome (max 11 lettere)"></label>
+          <label>Numero WhatsApp<input name="twilio_whatsapp_from" class="input mono" placeholder="+39…"></label>
+          <label>Modello WhatsApp approvato (facoltativo)<input name="twilio_whatsapp_template" class="input mono" spellcheck="false" placeholder="HX…"></label>
+          <p class="span2 muted small">Servono per mandare rapporti al cliente e codici di accesso via SMS o WhatsApp. WhatsApp accetta un messaggio libero solo se il cliente ha scritto nelle ultime 24 ore: per gli altri serve un modello approvato con un campo {{1}}, in cui la centrale mette il rapporto. Senza Twilio puoi sempre mandare dal tuo telefono con i collegamenti nella scheda dell'allarme.</p>
+        </fieldset>
+        <fieldset class="grid">
           <legend>Cosa notificare</legend>
           <div id="notifyCats" class="span2 checks"></div>
           <label class="span2">Indirizzo della pagina (link nei messaggi)<input name="page_url" class="input" placeholder="https://allarmi.tuodominio.it"></label>
@@ -447,6 +468,7 @@
           <fieldset class="grid">
             <legend>Accesso</legend>
             <label class="check span2"><input type="checkbox" name="mfa_privileged"> Doppia verifica obbligatoria per chi ha permessi di amministrazione (utenti, impostazioni, ricevitori, backup, chiavi)</label>
+            <label class="check span2"><input type="checkbox" name="mfa_fallback"> Se il telefono con l'app di autenticazione non è a portata, permetti un codice di riserva per email, SMS o WhatsApp (solo agli utenti con un recapito impostato)</label>
             <label>Lunghezza minima della password<input name="password_min_length" class="input" type="number" min="8" max="64"></label>
             <label>Chiudi la sessione dopo (minuti senza collegamento, 0 = mai)<input name="session_idle_minutes" class="input" type="number" min="0" max="1440"></label>
             <label>Disattiva gli utenti che non entrano da (giorni, 0 = mai)<input name="inactive_days" class="input" type="number" min="0" max="730"></label>
@@ -527,6 +549,24 @@
           </form>
           <datalist id="patrolList"></datalist>
         </section>
+        <section class="card hidden" id="incReportBox">
+          <h3>Rapporto al cliente</h3>
+          <p id="repInfo" class="muted small"></p>
+          <ul id="repSent" class="rep-sent"></ul>
+          <button type="button" id="repOpen" class="btn ghost small">Prepara il rapporto</button>
+          <div id="repBody" class="rep-body hidden">
+            <label>Oggetto dell'email<input id="repSubject" class="input" maxlength="200"></label>
+            <label>Testo per email e WhatsApp<textarea id="repText" class="input" rows="10" maxlength="6000"></textarea></label>
+            <label>Testo breve per SMS<textarea id="repShort" class="input" rows="3" maxlength="1500"></textarea></label>
+            <fieldset class="rep-to"><legend>A chi</legend><div id="repTo"></div></fieldset>
+            <fieldset class="rep-to hidden" id="repPhotosBox"><legend>Foto da allegare all'email</legend><div id="repPhotos"></div></fieldset>
+            <div class="rep-act">
+              <button type="button" id="repSend" class="btn dark">Manda il rapporto</button>
+              <button type="button" id="repClose" class="btn ghost small">Chiudi</button>
+            </div>
+            <p id="repLinks" class="muted small"></p>
+          </div>
+        </section>
         <section class="card">
           <h3>Cronologia</h3>
           <ul id="incNotes" class="diary"></ul>
@@ -579,11 +619,26 @@
       <label>Città<input name="city" class="input" maxlength="100"></label>
       <label>Latitudine<input name="lat" class="input mono" inputmode="decimal" maxlength="40" placeholder="es. 44.0605 (o incolla «44.0605, 12.5605»)"></label>
       <label>Longitudine<input name="lon" class="input mono" inputmode="decimal" maxlength="20" placeholder="es. 12.5605"></label>
-      <p class="span2 muted small">La posizione serve per la mappa e per mandare la guardia più vicina. Se manca la scrive la prima guardia arrivata sul posto con l'app; puoi anche copiarla da una mappa.</p>
+      <div class="span2 pos-row">
+        <button type="button" id="custGeo" class="btn ghost small">Trova la posizione dall'indirizzo</button>
+        <span id="custPosInfo" class="muted small"></span>
+      </div>
+      <p class="span2 muted small">La posizione serve per la mappa e per mandare la guardia più vicina. Se la lasci vuota, la centrale la calcola da sola da indirizzo e città (con OpenStreetMap, a cui vanno solo via e città). La prima guardia arrivata sul posto la corregge col GPS. Una posizione scritta a mano non viene mai cambiata.</p>
       <label>Telefono impianto<input name="phone" class="input" maxlength="60" inputmode="tel"></label>
       <label>Email<input name="email" class="input" maxlength="120" type="email"></label>
       <label>Parola d'ordine<input name="keyword" class="input" maxlength="60" placeholder="per riconoscere il cliente al telefono"></label>
-      <label class="span2">Note<textarea name="notes" class="input" rows="2" maxlength="2000" placeholder="Chiavi, codici cancello, cani, accessi…"></textarea></label>
+      <label>Codice chiave<input name="key_code" class="input mono" maxlength="60" placeholder="es. portachiavi 47, cassetta B"></label>
+      <p class="span2 muted small">Il codice chiave compare nell'app della guardia solo dopo che ha accettato l'intervento, e sparisce quando lo conclude.</p>
+      <label class="span2">Note<textarea name="notes" class="input" rows="2" maxlength="2000" placeholder="Codici cancello, cani, accessi…"></textarea></label>
+    </fieldset>
+
+    <fieldset class="grid">
+      <legend>Rapporto d'intervento al cliente</legend>
+      <p class="span2 muted small">A chi mandare il rapporto dopo un intervento. Più destinatari separati da virgola; ai numeri senza prefisso si aggiunge quello delle impostazioni.</p>
+      <label class="span2">Email<input name="report_emails" class="input" maxlength="600" placeholder="es. titolare@azienda.it, ufficio@azienda.it"></label>
+      <label>SMS<input name="report_phones" class="input" maxlength="300" inputmode="tel" placeholder="es. 333 1234567"></label>
+      <label>WhatsApp<input name="report_whatsapp" class="input" maxlength="300" inputmode="tel" placeholder="es. 333 1234567"></label>
+      <label class="check span2"><input type="checkbox" name="report_auto"> Manda il rapporto da solo quando si chiude un allarme con intervento concluso (mai per impianti in prova)</label>
     </fieldset>
 
     <fieldset>
@@ -749,6 +804,8 @@
       <label>Nome e cognome<input name="full_name" class="input" maxlength="80"></label>
       <label>Gruppo<select name="group_id" class="input" required></select></label>
       <label>Password <span id="pwHint" class="muted"></span><input name="password" class="input" type="password" autocomplete="new-password" minlength="8"></label>
+      <label>Email per il codice di riserva<input name="mfa_email" class="input" type="email" maxlength="120" autocomplete="off"></label>
+      <label>Cellulare per il codice di riserva<input name="mfa_phone" class="input" inputmode="tel" maxlength="30" autocomplete="off" placeholder="SMS o WhatsApp"></label>
       <label class="check span2"><input name="enabled" type="checkbox" checked> Accesso attivo</label>
       <p class="span2 muted small" id="user2fa"></p>
     </div>
@@ -868,6 +925,16 @@
     <div class="me-pw">
       <h3 class="sheet-sec">Doppia verifica</h3>
       <div id="tfaBox" class="tfa-box"></div>
+    </div>
+    <div class="me-pw">
+      <h3 class="sheet-sec">Codice di riserva</h3>
+      <p class="muted small">Se non hai il telefono con l'app di autenticazione, all'accesso puoi farti mandare un codice qui. Per salvare serve la password attuale.</p>
+      <div class="grid">
+        <label>Email<input id="meMfaEmail" class="input" type="email" maxlength="120" autocomplete="off"></label>
+        <label>Cellulare (SMS o WhatsApp)<input id="meMfaPhone" class="input" inputmode="tel" maxlength="30" autocomplete="off"></label>
+        <label>Password attuale<input id="meMfaPw" class="input" type="password" autocomplete="current-password"></label>
+        <div class="me-act"><button type="button" id="meMfaSave" class="btn ghost">Salva i recapiti</button></div>
+      </div>
     </div>
     <div class="me-pw">
       <h3 class="sheet-sec">Cambia password</h3>
