@@ -893,3 +893,52 @@ pre.cmd { white-space: pre-wrap; word-break: break-all; font-size: 12.5px; backg
   .rc-grid li { background: #fff; border-color: #999; }
   .rc-grid code, .step-intro h2, .login-help { color: #000 !important; }
 }
+/* ------------------------------------------------------------ guardie e giri ronda */
+.section-title.flat { margin: 0; }
+#view-guards .accounts { margin-bottom: 22px; }
+#view-guards .card { overflow-x: auto; }
+#runTable { min-width: 640px; }
+.link-dot { width: 9px; height: 9px; border-radius: 50%; background: var(--dim); flex: none; }
+.link-dot.ok { background: var(--green); box-shadow: 0 0 0 3px var(--green-soft); }
+.warn-txt { color: var(--amber); }
+.bad-txt { color: var(--red); font-weight: 700; }
+.guard { cursor: default; border-left: 3px solid var(--line2); }
+.guard.g-free { border-left-color: var(--green); }
+.guard.g-busy { border-left-color: var(--accent); }
+.guard.g-off { opacity: .72; }
+.guard .acc-foot { flex-wrap: wrap; }
+.rnd { cursor: pointer; }
+.rnd.off { opacity: .6; }
+.guard-pick { display: grid; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); gap: 6px; margin-bottom: 10px; }
+.guard-pick > p { grid-column: 1 / -1; margin: 0 0 2px; }
+.gp { display: grid; grid-template-columns: 9px 1fr; align-items: center; gap: 2px 8px; text-align: left; padding: 8px 10px;
+  border-radius: var(--radius); border: 1px solid var(--line2); background: var(--raised); color: var(--ink); cursor: pointer; }
+.gp:hover { border-color: var(--accent); }
+.gp:disabled { opacity: .5; cursor: wait; }
+.gp b { font-weight: 650; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.gp small { grid-column: 2; color: var(--muted); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.gp.gp-free { border-color: var(--green-soft); }
+.gp.gp-off b { color: var(--muted); }
+.days-pick { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 14px; }
+.t-points td:nth-child(2), .t-points td:nth-child(3) { width: 120px; }
+.t-points td:nth-child(4) { width: 80px; }
+.print-only { display: none; }
+@media (max-width: 760px) {
+  .t-points thead { display: none; }
+  .t-points, .t-points tbody { display: block; }
+  .t-points tr { display: grid; grid-template-columns: 1fr 1fr 70px; gap: 6px; padding: 8px 0; border-bottom: 1px solid var(--line); }
+  .t-points td { display: block; padding: 0; width: auto !important; }
+  .t-points td:nth-child(1), .t-points td:nth-child(5) { grid-column: 1 / -1; }
+  .t-points td:nth-child(6) { grid-column: 3; grid-row: 1; align-self: end; }
+  .t-points td:nth-child(1) { grid-column: 1 / 3; }
+}
+@media print {
+  body.print-qr .app, body.print-qr .sheet, body.print-qr .rail { display: none !important; }
+  body.print-qr .print-only { display: grid; grid-template-columns: 1fr 1fr; gap: 10mm; padding: 6mm; }
+  .qr-card { margin: 0; border: 1px dashed #888; border-radius: 3mm; padding: 6mm; text-align: center; break-inside: avoid; color: #000; }
+  .qr-card figcaption b { display: block; font-size: 11pt; }
+  .qr-card figcaption span { display: block; font-size: 15pt; font-weight: 700; margin: 2mm 0 4mm; }
+  .qr-card img { width: 55mm; height: 55mm; image-rendering: pixelated; }
+  .qr-card code { display: block; font-size: 9pt; margin-top: 3mm; word-break: break-all; }
+  .qr-card small { display: block; font-size: 8pt; color: #444; margin-top: 2mm; }
+}
