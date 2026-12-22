@@ -8,7 +8,11 @@ import '../desktop.dart';
 import '../live.dart';
 import '../models.dart';
 import '../theme.dart';
+import 'common.dart';
 import 'event.dart';
+import 'guards.dart';
+import 'plant.dart';
+import 'system.dart';
 
 class HomeScreen extends StatefulWidget {
   const HomeScreen({super.key, required this.centrale});
@@ -68,17 +72,17 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   @override
   Widget build(BuildContext context) {
     final wide = MediaQuery.sizeOf(context).width >= 900;
-    final pages = [
-      _AlarmList(centrale: c, onOpen: open),
-      _PlantList(centrale: c),
-      _EventList(centrale: c, onOpen: open),
-    ];
     final count = c.pending.length;
-    final destinations = [
-      (Icons.notifications_active_outlined, 'Allarmi', count),
-      (Icons.home_work_outlined, 'Impianti', 0),
-      (Icons.list_alt, 'Eventi', 0),
+    // schede secondo i permessi del gruppo: chi non ha una funzione non ne vede la scheda
+    final tabs = <(IconData, String, int, Widget Function())>[
+      (Icons.notifications_active_outlined, 'Allarmi', count, () => _AlarmList(centrale: c, onOpen: open)),
+      if (c.can('guards.manage')) (Icons.badge_outlined, 'Guardie', 0, () => GuardsPage(centrale: c)),
+      (Icons.home_work_outlined, 'Impianti', 0, () => _PlantList(centrale: c)),
+      (Icons.list_alt, 'Eventi', 0, () => _EventList(centrale: c, onOpen: open)),
+      if (systemPerms.any(c.can)) (Icons.monitor_heart_outlined, 'Sistema', 0, () => SystemPage(centrale: c)),
     ];
+    if (_tab >= tabs.length) _tab = 0;
+    final destinations = [for (final t in tabs) (t.$1, t.$2, t.$3)];
     Widget badge(IconData i, int n) =>
         n > 0 ? Badge(label: Text('$n'), backgroundColor: C.alarm, child: Icon(i)) : Icon(i);
 
@@ -95,7 +99,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         ),
       if (_banner != null && _banner!.pending)
         _AlarmBanner(event: _banner!, onOpen: () => open(_banner!), onDismiss: () => setState(() => _banner = null)),
-      Expanded(child: pages[_tab]),
+      Expanded(child: KeyedSubtree(key: ValueKey(tabs[_tab].$2), child: tabs[_tab].$4())),
     ]);
 
     return Scaffold(
@@ -111,10 +115,12 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
             tooltip: 'Account',
             icon: const Icon(Icons.account_circle_outlined),
             onSelected: (v) async {
+              if (v == 'web' && c.saved != null && context.mounted) await openLink(context, c.saved!.server);
               if (v == 'esci') await c.logout();
             },
             itemBuilder: (_) => [
               PopupMenuItem(enabled: false, child: Text('${c.me?.fullName ?? ''} · ${c.saved?.server.host ?? ''}')),
+              if (c.saved != null) const PopupMenuItem(value: 'web', child: Text('Apri la pagina web della centrale')),
               const PopupMenuItem(value: 'esci', child: Text('Esci (non ricevi più gli allarmi)')),
             ],
           ),
@@ -295,7 +301,7 @@ class _AlarmList extends StatelessWidget {
   Widget build(BuildContext context) {
     final list = centrale.pending;
     if (list.isEmpty) {
-      return const _Empty(
+      return const Empty(
         icon: Icons.verified_user_outlined,
         title: 'Nessun allarme da gestire',
         text: 'Quando arriva un allarme lo vedi qui e il dispositivo suona.',
@@ -311,24 +317,126 @@ class _AlarmList extends StatelessWidget {
   }
 }
 
-class _EventList extends StatelessWidget {
+/// Registro eventi: ricerca, solo allarmi, e pagine più vecchie chieste alla centrale.
+class _EventList extends StatefulWidget {
   const _EventList({required this.centrale, required this.onOpen});
   final Centrale centrale;
   final void Function(AlarmEvent) onOpen;
+  @override
+  State<_EventList> createState() => _EventListState();
+}
+
+class _EventListState extends State<_EventList> {
+  final _search = TextEditingController();
+  final List<AlarmEvent> _older = [];
+  bool _alarmsOnly = false;
+  bool _loading = false;
+  bool _end = false;
+  String? _error;
+
+  Centrale get c => widget.centrale;
+
+  List<AlarmEvent> get _all {
+    final seen = <int>{};
+    return [...c.events, ..._older].where((e) => seen.add(e.id)).toList()..sort((a, b) => b.id.compareTo(a.id));
+  }
+
+  bool _match(AlarmEvent e, String q) {
+    if (_alarmsOnly && !attention.contains(e.category)) return false;
+    if (q.isEmpty) return true;
+    return [e.site, e.account, e.description, e.categoryText, e.whereText, e.user, e.takenBy, e.ackedBy]
+        .any((s) => s.toLowerCase().contains(q));
+  }
+
+  Future<void> _more() async {
+    final all = _all;
+    if (all.isEmpty) return;
+    setState(() {
+      _loading = true;
+      _error = null;
+    });
+    try {
+      final page = await c.api!.events(before: all.last.id, limit: 200);
+      setState(() {
+        _older.addAll(page);
+        _end = page.length < 200;
+      });
+    } catch (e) {
+      setState(() => _error = errorText(e));
+    } finally {
+      if (mounted) setState(() => _loading = false);
+    }
+  }
+
+  @override
+  void dispose() {
+    _search.dispose();
+    super.dispose();
+  }
 
   @override
   Widget build(BuildContext context) {
-    final list = centrale.events;
-    if (list.isEmpty) {
-      return const _Empty(icon: Icons.inbox_outlined, title: 'Nessun evento', text: 'Gli ultimi eventi ricevuti compaiono qui.');
-    }
-    return RefreshIndicator(
-      onRefresh: () => centrale.refresh(quiet: true),
-      child: ListView.builder(
-        itemCount: list.length,
-        itemBuilder: (_, i) => EventTile(event: list[i], onTap: () => onOpen(list[i]), showState: true),
+    final q = _search.text.trim().toLowerCase();
+    final list = _all.where((e) => _match(e, q)).toList();
+    return Column(children: [
+      Padding(
+        padding: const EdgeInsets.fromLTRB(12, 10, 12, 4),
+        child: Row(children: [
+          Expanded(
+            child: TextField(
+              controller: _search,
+              onChanged: (_) => setState(() {}),
+              decoration: InputDecoration(
+                isDense: true,
+                prefixIcon: const Icon(Icons.search),
+                hintText: 'Cerca impianto, codice, zona, utente…',
+                suffixIcon: _search.text.isEmpty
+                    ? null
+                    : IconButton(
+                        tooltip: 'Cancella la ricerca',
+                        icon: const Icon(Icons.close),
+                        onPressed: () => setState(_search.clear)),
+              ),
+            ),
+          ),
+          const SizedBox(width: 8),
+          FilterChip(label: const Text('Solo allarmi'), selected: _alarmsOnly, onSelected: (v) => setState(() => _alarmsOnly = v)),
+        ]),
       ),
-    );
+      Expanded(
+        child: RefreshIndicator(
+          onRefresh: () => c.refresh(quiet: true),
+          child: ListView.builder(
+            itemCount: list.length + 1,
+            itemBuilder: (_, i) {
+              if (i < list.length) {
+                return EventTile(event: list[i], onTap: () => widget.onOpen(list[i]), showState: true);
+              }
+              return Padding(
+                padding: const EdgeInsets.all(16),
+                child: Column(children: [
+                  if (list.isEmpty)
+                    Text(q.isEmpty && !_alarmsOnly ? 'Nessun evento ricevuto' : 'Nessun evento trovato tra quelli caricati',
+                        style: const TextStyle(color: C.muted)),
+                  if (_error != null) Text(_error!, style: const TextStyle(color: C.alarm)),
+                  const SizedBox(height: 8),
+                  if (!_end)
+                    OutlinedButton.icon(
+                      onPressed: _loading ? null : _more,
+                      icon: _loading
+                          ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2))
+                          : const Icon(Icons.history),
+                      label: const Text('Carica eventi più vecchi'),
+                    )
+                  else
+                    const Text('Non ci sono eventi più vecchi', style: TextStyle(color: C.muted)),
+                ]),
+              );
+            },
+          ),
+        ),
+      ),
+    ]);
   }
 }
 
@@ -344,7 +452,7 @@ class _PlantList extends StatelessWidget {
         return r != 0 ? r : a.name.toLowerCase().compareTo(b.name.toLowerCase());
       });
     if (list.isEmpty) {
-      return const _Empty(icon: Icons.home_work_outlined, title: 'Nessun impianto', text: 'Gli impianti che vedi compaiono qui.');
+      return const Empty(icon: Icons.home_work_outlined, title: 'Nessun impianto', text: 'Gli impianti che vedi compaiono qui.');
     }
     return RefreshIndicator(
       onRefresh: () => centrale.refresh(quiet: true),
@@ -354,7 +462,10 @@ class _PlantList extends StatelessWidget {
         itemBuilder: (_, i) {
           final p = list[i];
           final armCol = switch (p.arm) { 'armed' => C.alarm, 'partial' => C.warn, 'disarmed' => C.ok, _ => C.muted };
-          return Padding(
+          return InkWell(
+            onTap: () => Navigator.of(context)
+                .push(MaterialPageRoute(builder: (_) => PlantScreen(centrale: centrale, account: p.account))),
+            child: Padding(
             padding: const EdgeInsets.fromLTRB(16, 12, 16, 12),
             child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
               Row(children: [
@@ -383,6 +494,7 @@ class _PlantList extends StatelessWidget {
                   ]),
                 ),
             ]),
+            ),
           );
         },
       ),
@@ -390,19 +502,3 @@ class _PlantList extends StatelessWidget {
   }
 }
 
-class _Empty extends StatelessWidget {
-  const _Empty({required this.icon, required this.title, required this.text});
-  final IconData icon;
-  final String title;
-  final String text;
-
-  @override
-  Widget build(BuildContext context) => ListView(children: [
-        const SizedBox(height: 80),
-        Icon(icon, size: 48, color: C.muted),
-        const SizedBox(height: 12),
-        Text(title, textAlign: TextAlign.center, style: Theme.of(context).textTheme.titleMedium),
-        const SizedBox(height: 4),
-        Text(text, textAlign: TextAlign.center, style: const TextStyle(color: C.muted)),
-      ]);
-}

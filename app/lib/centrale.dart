@@ -29,6 +29,15 @@ class Centrale extends ChangeNotifier {
   final _incoming = StreamController<AlarmEvent>.broadcast();
   Stream<AlarmEvent> get incoming => _incoming.stream;
 
+  /// Cambi in tempo reale che non sono allarmi (guardie, interventi, giri, stato della centrale):
+  /// le schermate aperte su quei dati si ricaricano.
+  final _changes = StreamController<String>.broadcast();
+  Stream<String> get changes => _changes.stream;
+  static const _changeTypes = {
+    'dispatch', 'guards', 'guard_pos', 'round_run', 'node', 'incident', 'presence', 'notices',
+    'journal', 'journal_deleted', 'accounts', 'reload',
+  };
+
   LiveLink? _live;
   AlarmWatch? _watch;
 
@@ -49,6 +58,7 @@ class Centrale extends ChangeNotifier {
       const {'fire': 1, 'panic': 1, 'alarm': 2, 'tamper': 3, 'schedule': 3, 'fault': 4}[e.category] ?? 9;
 
   bool get signedIn => me != null;
+  bool can(String perm) => me?.can(perm) ?? false;
 
   Future<void> boot() async {
     saved = await SessionStore.load();
@@ -213,6 +223,7 @@ class Centrale extends ChangeNotifier {
   }
 
   void _onMessage(Map<String, dynamic> m) {
+    if (_changeTypes.contains(m['type'])) _changes.add('${m['type']}');
     switch (m['type']) {
       case 'event':
         final e = AlarmEvent((m['event'] as Map).cast<String, dynamic>());
@@ -269,6 +280,7 @@ class Centrale extends ChangeNotifier {
   void dispose() {
     _live?.stop();
     _incoming.close();
+    _changes.close();
     super.dispose();
   }
 }

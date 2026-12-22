@@ -1,9 +1,15 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 
 import '../api.dart';
 import '../centrale.dart';
 import '../models.dart';
 import '../theme.dart';
+import 'common.dart';
+import 'dispatch.dart';
+import 'loader.dart';
+import 'plant.dart';
 
 class EventScreen extends StatefulWidget {
   const EventScreen({super.key, required this.centrale, required this.event});
@@ -19,8 +25,11 @@ class _EventScreenState extends State<EventScreen> {
   Map<String, dynamic>? customer;
   List<Map<String, dynamic>> notes = [];
   List<AlarmEvent> recent = [];
+  List<Map<String, dynamic>> dispatches = [];
+  List<Map<String, dynamic>> media = [];
   String? error;
   bool busy = false;
+  StreamSubscription<String>? _changes;
 
   Centrale get c => widget.centrale;
 
@@ -28,12 +37,15 @@ class _EventScreenState extends State<EventScreen> {
   void initState() {
     super.initState();
     c.addListener(_follow);
+    // la guardia accetta, arriva o conclude dal telefono: la scheda si aggiorna da sola
+    _changes = c.changes.where((t) => t == 'dispatch').listen((_) => _load());
     _load();
   }
 
   @override
   void dispose() {
     c.removeListener(_follow);
+    _changes?.cancel();
     super.dispose();
   }
 
@@ -56,6 +68,8 @@ class _EventScreenState extends State<EventScreen> {
             .map((m) => AlarmEvent(m.cast<String, dynamic>()))
             .where((x) => x.id != e.id)
             .toList();
+        dispatches = rows(d['dispatches']);
+        media = rows(d['media']);
         error = null;
       });
     } on SessionEnded {
@@ -140,6 +154,25 @@ class _EventScreenState extends State<EventScreen> {
     }
   }
 
+  Future<void> _send() async {
+    final choice = await pickDispatch(context, c);
+    if (choice == null || !mounted) return;
+    final name = choice.remove('name');
+    await _do(() async {
+      await c.api!.send('POST', '/api/events/${e.id}/dispatch', body: choice);
+      if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Mandato: $name')));
+    });
+  }
+
+  Future<void> _arrive(Map<String, dynamic> d) =>
+      _do(() => c.api!.send('POST', '/api/dispatches/${d['id']}/arrive'));
+
+  Future<void> _endDispatch(Map<String, dynamic> d) async {
+    final t = await _ask('Concludi l\'intervento', 'Rapporto: cosa ha trovato e fatto la pattuglia');
+    if (t == null) return;
+    await _do(() => c.api!.send('POST', '/api/dispatches/${d['id']}/end', body: {'report': t}));
+  }
+
   @override
   Widget build(BuildContext context) {
     final col = C.forCategory(e.category);
@@ -147,8 +180,20 @@ class _EventScreenState extends State<EventScreen> {
     final cu = customer;
     String f(String k) => cu == null ? '' : '${cu[k] ?? ''}'.trim();
 
+    final canDispatch = c.can('dispatch');
+    final address = cu == null ? '' : [f('address'), f('city')].where((s) => s.isNotEmpty).join(', ');
+    final contacts = contactLines(cu);
+
     return Scaffold(
-      appBar: AppBar(title: Text(e.site)),
+      appBar: AppBar(title: Text(e.site), actions: [
+        if (c.can('customers.view') || c.can('events.view'))
+          IconButton(
+            tooltip: 'Scheda dell\'impianto',
+            icon: const Icon(Icons.home_work_outlined),
+            onPressed: () => Navigator.of(context)
+                .push(MaterialPageRoute(builder: (_) => PlantScreen(centrale: c, account: e.account))),
+          ),
+      ]),
       body: ListView(padding: const EdgeInsets.only(bottom: 24), children: [
         Container(
           color: col.withValues(alpha: .14),
@@ -198,15 +243,45 @@ class _EventScreenState extends State<EventScreen> {
                   label: const Text('Chiudi con esito')),
             ]),
           ),
+        if (dispatches.isNotEmpty || canDispatch)
+          Section('Intervento sul posto',
+              trailing: canDispatch
+                  ? TextButton.icon(
+                      onPressed: busy ? null : _send,
+                      icon: const Icon(Icons.local_police_outlined),
+                      label: Text(dispatches.any((d) => d['ended_at'] == null) ? 'Manda un\'altra' : 'Manda una guardia'))
+                  : null),
+        if (dispatches.isEmpty && canDispatch)
+          const Padding(
+            padding: EdgeInsets.fromLTRB(18, 0, 18, 8),
+            child: Text('Nessuno mandato sul posto per questo allarme.', style: TextStyle(color: C.muted)),
+          ),
+        for (final d in dispatches)
+          DispatchCard(
+              d: d,
+              canAct: canDispatch && !busy,
+              onArrive: () => _arrive(d),
+              onEnd: () => _endDispatch(d)),
         if (cu != null) ...[
-          const _Section('Cliente'),
+          const _Section('Cliente e contatti'),
           _Line(Icons.person_outline, f('name')),
-          _Line(Icons.place_outlined, [f('address'), f('city')].where((s) => s.isNotEmpty).join(', ')),
-          _Line(Icons.call_outlined, f('phone'), selectable: true),
-          _Line(Icons.contacts_outlined, f('contacts'), selectable: true),
+          if (address.isNotEmpty)
+            ListTile(
+              dense: true,
+              contentPadding: const EdgeInsets.fromLTRB(18, 0, 6, 0),
+              leading: const Icon(Icons.place_outlined, color: C.muted, size: 20),
+              title: Text(address),
+              trailing: IconButton(
+                  tooltip: 'Apri sulla mappa',
+                  icon: const Icon(Icons.map_outlined, color: C.accent),
+                  onPressed: () => openLink(context, mapUri(query: address))),
+            ),
+          if (f('phone').isNotEmpty) PhoneLine('Telefono del cliente', f('phone')),
+          ...contacts,
+          if (contacts.isEmpty) _Line(Icons.contacts_outlined, f('contacts'), selectable: true),
           if (f('keyword').isNotEmpty) _Line(Icons.key_outlined, 'Parola d\'ordine: ${f('keyword')}', selectable: true),
           if (f('procedure').isNotEmpty) ...[
-            const _Section('Procedura'),
+            const _Section('Cosa fare (procedura)'),
             Padding(
                 padding: const EdgeInsets.symmetric(horizontal: 18),
                 child: SelectableText(f('procedure'), style: const TextStyle(color: C.ink, height: 1.45))),
@@ -215,6 +290,27 @@ class _EventScreenState extends State<EventScreen> {
             const _Section('Note sul cliente'),
             Padding(padding: const EdgeInsets.symmetric(horizontal: 18), child: SelectableText(f('notes'))),
           ],
+        ],
+        if (media.isNotEmpty) ...[
+          const _Section('Immagini arrivate con l\'allarme'),
+          SizedBox(
+            height: 180,
+            child: ListView(scrollDirection: Axis.horizontal, padding: const EdgeInsets.symmetric(horizontal: 16), children: [
+              for (final m in media.where((m) => '${m['mime']}'.startsWith('image/')))
+                Padding(
+                  padding: const EdgeInsets.only(right: 10),
+                  child: ClipRRect(
+                    borderRadius: BorderRadius.circular(6),
+                    child: Image.network(c.api!.url('${m['url']}').toString(),
+                        headers: c.api!.headers,
+                        fit: BoxFit.cover,
+                        width: 240,
+                        errorBuilder: (_, _, _) => const SizedBox(
+                            width: 240, child: Center(child: Text('Immagine non disponibile', style: TextStyle(color: C.muted))))),
+                  ),
+                ),
+            ]),
+          ),
         ],
         if (notes.isNotEmpty) ...[
           const _Section('Diario dell\'allarme'),

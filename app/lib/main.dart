@@ -56,13 +56,23 @@ class _VeglioAppState extends State<VeglioApp> {
       _toOpen = id;
       _openPending();
     };
-    c.addListener(_openPending);
+    c.addListener(_onModel);
   }
 
   @override
   void dispose() {
-    c.removeListener(_openPending);
+    c.removeListener(_onModel);
     super.dispose();
+  }
+
+  bool _wasIn = false;
+
+  void _onModel() {
+    // sessione finita o uscita: si chiudono le schede aperte sopra (allarme, impianto), si torna all'accesso
+    final inNow = c.signedIn;
+    if (_wasIn && !inNow) _nav.currentState?.popUntil((r) => r.isFirst);
+    _wasIn = inNow;
+    _openPending();
   }
 
   void _openPending() {
