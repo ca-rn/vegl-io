@@ -1,0 +1,156 @@
+# Compila l'app Vegl-IO per Android, Windows, Mac e iPhone.
+# Con un tag "app-vX.Y.Z" pubblica anche una release (non diventa la "latest" del server).
+name: App
+
+on:
+  push:
+    branches: [main]
+    paths: ['app/**', '.github/workflows/app.yml']
+    tags: ['app-v*']
+  pull_request:
+    paths: ['app/**', '.github/workflows/app.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: app-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  prove:
+    name: Controllo e prove contro una centrale vera
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with: { channel: stable, cache: true }
+      - uses: actions/setup-python@v5
+        with: { python-version: '3.12' }
+      - name: Dipendenze
+        run: |
+          pip install "aiohttp>=3.9,<4" "cryptography>=42" "segno>=1.6" tzdata
+          cd app && flutter pub get
+      - name: Controllo del codice
+        run: cd app && flutter analyze --no-fatal-infos
+      - name: Prove dell'app
+        run: cd app && flutter test test
+      - name: Avvio della centrale demo
+        run: |
+          mkdir -p "$RUNNER_TEMP/demo"
+          nohup python tools/demo.py "$RUNNER_TEMP/demo" > "$RUNNER_TEMP/demo.log" 2>&1 &
+          for i in $(seq 1 60); do grep -q "DEMO PRONTA" "$RUNNER_TEMP/demo.log" && break; sleep 1; done
+          grep -q "DEMO PRONTA" "$RUNNER_TEMP/demo.log" || { cat "$RUNNER_TEMP/demo.log"; exit 1; }
+      - name: Prove contro la centrale (accesso, allarme in tempo reale, chiusura, uscita)
+        env:
+          VEGLIO_URL: http://127.0.0.1:8099
+          VEGLIO_CREDS: ${{ runner.temp }}/demo/credenziali-demo.txt
+          VEGLIO_REPO: ${{ github.workspace }}
+        run: cd app && flutter test test_contract
+      - name: Registro della centrale
+        if: failure()
+        run: tail -n 80 "$RUNNER_TEMP/demo.log"
+
+  android:
+    name: Android
+    needs: prove
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: '17' }
+      - uses: subosito/flutter-action@v2
+        with: { channel: stable, cache: true }
+      - name: Chiave di firma
+        env:
+          KEYSTORE: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+        run: |
+          if [ -n "$KEYSTORE" ]; then
+            echo "$KEYSTORE" | base64 -d > app/android/app/veglio.p12
+            printf 'storeFile=veglio.p12\nstorePassword=%s\nkeyAlias=%s\nkeyPassword=%s\n' \
+              "$KEYSTORE_PASSWORD" "$KEY_ALIAS" "$KEYSTORE_PASSWORD" > app/android/key.properties
+            echo "Firma: chiave del progetto"
+          else
+            echo "::warning::Nessuna chiave di firma nei segreti: APK firmato con la chiave di prova (non aggiornabile)"
+          fi
+      - name: Compila APK
+        run: cd app && flutter build apk --release
+      - run: cp app/build/app/outputs/flutter-apk/app-release.apk Veglio-Android.apk
+      - uses: actions/upload-artifact@v4
+        with: { name: Veglio-Android, path: Veglio-Android.apk, if-no-files-found: error }
+
+  windows:
+    name: Windows
+    needs: prove
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with: { channel: stable, cache: true }
+      - name: Compila
+        run: cd app; flutter build windows --release
+      - name: Librerie di sistema di Visual C++ dentro l'app (niente installazioni a parte)
+        shell: pwsh
+        run: |
+          foreach ($d in 'msvcp140.dll','vcruntime140.dll','vcruntime140_1.dll') {
+            Copy-Item "$env:WINDIR\System32\$d" app/build/windows/x64/runner/Release/
+          }
+      - name: Programma di installazione
+        shell: pwsh
+        run: |
+          $iscc = Get-Command iscc -ErrorAction SilentlyContinue
+          if (-not $iscc) { choco install innosetup -y --no-progress | Out-Null }
+          $ver = (Select-String -Path app/pubspec.yaml -Pattern '^version:\s*([0-9.]+)').Matches[0].Groups[1].Value
+          & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" "/DAppVersion=$ver" app/windows/installer.iss
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - uses: actions/upload-artifact@v4
+        with: { name: Veglio-Windows-Setup, path: app/build/installer/Veglio-Windows-Setup.exe, if-no-files-found: error }
+
+  macos:
+    name: Mac
+    needs: prove
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with: { channel: stable, cache: true }
+      - name: Compila
+        run: cd app && flutter build macos --release
+      - name: Pacchetto
+        run: |
+          APP=$(ls -d app/build/macos/Build/Products/Release/*.app | head -1)
+          ditto -c -k --keepParent "$APP" Veglio-Mac.zip
+      - uses: actions/upload-artifact@v4
+        with: { name: Veglio-Mac, path: Veglio-Mac.zip, if-no-files-found: error }
+
+  ios:
+    name: iPhone (solo compilazione, senza firma)
+    needs: prove
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with: { channel: stable, cache: true }
+      - name: Compila senza firma
+        run: cd app && flutter build ios --release --no-codesign
+
+  release:
+    name: Pubblica la release
+    if: startsWith(github.ref, 'refs/tags/app-v')
+    needs: [android, windows, macos, ios]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with: { path: out, merge-multiple: true }
+      - name: Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" out/* --repo "$GITHUB_REPOSITORY" --latest=false \
+            --title "App Vegl-IO ${GITHUB_REF_NAME#app-v}" \
+            --notes "App per Android, Windows e Mac. Istruzioni nel README, sezione App."

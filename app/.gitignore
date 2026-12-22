@@ -14,3 +14,20 @@ ios/Pods/
 macos/Flutter/ephemeral/
 macos/Pods/
 windows/flutter/ephemeral/
+
+# file rigenerati a ogni compilazione
+**/ephemeral/
+android/.gradle/
+android/gradlew
+android/gradlew.bat
+android/gradle/wrapper/gradle-wrapper.jar
+android/app/src/main/java/io/flutter/plugins/GeneratedPluginRegistrant.java
+ios/Flutter/flutter_export_environment.sh
+ios/Flutter/App.framework
+ios/Flutter/Flutter.framework
+ios/Flutter/Flutter.podspec
+ios/Runner/GeneratedPluginRegistrant.*
+**/xcuserdata/
+**/DerivedData/
+.flutter-plugins-dependencies
+.metadata
