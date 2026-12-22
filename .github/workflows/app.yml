@@ -81,6 +81,11 @@ jobs:
       - name: Compila APK
         run: cd app && flutter build apk --release
       - run: cp app/build/app/outputs/flutter-apk/app-release.apk Veglio-Android.apk
+      - name: Chiave che firma l'APK
+        run: |
+          rm -f app/android/app/veglio.p12 app/android/key.properties
+          BT=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
+          "$BT/apksigner" verify --print-certs Veglio-Android.apk | grep -E "DN|SHA-256"
       - name: Abilita l'emulatore
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
