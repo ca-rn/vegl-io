@@ -215,6 +215,10 @@ class ShiftTask extends TaskHandler {
           unawaited(Notify.instance.chat('${msg['author'] ?? ''}', text.isEmpty ? 'Foto' : text));
         }
         unawaited(_tick(refresh: true));
+      // la centrale ha inviato, cambiato o tolto dei turni di questa guardia
+      case 'guard_rota':
+        unawaited(Notify.instance.rota());
+        unawaited(_tick(refresh: true));
     }
   }
 

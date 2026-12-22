@@ -9,6 +9,7 @@ import 'screens/chat.dart';
 import 'screens/home.dart';
 import 'screens/job.dart';
 import 'screens/login.dart';
+import 'screens/rota.dart';
 import 'service.dart';
 
 Future<void> main() async {
@@ -85,6 +86,8 @@ class _GuardAppState extends State<GuardApp> with WidgetsBindingObserver {
       final id = int.tryParse(what);
       if (what == chatPayload) {
         _nav.currentState?.push(MaterialPageRoute(builder: (_) => ChatScreen(g: g)));
+      } else if (what == rotaPayload) {
+        _nav.currentState?.push(MaterialPageRoute(builder: (_) => RotaScreen(g: g)));
       } else if (id != null) {
         _nav.currentState?.push(MaterialPageRoute(builder: (_) => JobScreen(g: g, jobId: id)));
       }

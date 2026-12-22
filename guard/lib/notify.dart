@@ -12,6 +12,8 @@ const _chatChannel = 'chat';
 const chatId = 900000003;
 const chatPayload = 'chat';
 const problemId = 900000002;
+const rotaId = 900000004;
+const rotaPayload = 'turni';
 
 class Notify {
   Notify._();
@@ -149,4 +151,22 @@ class Notify {
   }
 
   Future<void> clearChat() => cancel(chatId);
+
+  /// La centrale ha inviato o cambiato i turni: toccandola si aprono «I miei turni».
+  Future<void> rota() async {
+    await init();
+    await _plugin.show(
+      id: rotaId,
+      title: 'Turni aggiornati',
+      body: 'Turni nuovi o cambiati: aprili per vederli.',
+      notificationDetails: const NotificationDetails(
+        android: AndroidNotificationDetails(_chatChannel, 'Messaggi dalla centrale',
+            importance: Importance.high, priority: Priority.high),
+        iOS: DarwinNotificationDetails(presentAlert: true, presentSound: true, presentBanner: true),
+      ),
+      payload: rotaPayload,
+    );
+  }
+
+  Future<void> clearRota() => cancel(rotaId);
 }

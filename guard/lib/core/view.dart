@@ -7,7 +7,7 @@ import 'package:crypto/crypto.dart';
 import 'queue.dart';
 
 /// Versione dell'interfaccia delle guardie che questa app sa usare.
-const guardApi = 2;
+const guardApi = 3;
 
 String _s(Object? v) => v == null ? '' : '$v';
 int _i(Object? v) => v is int ? v : int.tryParse('$v') ?? 0;
@@ -163,6 +163,19 @@ class Run {
   Set<int> get donePoints => scans.map((s) => _i(s['point_id'])).toSet();
 }
 
+/// Un turno pianificato dalla centrale e inviato alla guardia.
+class RotaShift {
+  RotaShift(this.raw);
+  final Map<String, dynamic> raw;
+  int get id => _i(raw['id']);
+  DateTime? get start => parseTime(raw['start_at']);
+  DateTime? get end => parseTime(raw['end_at']);
+  String get place => _s(raw['place']);
+  String get notes => _s(raw['notes']);
+  bool get seen => raw['seen_at'] != null;
+  bool nowIn(DateTime now) => start != null && end != null && !now.isBefore(start!) && now.isBefore(end!);
+}
+
 class GuardView {
   GuardView({
     required this.state,
@@ -193,6 +206,15 @@ class GuardView {
   List<Map<String, dynamic>> get chat => _l(state['chat']);
   int get chatUnread => _i(state['chat_unread']);
   String get centerName => _s(state['center_name']);
+
+  /// I turni inviati dalla centrale, dal più vicino; quelli già finiti non si mostrano.
+  List<RotaShift> get rota {
+    final now = DateTime.now();
+    return _l(state['rota']).map(RotaShift.new).where((r) => r.end == null || r.end!.isAfter(now)).toList()
+      ..sort((a, b) => (a.start ?? now).compareTo(b.start ?? now));
+  }
+
+  int get rotaUnseen => rota.where((r) => !r.seen).length;
   List<Job> get openJobs => jobs.where((j) => j.endedAt == null).toList();
   Round? roundById(int id) => rounds.where((r) => r.id == id).firstOrNull;
 

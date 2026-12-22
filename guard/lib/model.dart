@@ -378,6 +378,23 @@ class Guard extends ChangeNotifier {
     }
   }
 
+  /// La guardia ha aperto i suoi turni: la sala vede «visto».
+  Future<void> rotaSeen() async {
+    final ids = [for (final r in view?.rota ?? const <RotaShift>[]) if (!r.seen) r.id];
+    if (ids.isEmpty) return;
+    try {
+      await api?.send('POST', '/api/guard/rota/seen', body: {'ids': ids});
+      final now = DateTime.now().toUtc().toIso8601String();
+      for (final r in view?.rota ?? const <RotaShift>[]) {
+        r.raw['seen_at'] ??= now;
+      }
+      unawaited(Notify.instance.clearRota());
+      notifyListeners();
+    } catch (_) {
+      // senza rete: si riprova alla prossima apertura
+    }
+  }
+
   /// La guardia ha letto i messaggi della sala.
   Future<void> readChat() async {
     unawaited(Notify.instance.clearChat());

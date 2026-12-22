@@ -6,6 +6,7 @@ import '../core/view.dart';
 import '../model.dart';
 import 'chat.dart';
 import 'job.dart';
+import 'rota.dart';
 import 'run.dart';
 import 'widgets.dart';
 
@@ -69,6 +70,20 @@ class HomeScreen extends StatelessWidget {
                     : 'Scrivi alla sala o manda una foto dal posto'),
                 trailing: const Icon(Icons.chevron_right),
                 onTap: () => _chat(context),
+              ),
+            ),
+            Card(
+              margin: const EdgeInsets.only(top: 10),
+              child: ListTile(
+                leading: Badge(
+                  isLabelVisible: v.rotaUnseen > 0,
+                  label: const Text('Nuovi'),
+                  child: const Icon(Icons.calendar_month_outlined, color: C.accent),
+                ),
+                title: const Text('I miei turni'),
+                subtitle: Text(nextShiftText(v.rota)),
+                trailing: const Icon(Icons.chevron_right),
+                onTap: () => Navigator.push(context, MaterialPageRoute(builder: (_) => RotaScreen(g: g))),
               ),
             ),
             if (v.openJobs.isNotEmpty) ...[
