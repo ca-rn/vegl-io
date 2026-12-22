@@ -30,6 +30,7 @@ import time
 from datetime import date, datetime, timedelta, timezone
 from datetime import time as dtime
 from pathlib import Path
+from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from aiohttp import WSMsgType, web
@@ -1125,6 +1126,16 @@ def bad(msg: str, status: int = 400):
     return web.json_response({"error": msg}, status=status)
 
 
+def map_tiles_ok(url: str) -> bool:
+    """Servizio di mappe accettabile: https, un host semplice (niente credenziali o porte strane) e {z} {x} {y}."""
+    try:
+        u = urlsplit(url or "")
+    except ValueError:
+        return False
+    host_ok = bool(re.fullmatch(r"[A-Za-z0-9.-]+(:\d{1,5})?", u.netloc or ""))
+    return u.scheme == "https" and host_ok and all(p in (u.path + "?" + u.query) for p in ("{z}", "{x}", "{y}"))
+
+
 def public_user(u: dict) -> dict:
     out = {k: u.get(k) for k in ("id", "username", "full_name", "role", "enabled", "created_at", "last_login")}
     out["perms"] = list(u.get("perms") or [])
@@ -1222,6 +1233,11 @@ def make_app(rx: Centrale, cfg: Config) -> web.Application:
         h = request.headers.get("Authorization", "")
         return h[7:].strip() if h.lower().startswith("bearer ") else ""
 
+    def tile_origin() -> str:
+        """Origine del servizio di mappe, l'unica fuori dal sito da cui la pagina può caricare immagini."""
+        u = urlsplit(rx.settings.get("map_tiles") or notify.DEFAULTS["map_tiles"])
+        return f"https://{u.netloc}" if map_tiles_ok(u.geturl()) else ""
+
     def headers_for(resp, request, path):
         resp.headers.setdefault("X-Content-Type-Options", "nosniff")
         resp.headers.setdefault("X-Frame-Options", "DENY")
@@ -1229,7 +1245,7 @@ def make_app(rx: Centrale, cfg: Config) -> web.Application:
         resp.headers.setdefault("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
         resp.headers.setdefault(
             "Content-Security-Policy",
-            "default-src 'self'; img-src 'self' data:; connect-src 'self' ws: wss:; frame-ancestors 'none'")
+            f"default-src 'self'; img-src 'self' data: {tile_origin()}; connect-src 'self' ws: wss:; frame-ancestors 'none'")
         if path.startswith("/api/") or path in ("/", "/login", "/sinottico"):
             resp.headers.setdefault("Cache-Control", "no-store")
         if is_https(request):
@@ -2674,7 +2690,9 @@ def make_app(rx: Centrale, cfg: Config) -> web.Application:
                             run=store.open_run(g["id"]) if full else None,
                             connected=any(i.get("uid") == g["id"] for i in rx.clients.values())))
         return web.json_response({"guards": out, "position_seconds": rx.setting_int("guard_position_seconds", 10),
-                                  "positions": full})
+                                  "positions": full,
+                                  "map": {"tiles": rx.settings.get("map_tiles") or notify.DEFAULTS["map_tiles"],
+                                          "attribution": rx.settings.get("map_attribution") or "© OpenStreetMap"}})
 
     @need("guards.manage")
     async def guard_track(request):
@@ -3225,6 +3243,13 @@ def make_app(rx: Centrale, cfg: Config) -> web.Application:
                 return bad("Fuso orario non valido (es. Europe/Rome)")
         if "center_name" in vals:
             vals["center_name"] = vals["center_name"][:80]
+        if "map_tiles" in vals:
+            vals["map_tiles"] = vals["map_tiles"] or notify.DEFAULTS["map_tiles"]
+            if not map_tiles_ok(vals["map_tiles"]):
+                return bad("Servizio di mappe: indirizzo https:// con {z}, {x} e {y}, ad esempio "
+                           "https://tile.openstreetmap.org/{z}/{x}/{y}.png")
+        if "map_attribution" in vals:
+            vals["map_attribution"] = vals["map_attribution"][:200] or notify.DEFAULTS["map_attribution"]
         if "patrols" in vals:
             vals["patrols"] = "\n".join(p.strip()[:80] for p in vals["patrols"].splitlines() if p.strip())[:4000]
         store.set_settings(vals)

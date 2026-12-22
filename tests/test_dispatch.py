@@ -173,3 +173,27 @@ class DispatchTest(AioHTTPTestCase):
                                  description="Guasto", category="fault", zone="1")
         self.rx.auto_dispatch(f)
         self.assertEqual(self.open_dispatches(), [])
+
+    # ------------------------------------------------------------------ mappa
+    async def test_map_tiles_setting_and_page_permissions(self):
+        await self.as_sala()
+        r = await self.client.get("/api/guards")
+        self.assertEqual(r.status, 200)
+        self.assertIn("img-src 'self' data: https://tile.openstreetmap.org;", r.headers["Content-Security-Policy"])
+        d = await r.json()
+        self.assertEqual(d["map"]["tiles"], "https://tile.openstreetmap.org/{z}/{x}/{y}.png")
+        # un servizio non valido non passa e non entra nei permessi della pagina
+        self.store.create_user("admin", auth.hash_password("password-admin"), "admin", "Admin")
+        await self.client.post("/api/logout", headers=H)
+        r = await self.client.post("/api/login", json={"username": "admin", "password": "password-admin"}, headers=H)
+        self.assertEqual(r.status, 200, await r.text())
+        for bad_url in ("http://tiles.example.org/{z}/{x}/{y}.png", "https://tiles.example.org/mappa.png",
+                        "https://a@tiles.example.org/{z}/{x}/{y}.png", "https://x.org; script-src *;/{z}/{x}/{y}"):
+            r = await self.client.put("/api/settings", json={"map_tiles": bad_url}, headers=H)
+            self.assertEqual(r.status, 400, bad_url)
+        r = await self.client.put("/api/settings", json={"map_tiles": "https://tiles.example.org/v1/{z}/{x}/{y}.png?k=1",
+                                                          "map_attribution": "© Esempio"}, headers=H)
+        self.assertEqual(r.status, 200, await r.text())
+        r = await self.client.get("/api/guards")
+        self.assertIn("img-src 'self' data: https://tiles.example.org;", r.headers["Content-Security-Policy"])
+        self.assertEqual((await r.json())["map"]["attribution"], "© Esempio")

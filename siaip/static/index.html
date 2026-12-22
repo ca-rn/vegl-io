@@ -47,6 +47,10 @@
       <svg viewBox="0 0 24 24"><path d="M12 3 4.5 6v5.5c0 4.6 3.2 8.3 7.5 9.5 4.3-1.2 7.5-4.9 7.5-9.5V6z"/><path d="m9 12 2 2 4-4"/></svg>
       <span>Guardie</span><b id="guardAlertCount" class="count hidden">0</b>
     </button>
+    <button class="tab hidden" data-perm="guards.manage" data-view="map" data-tip="Mappa di guardie e impianti" aria-label="Mappa">
+      <svg viewBox="0 0 24 24"><path d="M12 21s-6.5-5.6-6.5-11a6.5 6.5 0 0 1 13 0c0 5.4-6.5 11-6.5 11z"/><circle cx="12" cy="10" r="2.4"/></svg>
+      <span>Mappa</span>
+    </button>
     <button class="tab hidden" data-perm="reports" data-view="report" data-tip="Report e statistiche" aria-label="Report">
       <svg viewBox="0 0 24 24"><path d="M3 3v18h18"/><path d="M8 16v-3M12.5 16V9M17 16V6"/></svg>
       <span>Report</span>
@@ -184,6 +188,25 @@
       <ul id="unregList" class="accounts"></ul>
     </section>
 
+    <!-- ================= mappa ================= -->
+    <section id="view-map" class="view view-map">
+      <div class="map-wrap">
+        <div id="mapBox" class="map-box" tabindex="0" aria-label="Mappa delle guardie e degli impianti"></div>
+        <aside class="map-side">
+          <div class="map-legend small">
+            <span><i class="lg lg-free"></i>Libera</span><span><i class="lg lg-busy"></i>Impegnata</span>
+            <span><i class="lg lg-site"></i>Impianto</span><span><i class="lg lg-alarm"></i>In allarme</span>
+          </div>
+          <label class="check small"><input type="checkbox" id="mapSites" checked> Mostra gli impianti</label>
+          <div id="mapInfo" class="map-info hidden"></div>
+          <h4 class="map-h">Guardie in servizio</h4>
+          <ul id="mapGuards" class="map-list"></ul>
+          <p id="mapNote" class="muted small"></p>
+          <p class="muted small">Il cerchio intorno alla guardia è la precisione del telefono: la guardia è lì dentro. Una guardia sbiadita non manda la posizione da più di un minuto.</p>
+        </aside>
+      </div>
+    </section>
+
     <!-- ================= guardie ================= -->
     <section id="view-guards" class="view">
       <div class="toolbar">
@@ -278,6 +301,12 @@
           <label>Se non lo accetta entro (minuti), passa alla successiva<input name="auto_dispatch_accept_minutes" class="input" type="number" min="1" max="30"></label>
           <div id="autoCats" class="span2 checks"></div>
           <p class="span2 muted small">Sceglie tra le guardie con l'app, in servizio, senza un altro intervento e con una posizione di meno di 10 minuti. La distanza è in linea d'aria. Vale solo per gli impianti con la posizione nella scheda, mai per impianti in test o allarmi arrivati in ritardo, e non se l'impianto ha già una pattuglia. Dopo 3 guardie che non accettano decide la sala.</p>
+        </fieldset>
+        <fieldset class="grid">
+          <legend>Mappa delle guardie</legend>
+          <label class="span2">Servizio di mappe<input name="map_tiles" class="input mono" spellcheck="false" placeholder="https://tile.openstreetmap.org/{z}/{x}/{y}.png"></label>
+          <label class="span2">Attribuzione da mostrare sulla mappa<input name="map_attribution" class="input" placeholder="© OpenStreetMap"></label>
+          <p class="span2 muted small">Di serie le mappe di OpenStreetMap, gratuite per un uso moderato: per una sala con molti monitor sempre accesi usa un servizio a pagamento (indirizzo https con {z}, {x} e {y}) e scrivi la sua attribuzione. Il browser scarica solo le immagini delle mappe; posizioni e nomi delle guardie non escono dal server.</p>
         </fieldset>
         <fieldset class="grid">
           <legend>Telegram</legend>
@@ -819,6 +848,7 @@
 </div>
 
 <div id="toast" class="toast hidden" role="status"></div>
+<script src="/static/mappa.js"></script>
 <script src="/static/app.js"></script>
 </body>
 </html>

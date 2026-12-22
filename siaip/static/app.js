@@ -41,6 +41,7 @@ const VIEW_INFO = {
   all: ["Registro eventi", "Tutto quello che arriva dalle centrali"],
   customers: ["Impianti", "Clienti, zone, partizioni e stato in tempo reale"],
   guards: ["Guardie", "Chi è in servizio, dove si trova e i giri ronda"],
+  map: ["Mappa", "Guardie e impianti in tempo reale"],
   report: ["Report", "Statistiche, esiti e tempi di intervento"],
   admin: ["Gestione", "Utenti e gruppi, ricevitori, backup e sicurezza"],
 };
@@ -2201,6 +2202,7 @@ function connect() {
       const g = (state.guards || []).find((x) => x.id === msg.user_id);
       if (g) { g.position = msg.pos; if (state.view === "guards") renderGuards(); }
       if (state.incident) loadNearest(false);
+      onGuardPos(msg);
     }
     else if (msg.type === "round_run") { scheduleGuards(); scheduleRounds(); }
     else if (msg.type === "notices") onNotices(msg.account);
@@ -2250,8 +2252,10 @@ async function loadGuards() {
   const d = await api("/api/guards");
   state.guards = d.guards || [];
   state.guardPositions = !!d.positions;
+  state.mapCfg = d.map || {};
   state.guardEvery = d.position_seconds || 10;
   renderGuards();
+  if (state.view === "map") renderMap();
   if (state.incident) renderIncidentDispatches();
 }
 async function loadRounds() {
@@ -2576,6 +2580,152 @@ function renderGuardPick(open) {
   loadNearest(false);
 }
 
+/* ------------------------------------------------------------------ mappa di guardie e impianti */
+// la mappa (mappa.js) si crea alla prima apertura della vista; i dati sono quelli di «Guardie» e «Impianti»
+function openMap() {
+  if (!state.mapCfg) {
+    if (!can("guards.manage")) return;
+    loadGuards().then(openMap).catch((e) => toast(e.message)); return; }
+  if (!state.map) {
+    const m = state.mapCfg || {};
+    state.map = new TileMap($("#mapBox"), {
+      tiles: m.tiles || "https://tile.openstreetmap.org/{z}/{x}/{y}.png",
+      attribution: m.attribution || "© OpenStreetMap",
+      onSelect: (id) => { state.mapSel = id; if (!id) state.mapTrack = null; renderMap(); },
+      onFit: () => fitMap(true),
+    });
+  }
+  loadGuards().then(() => { if (!state.mapFitted) fitMap(false); }).catch((e) => toast(e.message));
+  clearInterval(state.mapTimer);
+  // ogni 5 secondi ridisegna: l'età delle posizioni cambia anche se non arriva niente
+  state.mapTimer = setInterval(() => { if (state.view === "map") renderMap(); else clearInterval(state.mapTimer); }, 5000);
+  renderMap();
+}
+
+function mapGuards() {
+  if (!state.guardPositions) return [];
+  return (state.guards || []).filter((g) => g.position && g.position.lat != null && (g.shift || g.jobs?.length));
+}
+function mapSites() {
+  return (state.customers || []).filter((c) => c.lat != null && c.lon != null && c.lat !== "" && c.lon !== "");
+}
+// impianti con un allarme da gestire (il più grave per primo)
+function mapAlarms() {
+  const by = new Map();
+  for (const e of sortedPending()) if (!by.has(e.account)) by.set(e.account, e);
+  return by;
+}
+const guardStale = (g) => (Date.now() - new Date(g.position.at)) / 1000 > Math.max(60, (state.guardEvery || 10) * 6);
+
+function fitMap(always) {
+  if (!state.map) return;
+  const pts = mapGuards().map((g) => g.position);
+  if ($("#mapSites").checked) pts.push(...mapSites().map((c) => ({ lat: Number(c.lat), lon: Number(c.lon) })));
+  if (state.map.fit(pts, 16)) state.mapFitted = true;
+  else if (always) toast("Ancora nessuna guardia o impianto con la posizione");
+}
+
+function renderMap() {
+  if (!state.map || state.view !== "map") return;
+  const guards = mapGuards(), alarms = mapAlarms();
+  const sites = $("#mapSites").checked ? mapSites() : [];
+  const markers = [], circles = [], lines = [];
+  for (const c of sites) {
+    const a = alarms.get(c.account);
+    markers.push({ id: `c${c.id}`, lat: Number(c.lat), lon: Number(c.lon),
+      cls: `mk-site${a ? " alarm" : ""}${c.status?.state === "offline" ? " offline" : ""}${state.mapSel === `c${c.id}` ? " sel" : ""}`,
+      label: a || state.mapSel === `c${c.id}` ? c.name : "",
+      title: `${c.name} (${c.account})${a ? ` · ${CAT_LABEL[a.category] || a.category}` : ""}` });
+  }
+  for (const g of guards) {
+    const st = guardStatus(g), p = g.position, sel = state.mapSel === `g${g.id}`;
+    const stale = guardStale(g);
+    if (p.acc) circles.push({ lat: p.lat, lon: p.lon, m: p.acc, cls: `${st.cls}${stale ? " stale" : ""}` });
+    markers.push({ id: `g${g.id}`, lat: p.lat, lon: p.lon,
+      cls: `mk-guard g-${st.cls}${stale ? " stale" : ""}${sel ? " sel" : ""}`,
+      label: initials(g.name), title: `${g.name} · ${st.txt} · posizione ${ago(p.at)}` });
+  }
+  const t = state.mapTrack;
+  if (t && t.pts.length > 1) lines.push({ pts: t.pts.map((q) => [q.lat, q.lon]), cls: "track" });
+  // segnaposto delle guardie sopra quelli degli impianti, quello selezionato sopra tutti
+  markers.sort((a, b) => (a.id[0] === "g") - (b.id[0] === "g") || a.cls.includes(" sel") - b.cls.includes(" sel"));
+  state.map.setLayers({ markers, circles, lines });
+  renderMapSide(guards, alarms);
+}
+
+function renderMapSide(guards, alarms) {
+  $("#mapGuards").innerHTML = guards.length ? guards.map((g) => {
+    const st = guardStatus(g), p = g.position;
+    return `<li><button type="button" class="map-row g-${st.cls}${state.mapSel === `g${g.id}` ? " sel" : ""}" data-sel="g${g.id}">
+      <i class="dot"></i><b>${esc(g.name)}</b><span>${esc(st.txt)}</span>
+      <small class="${guardStale(g) ? "warn-txt" : "muted"}">${esc(ago(p.at))}${p.acc ? ` · ±${Math.round(p.acc)} m` : ""}</small></button></li>`;
+  }).join("") : `<li class="empty small">${state.guardPositions
+    ? "Nessuna guardia in servizio con la posizione. La guardia la manda dall'app quando inizia il servizio."
+    : "Le posizioni delle guardie sono visibili solo a chi segue tutti gli impianti."}</li>`;
+  const missing = (state.customers || []).length - mapSites().length;
+  $("#mapNote").textContent = missing > 0
+    ? `${missing} ${missing === 1 ? "impianto non ha" : "impianti non hanno"} la posizione: aggiungila nella scheda dell'impianto (Latitudine e Longitudine) o arriva da sola quando una guardia segna «Sul posto».`
+    : "";
+  const info = $("#mapInfo"), sel = state.mapSel || "";
+  const g = sel[0] === "g" && guards.find((x) => `g${x.id}` === sel);
+  const c = sel[0] === "c" && (state.customers || []).find((x) => `c${x.id}` === sel);
+  info.classList.toggle("hidden", !g && !c);
+  if (g) {
+    const st = guardStatus(g), p = g.position;
+    info.innerHTML = `<h4>${esc(g.name)}</h4><p>${esc(st.txt)}</p>
+      <p class="muted small">Posizione ${esc(ago(p.at))}${p.acc ? `, precisione ±${Math.round(p.acc)} m` : ""}${p.speed ? ` · ${Math.round(p.speed * 3.6)} km/h` : ""}${p.battery != null ? ` · batteria ${Math.round(p.battery)}%` : ""}</p>
+      <div class="row-btns"><button type="button" class="btn small" data-mact="track">${state.mapTrack?.gid === g.id ? "Nascondi il percorso" : "Percorso delle ultime 2 ore"}</button>
+      <button type="button" class="btn ghost small" data-mact="chat">Chat</button>
+      <button type="button" class="btn ghost small" data-mact="center">Centra</button></div>`;
+  } else if (c) {
+    const a = alarms.get(c.account);
+    info.innerHTML = `<h4>${esc(c.name)}</h4><p class="muted small">${esc([c.account, c.address, c.city].filter(Boolean).join(" · "))}</p>
+      ${a ? `<p class="warn-txt">${esc(CAT_LABEL[a.category] || a.category)} · ${esc(a.description || "")}</p>` : `<p class="muted small">${esc(statusLine(c.status))}</p>`}
+      <div class="row-btns">${a ? `<button type="button" class="btn primary small" data-mact="incident" data-ev="${a.id}">Gestisci l'allarme</button>` : ""}
+      <button type="button" class="btn ghost small" data-mact="customer">Scheda dell'impianto</button></div>`;
+  }
+}
+
+async function toggleTrack(g) {
+  if (state.mapTrack?.gid === g.id) { state.mapTrack = null; renderMap(); return; }
+  const since = new Date(Date.now() - 2 * 3600e3).toISOString().slice(0, 19);
+  const d = await api(`/api/guards/${g.id}/track?since=${encodeURIComponent(since)}`);
+  state.mapTrack = { gid: g.id, pts: d.points || [] };
+  if (state.mapTrack.pts.length < 2) toast("Nessun percorso nelle ultime 2 ore");
+  renderMap();
+}
+
+// posizione nuova di una guardia dal canale in tempo reale
+function onGuardPos(msg) {
+  const t = state.mapTrack;
+  if (t && t.gid === msg.user_id && msg.pos) t.pts.push(msg.pos);
+  if (state.view === "map" && !state.mapRaf) {
+    state.mapRaf = requestAnimationFrame(() => { state.mapRaf = 0; renderMap(); });
+  }
+}
+
+$("#mapSites").addEventListener("change", renderMap);
+$("#mapGuards").addEventListener("click", (ev) => {
+  const b = ev.target.closest("[data-sel]");
+  if (!b) return;
+  state.mapSel = b.dataset.sel;
+  const g = mapGuards().find((x) => `g${x.id}` === state.mapSel);
+  if (g) state.map.setView(g.position.lat, g.position.lon, Math.max(state.map.z, 15));
+  renderMap();
+});
+$("#mapInfo").addEventListener("click", (ev) => {
+  const b = ev.target.closest("[data-mact]");
+  if (!b) return;
+  const id = Number((state.mapSel || "").slice(1));
+  const g = (state.guards || []).find((x) => x.id === id);
+  const act = b.dataset.mact;
+  if (act === "track" && g) toggleTrack(g).catch((e) => toast(e.message));
+  else if (act === "chat" && g) openChat(g.id);
+  else if (act === "center" && g?.position) state.map.setView(g.position.lat, g.position.lon, Math.max(state.map.z, 16));
+  else if (act === "incident") openIncident(Number(b.dataset.ev));
+  else if (act === "customer") openCustomer(id);
+});
+
 function showView(name) {
   if (!document.getElementById("view-" + name)) name = "home";
   state.view = name;
@@ -2587,6 +2737,7 @@ function showView(name) {
   if (name === "home") { renderHome(); renderCalendar(); }
   if (name === "admin") showSub(document.querySelector(".subtab.active").dataset.sub);
   if (name === "report" && !$("#repList").children.length) runReport();
+  if (name === "map") openMap();
   if (name === "guards") { loadGuards().catch((e) => toast(e.message)); loadRounds().catch((e) => toast(e.message)); }
   sessionStorage.setItem("view", name);
 }

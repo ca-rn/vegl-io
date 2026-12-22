@@ -57,6 +57,9 @@ DEFAULTS = {
     "auto_dispatch": False,
     "auto_dispatch_categories": ["alarm", "panic", "fire"],
     "auto_dispatch_accept_minutes": 3,   # se non lo accetta entro questo tempo passa alla successiva
+    # mappa delle guardie nel pannello: servizio di tasselli (deve essere https con {z} {x} {y}) e la sua attribuzione
+    "map_tiles": "https://tile.openstreetmap.org/{z}/{x}/{y}.png",
+    "map_attribution": "© OpenStreetMap",
 }
 SECRET_KEYS = ("telegram_token", "smtp_password")
 
