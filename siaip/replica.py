@@ -99,6 +99,8 @@ class Replica:
             async with s.get(self.url + "/api/replica/status", headers=self._headers(),
                              ssl=None if self.verify_tls else False, timeout=aiohttp.ClientTimeout(total=10)) as r:
                 if r.status == 401:
+                    # il principale risponde, rifiuta solo la chiave: è vivo, la riserva non deve subentrare
+                    self.last_ok = time.monotonic()
                     self.last_error = "chiave della riserva non valida (rigenerala nel principale)"
                     return None
                 if r.status != 200:

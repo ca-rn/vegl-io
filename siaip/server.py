@@ -10,6 +10,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import csv
+import functools
 import gzip
 import hashlib
 import hmac
@@ -48,6 +49,9 @@ mimetypes.add_type("application/manifest+json", ".webmanifest")
 STATIC = Path(__file__).parent / "static"
 COOKIE = "siaip_session"
 MONITOR_COOKIE = "siaip_monitor"
+# modifiche dopo le quali le connessioni in tempo reale già aperte vanno ricontrollate
+REVALIDATE_PATHS = ("/api/logout", "/api/me/", "/api/users", "/api/groups", "/api/monitors", "/api/restore",
+                    "/api/backups")
 ACCOUNT_RE = re.compile(r"^[0-9A-F]{1,16}$")
 SYSTEM_ACCOUNT = "SISTEMA"            # eventi della centrale stessa: ricevitori, nodo di riserva
 ZONE_TYPES = ("", "furto", "perimetrale", "volumetrica", "24h", "incendio", "gas", "allagamento",
@@ -119,6 +123,25 @@ class Config:
         self.import_accounts = c.get("account", [])
 
 
+class SafeCsv:
+    """CSV per Excel con «;». Il testo che arriva da fuori (nomi impianti, descrizioni, note, nomi utente)
+    se inizia con = + - @ verrebbe preso da Excel per una formula: gli si antepone un apostrofo."""
+
+    RISKY = ("=", "+", "-", "@", "\t", "\r")
+
+    def __init__(self, buf):
+        self.w = csv.writer(buf, delimiter=";")
+
+    @classmethod
+    def cell(cls, v):
+        if isinstance(v, str) and v.startswith(cls.RISKY):
+            return "'" + v
+        return v
+
+    def writerow(self, row):
+        self.w.writerow([self.cell(v) for v in row])
+
+
 def parse_iso(s: str | None) -> datetime | None:
     if not s:
         return None
@@ -139,6 +162,7 @@ class Centrale:
         self.cfg, self.store = cfg, store
         self.clients: dict[web.WebSocketResponse, dict] = {}   # pagine degli operatori -> chi è collegato
         self.watchers: set[web.WebSocketResponse] = set()     # sinottici in sola visione
+        self.watcher_tokens: dict[web.WebSocketResponse, str | None] = {}   # sinottico -> chiave del monitor
         self.tz = timezone.utc
         self.offline: set[str] = set()
         self.rx_offline: set[int] = set()
@@ -300,7 +324,8 @@ class Centrale:
 
     def _local_sink(self, item: dict):
         item["uid"] = "local-" + secrets.token_hex(8)
-        self.ingest([item], None)
+        if not self.ingest([item], None):          # non salvato: il ricevitore integrato risponde NAK
+            raise RuntimeError("messaggio non salvato nella centrale")
 
     def _local_seen(self, account: str, remote: str, at: str):
         self.ingest_seen({account: [at, remote]})
@@ -355,33 +380,54 @@ class Centrale:
             remote = str(it.get("remote") or "")[:80]
             msg_id = str(it.get("msg_id") or "")
             ids: list[int] = []
-            self.touch(acc, remote, at)
-            if msg_id in ("SIA-DCS", "ADM-CID"):
-                ext = [str(x)[:500] for x in (it.get("extended") or [])][:20]
-                key = hashlib.sha1(f"{acc}|{msg_id}|{it.get('seq')}|{it.get('data')}|{'|'.join(ext)}".encode()).hexdigest()
-                if self.store.ingest_key_seen(key, at):
-                    log.info("messaggio %s seq %s già ricevuto da un altro ricevitore (%s): ignorato",
-                             acc, it.get("seq"), rx_name)
-                else:
-                    ids = self.process_item(it, acc, at, remote, rx_name, ext)
-            self.store.mark_ingested(uid, ids)
-            if ids and self.replica is not None and it.get("via") != "riserva":
-                self.store.add_handover(uid, {k: v for k, v in it.items() if k != "handled"}, ids)
+            key = None
+            handover = None
+            try:
+                self.touch(acc, remote, at)
+                if msg_id in ("SIA-DCS", "ADM-CID"):
+                    ext = [str(x)[:500] for x in (it.get("extended") or [])][:20]
+                    key = hashlib.sha1(
+                        f"{acc}|{msg_id}|{it.get('seq')}|{it.get('data')}|{'|'.join(ext)}".encode()).hexdigest()
+                    if self.store.ingest_key_recent(key, at):
+                        log.info("messaggio %s seq %s già ricevuto da un altro ricevitore (%s): ignorato",
+                                 acc, it.get("seq"), rx_name)
+                        key = None
+                    else:
+                        ids = self.process_item(it, acc, at, remote, rx_name, ext, from_replica=bool(
+                            src and src.get("kind") == "replica"))
+                if ids and self.replica is not None and it.get("via") != "riserva":
+                    handover = {k: v for k, v in it.items() if k != "handled"}
+                # "già ricevuto" si registra solo insieme agli eventi salvati: se il salvataggio fallisce il
+                # messaggio resta nella coda del ricevitore e al nuovo tentativo viene elaborato davvero
+                self.store.finish_ingest(uid, ids, key=key, at=at, handover=handover)
+            except Exception:          # noqa: BLE001 - un messaggio che non si salva non blocca gli altri
+                log.exception("messaggio %s di %s non salvato: resta in coda al ricevitore %s", uid, acc, rx_name)
+                continue
+            if handover is not None:
                 self.replica.kick.set()
             accepted.append(uid)
         if accepted:
             self.schedule_accounts()
         return accepted
 
-    def process_item(self, it: dict, acc: str, at: str, remote: str, rx_name: str, ext: list[str]) -> list[int]:
+    MAX_EVENTS_PER_MESSAGE = 64      # un messaggio SIA ne porta pochi: oltre è un messaggio costruito ad arte
+
+    def process_item(self, it: dict, acc: str, at: str, remote: str, rx_name: str, ext: list[str],
+                     from_replica: bool = False) -> list[int]:
         cust = self.customers.get(acc)
         msg_id = str(it.get("msg_id"))
         ids = []
-        for ev in codes.decode(msg_id, str(it.get("data") or "")[:2000], ext):
+        evs = codes.decode(msg_id, str(it.get("data") or "")[:2000], ext)
+        if len(evs) > self.MAX_EVENTS_PER_MESSAGE:
+            log.warning("messaggio di %s con %d eventi: registro solo i primi %d", acc, len(evs),
+                        self.MAX_EVENTS_PER_MESSAGE)
+            evs = evs[:self.MAX_EVENTS_PER_MESSAGE]
+        for ev in evs:
             ids.append(self._save(acc, ev, cust, panel_time=it.get("panel_time"), protocol=msg_id,
                                   seq=str(it.get("seq") or "")[:8], remote=remote, raw=str(it.get("raw") or "")[:4000],
                                   received_at=at, rx=rx_name))
-        handled = it.get("handled")
+        # la gestione già fatta (presa in carico, chiusura) arriva solo dal nodo di riserva, mai da un ricevitore
+        handled = it.get("handled") if from_replica else None
         if isinstance(handled, list) and handled:
             for eid, h in zip(ids, handled):
                 if isinstance(h, dict):
@@ -435,6 +481,16 @@ class Centrale:
             user=user_txt, text=ev.text, remote=remote, raw=raw, rx=rx,
             in_test=1 if self.in_test(account) else 0,
         )
+        # da qui l'allarme è salvato: un errore negli effetti successivi (stato inserito, notifiche, schermate)
+        # non deve far rifiutare il messaggio, altrimenti la ritrasmissione lo salverebbe una seconda volta
+        try:
+            self._after_save(row, account, ev, cust, zone, area, area_name, user_txt, received_at, rx)
+        except Exception:                   # noqa: BLE001
+            log.exception("allarme %s salvato, ma il suo aggiornamento non è riuscito", row["id"])
+        return row["id"]
+
+    def _after_save(self, row: dict, account: str, ev: codes.Event, cust: dict | None, zone: str, area: str,
+                    area_name: str, user_txt: str, received_at: str, rx: str) -> None:
         late = (datetime.now(timezone.utc) - parse_iso(received_at)).total_seconds() > 60
         log.info("EVENTO %s [%s] %s zona=%s area=%s via %s%s%s", row["site"], ev.code, ev.description, zone, ev.area,
                  rx, " (in test)" if row["in_test"] else "", " (consegnato in ritardo)" if late else "")
@@ -462,7 +518,6 @@ class Centrale:
             if why:
                 self._synthetic(account, "OFH", why, "schedule", zone=zone, area=area,
                                 area_name=area_name, user=user_txt)
-        return row["id"]
 
     def _synthetic(self, account: str, code: str, desc: str, cat: str, **extra):
         cust = self.customers.get(account)
@@ -678,60 +733,67 @@ class Centrale:
         loop.call_later(0.5, fire)
 
     async def supervision_loop(self):
-        last_purge = 0.0
-        last_backup = time.time() - 86400 + 300     # primo backup 5 minuti dopo l'avvio
+        st = {"purge": 0.0, "backup": time.time() - 86400 + 300}     # primo backup 5 minuti dopo l'avvio
         while True:
             await asyncio.sleep(30)
-            if self.cfg.rx_mode == "integrato":
-                r = self.local_row()
-                if r:
-                    self.store.receiver_seen(r["id"], "interno", self.local_status())
-            # sulla riserva in attesa i controlli li fa il principale; all'avvio si aspetta che i ricevitori
-            # consegnino i messaggi rimasti in coda prima di dichiarare le centrali non in linea
-            if self.writable and time.monotonic() - self.started_mono > 120:
-                for a in self.account_status():
-                    if a["state"] == "offline" and a["account"] not in self.offline:
-                        self.offline.add(a["account"])
-                        self._synthetic(a["account"], "SUP", "Centrale non in linea (supervisione scaduta)", "fault")
-                try:
-                    self.check_receivers()
-                except (sqlite3.Error, ValueError, TypeError) as e:
-                    log.error("controllo ricevitori: %s", e)
-            if self.writable:
-                # fine della modalità test
-                for acc, c in self.customers.items():
-                    if c["test_until"] and c["test_until"] <= datetime.now(timezone.utc):
-                        self.store.set_test_until(c["id"], None)
-                        c["test_until"] = None
-                        self._synthetic(acc, "TEND", "Fine modalità test", "info")
-                try:
-                    self.check_escalation()
-                    self.check_schedules()
-                except (sqlite3.Error, ValueError, KeyError) as e:
-                    log.error("controlli periodici: %s", e)
-            self.push_accounts()
-            if time.time() - last_purge > 86400:
-                last_purge = time.time()
-                if self.writable:
-                    try:
-                        self.daily_security()
-                    except sqlite3.Error as e:
-                        log.error("controlli di sicurezza: %s", e)
-                n = self.store.purge(self.cfg.keep_days, int(self.settings.get("audit_keep_days") or 730))
-                if n:
-                    log.info("eliminati %d eventi più vecchi di %d giorni", n, self.cfg.keep_days)
-                m = self.smtp.delete_orphans()
-                if m:
-                    log.info("eliminate %d immagini di eventi cancellati", m)
-            if time.time() - last_backup > 86400:
-                last_backup = time.time()
-                await self.backup()
+            try:
+                await self._supervision_tick(st)
+            except Exception:      # noqa: BLE001 - un errore non deve fermare supervisione, solleciti e backup
+                log.exception("controlli periodici: errore, riprovo tra 30 secondi")
 
-    async def backup(self) -> str | None:
+    async def _supervision_tick(self, st: dict):
+        self.revalidate_clients()          # sessioni scadute o inattive: le pagine aperte vengono scollegate
+        if self.cfg.rx_mode == "integrato":
+            r = self.local_row()
+            if r:
+                self.store.receiver_seen(r["id"], "interno", self.local_status())
+        # sulla riserva in attesa i controlli li fa il principale; all'avvio si aspetta che i ricevitori
+        # consegnino i messaggi rimasti in coda prima di dichiarare le centrali non in linea
+        if self.writable and time.monotonic() - self.started_mono > 120:
+            for a in self.account_status():
+                if a["state"] == "offline" and a["account"] not in self.offline:
+                    self.offline.add(a["account"])
+                    self._synthetic(a["account"], "SUP", "Centrale non in linea (supervisione scaduta)", "fault")
+            try:
+                self.check_receivers()
+            except (sqlite3.Error, ValueError, TypeError) as e:
+                log.error("controllo ricevitori: %s", e)
+        if self.writable:
+            # fine della modalità test
+            for acc, c in self.customers.items():
+                if c["test_until"] and c["test_until"] <= datetime.now(timezone.utc):
+                    self.store.set_test_until(c["id"], None)
+                    c["test_until"] = None
+                    self._synthetic(acc, "TEND", "Fine modalità test", "info")
+            try:
+                self.check_escalation()
+                self.check_schedules()
+            except (sqlite3.Error, ValueError, KeyError) as e:
+                log.error("controlli periodici: %s", e)
+        self.push_accounts()
+        if time.time() - st["purge"] > 86400:
+            st["purge"] = time.time()
+            if self.writable:
+                try:
+                    self.daily_security()
+                except sqlite3.Error as e:
+                    log.error("controlli di sicurezza: %s", e)
+            n = self.store.purge(self.cfg.keep_days, int(self.settings.get("audit_keep_days") or 730))
+            if n:
+                log.info("eliminati %d eventi più vecchi di %d giorni", n, self.cfg.keep_days)
+            m = self.smtp.delete_orphans()
+            if m:
+                log.info("eliminate %d immagini di eventi cancellati", m)
+        if time.time() - st["backup"] > 86400:
+            st["backup"] = time.time()
+            await self.backup()
+
+    async def backup(self, protect: Path | None = None) -> str | None:
         try:
             keep = int(self.settings.get("backup_keep") or 14)
             loop = asyncio.get_running_loop()
-            path = await loop.run_in_executor(None, self.store.backup, self.cfg.backup_dir, keep)
+            path = await loop.run_in_executor(None, functools.partial(
+                self.store.backup, self.cfg.backup_dir, keep, protect=str(protect) if protect else None))
             await loop.run_in_executor(None, catalog, Path(path), True)
             log.info("backup creato: %s", path)
             return path
@@ -756,13 +818,36 @@ class Centrale:
             return msg if msg.get("account") in sc else None
         return msg
 
+    EVENT_MSGS = ("event", "update", "note", "dispatch", "notices", "journal", "journal_deleted")
+
+    def revalidate_clients(self):
+        """Ricontrolla le connessioni aperte: chi è uscito, è stato disattivato o ha perso i permessi viene
+        scollegato; chi è rimasto riceve da subito solo ciò che i permessi attuali gli consentono."""
+        # l'inattività non conta: chi guarda soltanto la sala operativa non deve perdere gli allarmi in arrivo
+        for ws, info in list(self.clients.items()):
+            u = self.store.session_peek(info["sid"]) if info.get("sid") else None
+            if u is None:
+                info["revoked"] = True
+                self.spawn(ws.close(code=4001, message=b"sessione terminata"))
+                continue
+            info["perms"] = set(u.get("perms") or [])
+            info["scope"] = set(u["accounts"]) if u.get("accounts") else None
+        for ws, th in list(self.watcher_tokens.items()):
+            if th and not self.store.monitor_active(th):
+                self.watchers.discard(ws)
+                self.spawn(ws.close(code=4001, message=b"monitor revocato"))
+
     def broadcast(self, msg: dict):
         data = json.dumps(msg)
         for ws, info in list(self.clients.items()):
             if ws.closed:
                 self.clients.pop(ws, None)
                 continue
+            if info.get("revoked"):
+                continue
             if msg.get("type") == "incident" and "security" not in info.get("perms", ()):
+                continue
+            if msg.get("type") in self.EVENT_MSGS and "events.view" not in info.get("perms", ()):
                 continue
             sc = info.get("scope")
             if sc is None:
@@ -855,6 +940,8 @@ def make_app(rx: Centrale, cfg: Config) -> web.Application:
     store = rx.store
     throttle = auth.Throttle()
     throttle_user = auth.Throttle(max_fail=8, window=900, block=900)
+    # codici della doppia verifica sbagliati, per utente e per IP: non si azzera rifacendo l'accesso con la password
+    throttle_2fa = auth.Throttle(max_fail=10, window=900, block=900)
     tickets: dict[str, dict] = {}           # accesso in due passi (password, poi codice)
     pending_totp: dict[int, tuple[str, float]] = {}
 
@@ -1014,6 +1101,8 @@ def make_app(rx: Centrale, cfg: Config) -> web.Application:
         resp = await handler(request)
         if resp.prepared:          # websocket / file già inviati
             return resp
+        if request.method != "GET" and path.startswith(REVALIDATE_PATHS) and resp.status < 400:
+            rx.revalidate_clients()        # uscita, utente/gruppo/monitor cambiato: le connessioni aperte si adeguano
         return headers_for(resp, request, path)
 
     def needs_mfa(u: dict) -> bool:
@@ -1191,18 +1280,33 @@ def make_app(rx: Centrale, cfg: Config) -> web.Application:
         if not u or not u["enabled"]:
             return bad("Utente non attivo", 401)
         code = str(d.get("code", "")).strip()
+        ukey, ikey = f"u{u['id']}", f"ip:{ip}"
+        if throttle_2fa.is_blocked(ukey) or throttle_2fa.is_blocked(ikey):
+            tickets.pop(str(d.get("ticket")), None)
+            return bad("Troppi codici sbagliati: riprova tra 15 minuti", 429)
         t["tries"] += 1
         if t["tries"] > 6:
             tickets.pop(str(d.get("ticket")), None)
             throttle_user.fail(u["username"].lower())
             return bad("Troppi codici sbagliati: rifai l'accesso", 429)
+
+        async def wrong(msg: str):
+            # contato subito (prima di qualsiasi attesa), così anche le richieste in parallelo si fermano
+            throttle_2fa.fail(ukey)
+            throttle_2fa.fail(ikey)
+            store.audit(u["username"], ip, "2fa_errato")
+            if throttle_2fa.is_blocked(ukey):
+                rx.security_event(f"2fa-{u['id']}", f"Codici di doppia verifica sbagliati per {u['username']}",
+                                  "accesso_non_autorizzato", "alta", f"ultimo tentativo da {ip}")
+            await asyncio.sleep(0.5)
+            return bad(msg, 401)
+
         if t["mode"] == "setup":
             if not t["secret"]:
                 return bad("Prima inquadra il codice QR")
             step = auth.totp_verify(t["secret"], code)
             if not step:
-                store.audit(u["username"], ip, "2fa_errato")
-                return bad("Codice non valido: controlla l'ora del telefono e riprova", 401)
+                return await wrong("Codice non valido: controlla l'ora del telefono e riprova")
             codes_ = auth.recovery_codes()
             store.update_user(u["id"], totp_secret=t["secret"], totp_enabled=1, totp_last=step,
                               recovery=[auth.recovery_hash(c) for c in codes_])
@@ -1213,18 +1317,15 @@ def make_app(rx: Centrale, cfg: Config) -> web.Application:
         if re.fullmatch(r"\d{6}", code.replace(" ", "")):
             step = auth.totp_verify(u.get("totp_secret") or "", code, int(u.get("totp_last") or 0))
             if not step:
-                store.audit(u["username"], ip, "2fa_errato")
-                await asyncio.sleep(0.5)
-                return bad("Codice non valido o già usato", 401)
+                return await wrong("Codice non valido o già usato")
             store.update_user(u["id"], totp_last=step)
         elif store.use_recovery_code(u["id"], code):
             store.audit(u["username"], ip, "2fa_codice_recupero", f"ne restano {store.recovery_left(u['id'])}")
         else:
-            store.audit(u["username"], ip, "2fa_errato")
-            await asyncio.sleep(0.5)
-            return bad("Codice non valido", 401)
+            return await wrong("Codice non valido")
         tickets.pop(str(d.get("ticket")), None)
         throttle_user.ok(u["username"].lower())
+        throttle_2fa.ok(ukey)
         return start_session(request, u)
 
     async def logout(request):
@@ -1574,7 +1675,7 @@ def make_app(rx: Centrale, cfg: Config) -> web.Application:
     async def report_csv(request):
         rows = report_rows(request)
         buf = io.StringIO()
-        w = csv.writer(buf, delimiter=";")
+        w = SafeCsv(buf)
         w.writerow(["ID", "Ricevuto (UTC)", "Account", "Cliente", "Tipo", "Codice", "Evento", "Area", "Zona",
                     "Nome zona", "Utente", "Test", "Preso da", "Preso alle", "Chiuso da", "Chiuso alle", "Esito",
                     "Ricevitore"])
@@ -1960,6 +2061,27 @@ def make_app(rx: Centrale, cfg: Config) -> web.Application:
         g = store.get_group(gid) if gid else None
         return bool(g and g["key"] == "admin")
 
+    def within(request, perms, accounts, admin: bool) -> bool:
+        """Chi gestisce utenti e gruppi non può dare (né togliere a chi li ha) permessi o impianti che non ha:
+        altrimenti il solo permesso «utenti» varrebbe quanto essere amministratore."""
+        me = request[USER_KEY]
+        if me.get("role") == "admin":
+            return True
+        if admin or not set(perms or []) <= set(me.get("perms") or []):
+            return False
+        sc = scope(request)
+        accs = {str(a).strip().upper() for a in accounts or []}
+        return sc is None or (bool(accs) and accs <= sc)      # nessun impianto indicato = tutti gli impianti
+
+    def group_ok(request, gid) -> bool:
+        g = store.get_group(gid) if gid else None
+        return bool(g) and within(request, g["perms"], g["accounts"], g["key"] == "admin")
+
+    def user_ok(request, u: dict) -> bool:
+        return within(request, u.get("perms"), u.get("accounts"), u.get("role") == "admin")
+
+    NOT_YOURS = "Non puoi gestire utenti o gruppi con permessi o impianti che tu non hai"
+
     @need("users")
     async def user_create(request):
         d = await body(request)
@@ -1971,8 +2093,8 @@ def make_app(rx: Centrale, cfg: Config) -> web.Application:
         gid, err = group_from(d)
         if err:
             return bad(err)
-        if is_admin_group(gid) and "users" not in request[USER_KEY]["perms"]:
-            return bad("Operazione non permessa", 403)
+        if not group_ok(request, gid):
+            return bad(NOT_YOURS, 403)
         err = pw_err(str(d.get("password", "")), username)
         if err:
             return bad(err)
@@ -1988,6 +2110,8 @@ def make_app(rx: Centrale, cfg: Config) -> web.Application:
         u = store.get_user(uid)
         if not u:
             return bad("Utente non trovato", 404)
+        if not user_ok(request, u):
+            return bad(NOT_YOURS, 403)
         d = await body(request)
         f = {}
         if "full_name" in d:
@@ -1996,6 +2120,8 @@ def make_app(rx: Centrale, cfg: Config) -> web.Application:
             gid, err = group_from(d)
             if err:
                 return bad(err)
+            if not group_ok(request, gid):
+                return bad(NOT_YOURS, 403)
             f["group_id"] = gid
         if "enabled" in d:
             f["enabled"] = 1 if d["enabled"] else 0
@@ -2009,6 +2135,9 @@ def make_app(rx: Centrale, cfg: Config) -> web.Application:
         if losing_admin and store.count_admins() <= 1:
             return bad("Deve restare almeno un amministratore attivo")
         store.update_user(uid, **f)
+        if "pw_hash" in f:                   # password cambiata dall'amministratore: fuori dalle altre sessioni
+            mine = auth.token_hash(request.cookies.get(COOKIE, "")) if uid == request[USER_KEY]["id"] else None
+            store.end_sessions(uid, keep=mine)
         audit(request, "utente_modificato", f"{u['username']} " + ",".join(k for k in f if k != "pw_hash")
               + (" password" if "pw_hash" in f else ""))
         return web.json_response(public_user(store.get_user(uid)))
@@ -2021,6 +2150,8 @@ def make_app(rx: Centrale, cfg: Config) -> web.Application:
             return bad("Utente non trovato", 404)
         if uid == request[USER_KEY]["id"]:
             return bad("Non puoi eliminare il tuo utente")
+        if not user_ok(request, u):
+            return bad(NOT_YOURS, 403)
         if u["role"] == "admin" and u["enabled"] and store.count_admins() <= 1:
             return bad("Deve restare almeno un amministratore attivo")
         store.delete_user(uid)
@@ -2032,6 +2163,8 @@ def make_app(rx: Centrale, cfg: Config) -> web.Application:
         u = store.get_user(int(request.match_info["id"]))
         if not u:
             return bad("Utente non trovato", 404)
+        if not user_ok(request, u):
+            return bad(NOT_YOURS, 403)
         store.update_user(u["id"], totp_enabled=0, totp_secret=None, recovery=[])
         audit(request, "2fa_azzerata", u["username"])
         return web.json_response({"ok": True})
@@ -2057,6 +2190,8 @@ def make_app(rx: Centrale, cfg: Config) -> web.Application:
         g, err = validate_group(await body(request), None)
         if err:
             return bad(err)
+        if not within(request, g["perms"], g["accounts"], False):
+            return bad(NOT_YOURS, 403)
         gid = store.save_group(g)
         audit(request, "gruppo_creato", g["name"])
         return web.json_response(store.get_group(gid))
@@ -2067,12 +2202,16 @@ def make_app(rx: Centrale, cfg: Config) -> web.Application:
         old = store.get_group(gid)
         if not old:
             return bad("Gruppo non trovato", 404)
+        if not group_ok(request, gid):
+            return bad(NOT_YOURS, 403)
         d = await body(request)
         if old["key"] == "admin":            # gli amministratori hanno sempre tutto: si cambiano nome e 2FA
             d = dict(d, perms=auth.PERM_KEYS, accounts=[])
         g, err = validate_group(d, gid)
         if err:
             return bad(err)
+        if not within(request, g["perms"], g["accounts"], old["key"] == "admin"):
+            return bad(NOT_YOURS, 403)
         store.save_group(g, gid)
         audit(request, "gruppo_modificato", f"{g['name']}: {len(g['perms'])} permessi"
               + (f", {len(g['accounts'])} impianti" if g["accounts"] else ", tutti gli impianti")
@@ -2087,6 +2226,8 @@ def make_app(rx: Centrale, cfg: Config) -> web.Application:
             return bad("Gruppo non trovato", 404)
         if g["key"] == "admin":
             return bad("Il gruppo Amministratori non si può eliminare")
+        if not group_ok(request, gid):
+            return bad(NOT_YOURS, 403)
         if store.users_of_group(gid):
             return bad("Nel gruppo ci sono ancora utenti: spostali prima in un altro gruppo")
         store.delete_group(gid)
@@ -2293,7 +2434,8 @@ def make_app(rx: Centrale, cfg: Config) -> web.Application:
         info = await loop.run_in_executor(None, catalog, f, True)
         if not info["ok"]:
             return bad(f"Backup non utilizzabile: {info['error']}")
-        safety = await rx.backup()          # prima si salva lo stato attuale, per poter tornare indietro
+        # prima si salva lo stato attuale, per poter tornare indietro; la rotazione non tocca la copia scelta
+        safety = await rx.backup(protect=f)
         if not safety:
             return bad("Non riesco a salvare lo stato attuale: ripristino annullato", 500)
         try:
@@ -2716,7 +2858,7 @@ def make_app(rx: Centrale, cfg: Config) -> web.Application:
         rows = store.list_audit(limit=200000, user=request.query.get("user") or None,
                                 since=day_start(request.query.get("from")), until=day_start(request.query.get("to"), 1))
         buf = io.StringIO()
-        w = csv.writer(buf, delimiter=";")
+        w = SafeCsv(buf)
         w.writerow(["N.", "Quando (UTC)", "Utente", "Indirizzo", "Azione", "Dettaglio", "Impronta precedente", "Impronta"])
         for r in reversed(rows):
             w.writerow([r["id"], r["at"], r["user"], r["ip"], r["action"], r["detail"], r.get("prev_hash") or "",
@@ -2738,7 +2880,7 @@ def make_app(rx: Centrale, cfg: Config) -> web.Application:
                 rx.settings.get("mfa_privileged", True) and r["privileged"]))
         if request.query.get("format") == "csv":
             buf = io.StringIO()
-            w = csv.writer(buf, delimiter=";")
+            w = SafeCsv(buf)
             w.writerow(["Utente", "Nome", "Gruppo", "Attivo", "Amministrazione", "Doppia verifica", "Impianti visibili",
                         "Ultimo accesso", "Giorni dall'ultimo accesso", "Password cambiata", "Sessioni aperte",
                         "Permessi"])
@@ -2916,10 +3058,15 @@ def make_app(rx: Centrale, cfg: Config) -> web.Application:
         await ws.prepare(request)
         u = request[USER_KEY]
         if u["role"] == "monitor":
+            mtok = request.cookies.get(MONITOR_COOKIE, "")
             rx.watchers.add(ws)
+            # solo se è entrato con la sua chiave (non per indirizzo fidato con un cookie vecchio)
+            rx.watcher_tokens[ws] = auth.token_hash(mtok) if mtok and u.get("monitor_id") else None
         else:
+            tok = request.cookies.get(COOKIE, "")
+            # sid: la connessione si chiude se la sessione termina o l'utente cambia (vedi revalidate_clients)
             rx.clients[ws] = {"username": u["username"], "full_name": u.get("full_name") or "", "scope": scope(request),
-                              "perms": set(u.get("perms") or [])}
+                              "perms": set(u.get("perms") or []), "sid": auth.token_hash(tok) if tok else None}
             await ws.send_json({"type": "accounts", "accounts": scoped_status(request)})
             rx.push_presence()
         try:
@@ -2928,6 +3075,7 @@ def make_app(rx: Centrale, cfg: Config) -> web.Application:
                     break
         finally:
             rx.watchers.discard(ws)
+            rx.watcher_tokens.pop(ws, None)
             if rx.clients.pop(ws, None) is not None:
                 rx.push_presence()
         return ws

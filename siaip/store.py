@@ -358,7 +358,9 @@ class Store:
         self.db = sqlite3.connect(path, check_same_thread=False, timeout=10)
         self.db.row_factory = sqlite3.Row
         self.db.execute("PRAGMA journal_mode=WAL")
-        self.db.execute("PRAGMA synchronous=NORMAL")      # con WAL è sicuro e molto più veloce
+        # FULL: un evento confermato al ricevitore (che lo toglie dalla sua coda) resta anche dopo un'interruzione
+        # di corrente; con NORMAL l'ultima transazione potrebbe andare persa
+        self.db.execute("PRAGMA synchronous=FULL")
         self.db.execute("PRAGMA temp_store=MEMORY")
         self.db.execute("PRAGMA foreign_keys=ON")
         self._prepare()
@@ -1072,6 +1074,25 @@ class Store:
                 self.db.execute("UPDATE sessions SET last_seen=? WHERE token_hash=?", (now_iso(), token_hash))
         return self._with_group(u)
 
+    def session_peek(self, token_hash: str, idle_minutes: int = 0) -> dict | None:
+        """Come session_user ma senza segnare attività: serve a ricontrollare le connessioni aperte
+        (una pagina lasciata aperta non deve tenere viva la sessione)."""
+        r = self.db.execute(
+            "SELECT u.*, s.last_seen AS s_last_seen FROM sessions s JOIN web_users u ON u.id=s.user_id "
+            "WHERE s.token_hash=? AND s.expires_at > ? AND u.enabled=1", (token_hash, now_iso())).fetchone()
+        if not r:
+            return None
+        u = dict(r)
+        seen = u.pop("s_last_seen", None)
+        cutoff = (datetime.now(timezone.utc) - timedelta(minutes=idle_minutes)).isoformat()
+        if idle_minutes and seen and seen < cutoff:
+            return None
+        return self._with_group(u)
+
+    def monitor_active(self, token_hash: str) -> bool:
+        return self.db.execute("SELECT 1 FROM monitors WHERE token_hash=? AND enabled=1",
+                               (token_hash,)).fetchone() is not None
+
     def delete_session(self, token_hash: str) -> None:
         with self.lock, self.db:
             self.db.execute("DELETE FROM sessions WHERE token_hash=?", (token_hash,))
@@ -1198,31 +1219,32 @@ class Store:
     def ingested(self, uid: str) -> bool:
         return self.db.execute("SELECT 1 FROM ingested WHERE uid=?", (uid,)).fetchone() is not None
 
-    def mark_ingested(self, uid: str, event_ids: list[int]) -> None:
-        with self.lock, self.db:
-            self.db.execute("INSERT OR IGNORE INTO ingested(uid,at,event_ids) VALUES(?,?,?)",
-                            (uid, now_iso(), ",".join(map(str, event_ids))))
+    def ingest_key_recent(self, key: str, at: str, window_s: int = 600) -> bool:
+        """True se lo stesso messaggio (stessa centrale, numero e contenuto) è già stato registrato, arrivato
+        da un altro ricevitore, entro `window_s` secondi. Solo lettura: si registra con finish_ingest."""
+        r = self.db.execute("SELECT at FROM ingest_keys WHERE key=?", (key,)).fetchone()
+        if not r:
+            return False
+        try:
+            a, b = datetime.fromisoformat(r[0]), datetime.fromisoformat(at)
+        except ValueError:
+            return False
+        return abs((a - b).total_seconds()) <= window_s
 
-    def ingest_key_seen(self, key: str, at: str, window_s: int = 600) -> bool:
-        """True se lo stesso messaggio (stessa centrale, numero e contenuto) è già arrivato da un altro
-        ricevitore entro `window_s` secondi; altrimenti lo registra."""
+    def finish_ingest(self, uid: str, event_ids: list[int], key: str | None = None, at: str | None = None,
+                      handover: dict | None = None) -> None:
+        """In un'unica transazione: messaggio consegnato (uid), contenuto già visto (key) e, sul nodo di riserva,
+        copia da restituire al principale. Si chiama solo dopo aver salvato gli eventi."""
+        ids = ",".join(map(str, event_ids))
         with self.lock, self.db:
-            r = self.db.execute("SELECT at FROM ingest_keys WHERE key=?", (key,)).fetchone()
-            if r:
-                try:
-                    a, b = datetime.fromisoformat(r[0]), datetime.fromisoformat(at)
-                    if abs((a - b).total_seconds()) <= window_s:
-                        return True
-                except ValueError:
-                    pass
-            self.db.execute("INSERT OR REPLACE INTO ingest_keys(key,at) VALUES(?,?)", (key, at))
-        return False
+            if key:
+                self.db.execute("INSERT OR REPLACE INTO ingest_keys(key,at) VALUES(?,?)", (key, at or now_iso()))
+            self.db.execute("INSERT OR IGNORE INTO ingested(uid,at,event_ids) VALUES(?,?,?)", (uid, now_iso(), ids))
+            if handover is not None:
+                self.db.execute("INSERT OR IGNORE INTO handover(uid,item,event_ids,created_at) VALUES(?,?,?,?)",
+                                (uid, json.dumps(handover), ids, now_iso()))
 
     # ---- riserva: messaggi ricevuti mentre il principale era irraggiungibile
-    def add_handover(self, uid: str, item: dict, event_ids: list[int]) -> None:
-        with self.lock, self.db:
-            self.db.execute("INSERT OR IGNORE INTO handover(uid,item,event_ids,created_at) VALUES(?,?,?,?)",
-                            (uid, json.dumps(item), ",".join(map(str, event_ids)), now_iso()))
 
     def list_handover(self, limit: int = 200) -> list[dict]:
         out = []
@@ -1377,8 +1399,9 @@ class Store:
             name = d / f"{base}-{n}.db"
         return name
 
-    def backup(self, folder: str, keep: int = 14, prefix: str = "siaip") -> str:
-        """Copia coerente del database (API di backup SQLite) e rotazione delle copie vecchie."""
+    def backup(self, folder: str, keep: int = 14, prefix: str = "siaip", protect: str | None = None) -> str:
+        """Copia coerente del database (API di backup SQLite) e rotazione delle copie vecchie.
+        `protect`: copia da non cancellare mai nella rotazione (quella che si sta per ripristinare)."""
         d = Path(folder)
         d.mkdir(parents=True, exist_ok=True)
         name = self.free_name(d, prefix)
@@ -1389,7 +1412,9 @@ class Store:
         finally:
             dst.close()
         if prefix == "siaip":
-            files = sorted(d.glob("siaip-*.db"), key=lambda f: (f.stat().st_mtime, f.name))
+            keep_safe = Path(protect).resolve() if protect else None
+            files = sorted((f for f in d.glob("siaip-*.db") if f.resolve() != keep_safe),
+                           key=lambda f: (f.stat().st_mtime, f.name))
             for old in files[:-keep]:
                 old.unlink(missing_ok=True)
                 Path(str(old) + ".json").unlink(missing_ok=True)

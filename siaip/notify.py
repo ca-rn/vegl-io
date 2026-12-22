@@ -107,7 +107,7 @@ async def send_telegram(token: str, chats: list[str], text: str) -> list[str]:
                     if r.status != 200:
                         d = await r.json(content_type=None)
                         errors.append(f"Telegram chat {chat}: {d.get('description', r.status)}")
-            except (aiohttp.ClientError, asyncio.TimeoutError) as e:
+            except (aiohttp.ClientError, asyncio.TimeoutError, ValueError) as e:   # ValueError: risposta non JSON
                 errors.append(f"Telegram: {e.__class__.__name__}")
     return errors
 

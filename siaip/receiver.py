@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import hashlib
 import json
 import logging
 import os
@@ -39,6 +40,8 @@ from . import __version__, dc09
 
 log = logging.getLogger("siaip.rx")
 HANDLED_IDS = ("SIA-DCS", "ADM-CID", "NULL")
+MAX_FRAME = 4096              # un frame SIA DC-09 vero sta in poche centinaia di byte
+BATCH_BYTES = 1_000_000       # ogni consegna alla centrale resta ben sotto il suo limite di 4 MB
 
 
 def now_iso() -> str:
@@ -136,7 +139,7 @@ class FrameHandler:
         self.guard = Guard()
         self.keys: dict[str, bytes | None] = {}
         self.cfg = dict(DEFAULT_CONFIG)
-        self.recent: dict[tuple[str, str], float] = {}   # (account, seq) -> istante, ritrasmissioni
+        self.recent: dict[tuple[str, str, str], float] = {}   # (account, seq, contenuto) -> istante, ritrasmissioni
         self._last_prune = 0.0
 
     def configure(self, cfg: dict):
@@ -150,29 +153,38 @@ class FrameHandler:
                 keys[str(acc).upper()] = None
         self.keys = keys
 
-    def _reject(self, remote: str, why: str, text: str) -> bytes:
+    def _reject(self, remote: str, why: str, text: str, can_ban: bool = True) -> bytes:
         ip = ip_of(remote)
         s = self.guard.sources.get(ip)
         quiet = s is not None and s["bad"] > 5 and s["ok"] == 0      # non riempire il log con lo stesso apparato
         (log.debug if quiet else log.warning)("NAK a %s: %s | %r", remote, why, text[:120])
-        if self.guard.bad(ip, why, bool(self.cfg.get("ban_enabled", True))):
+        if self.guard.bad(ip, why, can_ban and bool(self.cfg.get("ban_enabled", True))):
             log.warning("IP %s bloccato per %d minuti: troppi dati non validi (%s)", ip, Guard.BAN_SECONDS // 60, why)
         return dc09.build_nak()
 
-    def handle(self, text: str, remote: str) -> bytes:
+    def handle(self, text: str, remote: str, can_ban: bool = True) -> bytes:
+        """can_ban=False per UDP: il mittente di un datagramma si falsifica facilmente, quindi un UDP non valido
+        non deve poter bloccare l'indirizzo di una centrale vera."""
+        if len(text) > MAX_FRAME:
+            return self._reject(remote, f"frame troppo lungo ({len(text)} byte)", text, can_ban)
         try:
             frame = dc09.parse_frame(text, self.keys)
         except dc09.DC09Error as e:
-            return self._reject(remote, str(e), text)
+            return self._reject(remote, str(e), text, can_ban)
         registered = frame.account in self.keys
         if not registered and not self.cfg.get("accept_unknown", True):
-            return self._reject(remote, f"account {frame.account} non registrato", text)
+            return self._reject(remote, f"account {frame.account} non registrato", text, can_ban)
         key = self.keys.get(frame.account)
+        if key and not frame.encrypted:
+            # con la chiave AES configurata un messaggio in chiaro (anche la supervisione) può essere falso
+            return self._reject(remote, f"messaggio in chiaro per l'account {frame.account}, che usa la cifratura",
+                                text, can_ban)
         skew_max = int(self.cfg.get("max_skew") or 0)
         if skew_max and frame.panel_time:
             skew = (frame.panel_time - datetime.now(timezone.utc)).total_seconds()
             if abs(skew) > skew_max:
-                return self._reject(remote, f"orario centrale {frame.account} fuori tolleranza ({skew:+.0f}s)", text)
+                return self._reject(remote, f"orario centrale {frame.account} fuori tolleranza ({skew:+.0f}s)", text,
+                                    can_ban)
         self.guard.ok(ip_of(remote), frame.account)
         if frame.msg_id not in HANDLED_IDS:
             log.info("ID messaggio non gestito %s da %s", frame.msg_id, frame.account)
@@ -187,9 +199,12 @@ class FrameHandler:
         if now - self._last_prune > 30:
             self.recent = {k: t for k, t in self.recent.items() if now - t < 120}
             self._last_prune = now
-        dup = (frame.account, frame.seq)
+        # ritrasmissione = stesso account, stesso numero e stesso contenuto: un allarme diverso che riusa il
+        # numero (centrale riavviata) passa
+        content = hashlib.sha1(f"{frame.msg_id}|{frame.data}|{'|'.join(frame.extended or [])}".encode()).hexdigest()
+        dup = (frame.account, frame.seq, content)
         if dup in self.recent and now - self.recent[dup] < 120:
-            log.info("ritrasmissione %s seq %s ignorata (ACK reinviato)", *dup)
+            log.info("ritrasmissione %s seq %s ignorata (ACK reinviato)", frame.account, frame.seq)
             self.seen(frame.account, remote, at)
             return dc09.build_ack(frame, key)
         item = {"received_at": at, "account": frame.account, "msg_id": frame.msg_id, "seq": frame.seq,
@@ -321,7 +336,7 @@ class UdpHandler(asyncio.DatagramProtocol):
         for line in data.split(b"\r"):
             text = line.decode("latin-1").lstrip("\n\x00 ")
             if text:
-                self.transport.sendto(self.h.handle(text, remote), addr)
+                self.transport.sendto(self.h.handle(text, remote, can_ban=False), addr)
 
 
 # --------------------------------------------------------------------------- coda su disco
@@ -360,8 +375,15 @@ class Spool:
             self.db.execute("INSERT INTO outbox(uid,item,created_at) VALUES(?,?,?)", (uid, json.dumps(item), now_iso()))
         return uid
 
-    def batch(self, n: int = 100) -> list[dict]:
-        return [json.loads(r[0]) for r in self.db.execute("SELECT item FROM outbox ORDER BY id LIMIT ?", (n,))]
+    def batch(self, n: int = 100, max_bytes: int = BATCH_BYTES) -> list[dict]:
+        """I più vecchi per primi, al massimo n e max_bytes (almeno uno, così la coda avanza sempre)."""
+        out, size = [], 0
+        for (raw,) in self.db.execute("SELECT item FROM outbox ORDER BY id LIMIT ?", (n,)):
+            if out and size + len(raw) > max_bytes:
+                break
+            out.append(json.loads(raw))
+            size += len(raw)
+        return out
 
     def done(self, uids: list[str]):
         with self.lock, self.db:
