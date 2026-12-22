@@ -33,38 +33,71 @@ def back():
 
 
 def tour(prefix: str, site: str, plant: str):
-    tab("Allarmi")
-    g.shot(f"{prefix}-1-allarmi.png")
-    g.tap(g.wait_for(re.escape(site), 30))
-    g.wait_for(r"Manda una guardia|Manda un.altra", 30)
-    time.sleep(2)
-    g.shot(f"{prefix}-2-allarme.png")
-    g.tap(g.wait_for(r"Manda una guardia|Manda un.altra", 30))
-    g.wait_for(r"pattuglia senza app", 30)
-    time.sleep(2)
-    g.shot(f"{prefix}-3-scegli-guardia.png")
-    g.hide_keyboard()
-    back()
-    scroll_down()
-    g.shot(f"{prefix}-4-allarme-sotto.png")
-    back()
-    tab("Guardie")
-    g.shot(f"{prefix}-5-guardie.png")
-    g.tap(g.wait_for(r"^Giri ronda", 20))
-    time.sleep(3)
-    g.shot(f"{prefix}-6-giri.png")
-    tab("Impianti")
-    g.shot(f"{prefix}-7-impianti.png")
-    g.tap(g.wait_for(re.escape(plant), 30))
-    time.sleep(4)
-    g.shot(f"{prefix}-8-impianto.png")
-    back()
-    tab("Eventi")
-    g.shot(f"{prefix}-9-eventi.png")
-    tab("Sistema")
-    g.shot(f"{prefix}-10-sistema.png")
-    scroll_down()
-    g.shot(f"{prefix}-11-sistema-sotto.png")
+    def alarm():
+        tab("Allarmi")
+        g.shot(f"{prefix}-1-allarmi.png")
+        g.tap(g.wait_for(re.escape(site), 30))
+        g.wait_for(r"Manda una guardia|Manda un.altra", 30)
+        time.sleep(2)
+        g.shot(f"{prefix}-2-allarme.png")
+
+    def choose():
+        g.tap(g.wait_for(r"Manda una guardia|Manda un.altra", 30))
+        g.wait_for(r"Chi mandi sul posto", 30)
+        time.sleep(2)
+        g.shot(f"{prefix}-3-scegli-guardia.png")
+        g.hide_keyboard()
+        back()
+        scroll_down()
+        g.shot(f"{prefix}-4-allarme-sotto.png")
+        back()
+
+    def guards():
+        tab("Guardie")
+        g.shot(f"{prefix}-5-guardie.png")
+        g.tap(g.wait_for(r"^Chat con ", 20))
+        g.wait_for(r"Scrivi a ", 20)
+        time.sleep(3)
+        g.shot(f"{prefix}-5b-chat-guardia.png")
+        g.hide_keyboard()
+        back()
+
+    def rounds():
+        tab("Guardie")
+        g.tap(g.wait_for(r"^Giri ronda", 20))
+        time.sleep(3)
+        g.shot(f"{prefix}-6-giri.png")
+
+    def plants():
+        tab("Impianti")
+        g.shot(f"{prefix}-7-impianti.png")
+        g.tap(g.wait_for(re.escape(plant), 30))
+        time.sleep(4)
+        g.shot(f"{prefix}-8-impianto.png")
+        back()
+
+    def events():
+        tab("Eventi")
+        g.shot(f"{prefix}-9-eventi.png")
+
+    def system():
+        tab("Sistema")
+        g.shot(f"{prefix}-10-sistema.png")
+        scroll_down()
+        g.shot(f"{prefix}-11-sistema-sotto.png")
+
+    # una schermata che non si apre non ferma il giro: si prende nota e si va avanti
+    for name, fn in (("allarme", alarm), ("scelta guardia", choose), ("guardie e chat", guards),
+                     ("giri ronda", rounds), ("impianti", plants), ("eventi", events), ("sistema", system)):
+        try:
+            fn()
+        except (SystemExit, Exception) as e:          # noqa: BLE001
+            FAILED.append(f"{prefix} · {name}: {e}")
+            g.shot(f"{prefix}-errore-{name.replace(' ', '-')}.png")
+            back()
+
+
+FAILED: list[str] = []
 
 
 def main():
@@ -79,6 +112,8 @@ def main():
 
     g.adb("wait-for-device")
     g.adb("shell", "settings", "put", "global", "hide_error_dialogs", "1")
+    # niente notifiche a comparsa sopra le schermate (le schermate devono mostrare l'app)
+    g.adb("shell", "settings", "put", "global", "heads_up_notifications_enabled", "0")
     print(g.adb("install", "-r", "-g", apk, timeout=300).strip())
     g.adb("reverse", "tcp:8099", "tcp:8099")
     # come se l'operatore avesse già detto sì a «lascia attiva l'app in secondo piano»
@@ -108,6 +143,8 @@ def main():
     finally:
         g.adb("shell", "wm", "size", "reset")
         g.adb("shell", "wm", "density", "reset")
+    if FAILED:
+        raise SystemExit("Schermate non riuscite:\n" + "\n".join(FAILED))
     print("SCHERMATE PRONTE")
 
 

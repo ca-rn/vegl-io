@@ -165,13 +165,17 @@ class _PickerState extends State<_Picker> {
               );
             }),
           const Divider(),
+          const Padding(
+            padding: EdgeInsets.fromLTRB(18, 8, 18, 0),
+            child: Text('Oppure una pattuglia senza app', style: TextStyle(color: C.muted)),
+          ),
           Padding(
-            padding: const EdgeInsets.fromLTRB(18, 8, 18, 18),
+            padding: const EdgeInsets.fromLTRB(18, 4, 18, 18),
             child: Row(children: [
               Expanded(
                 child: TextField(
                   controller: patrol,
-                  decoration: const InputDecoration(labelText: 'Oppure pattuglia senza app (nome, sigla o targa)'),
+                  decoration: const InputDecoration(labelText: 'Nome, sigla o targa'),
                   textInputAction: TextInputAction.send,
                   onSubmitted: (_) => _sendPatrol(),
                 ),

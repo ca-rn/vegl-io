@@ -64,7 +64,7 @@ def wait_for(pattern: str, timeout=60) -> dict:
                 tap(w)
                 continue
         for n in nodes:
-            if rx.search(n["text"]) or rx.search(n["desc"]):
+            if rx.search(n["text"]) or rx.search(n["desc"]) or rx.search(n.get("hint", "")):
                 return n
         time.sleep(2)
     shot("guardie-errore.png")
