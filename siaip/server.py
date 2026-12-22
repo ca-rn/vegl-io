@@ -55,7 +55,7 @@ MONITOR_COOKIE = "siaip_monitor"
 REVALIDATE_PATHS = ("/api/logout", "/api/me/", "/api/users", "/api/groups", "/api/monitors", "/api/restore",
                     "/api/backups")
 ACCOUNT_RE = re.compile(r"^[0-9A-F]{1,16}$")
-GUARD_API = 2                         # versione delle funzioni per l'app delle guardie (l'app la controlla)
+GUARD_API = 3                         # versione delle funzioni per l'app delle guardie (l'app la controlla)
 SYSTEM_ACCOUNT = "SISTEMA"            # eventi della centrale stessa: ricevitori, nodo di riserva
 ZONE_TYPES = ("", "furto", "perimetrale", "volumetrica", "24h", "incendio", "gas", "allagamento",
               "panico", "tecnica", "manomissione", "altro")
@@ -1021,7 +1021,7 @@ class Centrale:
 
     EVENT_MSGS = ("event", "update", "note", "dispatch", "notices", "journal", "journal_deleted")
     # posizioni e giri delle guardie: solo per chi le segue (mai al sinottico senza accesso)
-    GUARD_MSGS = ("guard_pos", "guards", "round_run", "chat")
+    GUARD_MSGS = ("guard_pos", "guards", "round_run", "chat", "rota")
 
     def revalidate_clients(self):
         """Ricontrolla le connessioni aperte: chi è uscito, è stato disattivato o ha perso i permessi viene
@@ -2319,6 +2319,7 @@ def make_app(rx: Centrale, cfg: Config) -> web.Application:
             "position_seconds_job": rx.setting_int("guard_position_seconds_job", 5),
             "chat": [chat_out(m, True) for m in store.chat_list(u["id"], limit=30)],
             "chat_unread": store.chat_unread(True, u["id"]).get(u["id"], 0),
+            "rota": rota_for_guard(u["id"]),
             "center_name": rx.settings.get("center_name", ""),
         })
 
@@ -2693,6 +2694,127 @@ def make_app(rx: Centrale, cfg: Config) -> web.Application:
                                   "positions": full,
                                   "map": {"tiles": rx.settings.get("map_tiles") or notify.DEFAULTS["map_tiles"],
                                           "attribution": rx.settings.get("map_attribution") or "© OpenStreetMap"}})
+
+    # ------------------------------------------------------------------ turni pianificati
+    def rota_span(a, b, max_days: int = 62) -> tuple[str, str] | None:
+        """Intervallo di date (ISO) valido e non troppo lungo, in UTC."""
+        s, e = store_parse_ts(a), store_parse_ts(b)
+        if not s or not e or e <= s or e - s > timedelta(days=max_days):
+            return None
+        return s.isoformat(timespec="seconds"), e.isoformat(timespec="seconds")
+
+    def rota_out(r: dict, names: dict) -> dict:
+        return dict(r, name=names.get(r["user_id"], "Utente non più guardia"))
+
+    def guard_names() -> dict:
+        return {g["id"]: g["full_name"] or g["username"] for g in store.guard_users()}
+
+    def push_rota(uids=()):
+        rx.broadcast({"type": "rota"})                       # alle altre sale aperte
+        for uid in set(uids):
+            rx.broadcast({"type": "guard_rota", "to": uid})  # all'app della guardia: rilegge i turni
+
+    @need("guards.manage")
+    async def rota_list(request):
+        span = rota_span(request.query.get("from"), request.query.get("to"))
+        if not span:
+            return bad("Periodo non valido (al massimo 62 giorni)")
+        names = guard_names()
+        return web.json_response({"shifts": [rota_out(r, names) for r in store.rota_list(*span)],
+                                  "guards": [{"id": k, "name": v} for k, v in names.items()]})
+
+    @need("guards.manage")
+    async def rota_save(request):
+        d = await body(request)
+        rid = int(request.match_info["id"]) if "id" in request.match_info else None
+        if rid and not store.rota_get(rid):
+            return bad("Turno non trovato", 404)
+        names = guard_names()
+        try:
+            uid = int(d.get("user_id"))
+        except (TypeError, ValueError):
+            uid = None
+        if uid not in names:
+            return bad("Scegli una guardia (utente attivo nel gruppo «Guardie»)")
+        s, e = store_parse_ts(d.get("start")), store_parse_ts(d.get("end"))
+        if not s or not e:
+            return bad("Inizio e fine del turno non validi")
+        if e <= s:
+            return bad("La fine del turno deve venire dopo l'inizio")
+        if e - s > timedelta(hours=24):
+            return bad("Un turno dura al massimo 24 ore")
+        now = datetime.now(timezone.utc)
+        if s < now - timedelta(days=62) or s > now + timedelta(days=400):
+            return bad("Data del turno troppo lontana")
+        start, end = s.isoformat(timespec="seconds"), e.isoformat(timespec="seconds")
+        clash = store.rota_overlap(uid, start, end, rid)
+        if clash:
+            return bad(f"{names[uid]} ha già un turno che si sovrappone a questo")
+        row, old = store.rota_save({"id": rid, "user_id": uid, "start_at": start, "end_at": end,
+                                    "place": str(d.get("place") or "").strip()[:80],
+                                    "notes": str(d.get("notes") or "").strip()[:500]}, who(request))
+        audit(request, "turno_modificato" if old else "turno_creato",
+              f"{names[uid]} {start} → {end}" + (" (era già inviato: va inviato di nuovo)" if old and old["sent_at"]
+                                                 and not row["sent_at"] else ""))
+        # se la guardia lo aveva già ricevuto, la sua app deve accorgersi che è cambiato
+        push_rota([old["user_id"]] if old and old["sent_at"] else [])
+        return web.json_response(rota_out(row, names))
+
+    @need("guards.manage")
+    async def rota_delete(request):
+        old = store.rota_delete(int(request.match_info["id"]))
+        if not old:
+            return bad("Turno non trovato", 404)
+        names = guard_names()
+        audit(request, "turno_eliminato", f"{names.get(old['user_id'], old['user_id'])} {old['start_at']}")
+        push_rota([old["user_id"]] if old["sent_at"] else [])
+        return web.json_response({"ok": True})
+
+    @need("guards.manage")
+    async def rota_send(request):
+        d = await body(request)
+        span = rota_span(d.get("from"), d.get("to"))
+        if not span:
+            return bad("Periodo non valido")
+        sent = store.rota_send(*span)
+        names = guard_names()
+        who_got = sorted({names.get(r["user_id"], str(r["user_id"])) for r in sent})
+        if sent:
+            audit(request, "turni_inviati", f"{len(sent)} turni a {', '.join(who_got)}")
+        push_rota(r["user_id"] for r in sent)
+        return web.json_response({"sent": len(sent), "guards": who_got})
+
+    @need("guards.manage")
+    async def rota_copy(request):
+        d = await body(request)
+        span = rota_span(d.get("from"), d.get("to"), max_days=7)
+        if not span:
+            return bad("Periodo non valido (una settimana)")
+        days = d.get("days", 7)
+        if days not in (7, 14):
+            return bad("Si copia nella settimana dopo")
+        done, skipped = store.rota_copy(*span, days, who(request))
+        if done:
+            audit(request, "turni_copiati", f"{done} turni dal {span[0][:10]}, +{days} giorni")
+            push_rota()
+        return web.json_response({"copied": done, "skipped": skipped})
+
+    def rota_for_guard(uid: int) -> list[dict]:
+        now = datetime.now(timezone.utc)
+        rows = store.rota_list((now - timedelta(hours=12)).isoformat(timespec="seconds"),
+                               (now + timedelta(days=35)).isoformat(timespec="seconds"), uid, sent_only=True)
+        return [{k: r[k] for k in ("id", "start_at", "end_at", "place", "notes", "sent_at", "seen_at")} for r in rows]
+
+    @need("guard")
+    async def guard_rota_seen(request):
+        """La guardia ha aperto i suoi turni: la sala vede «visto»."""
+        u = me_user(request)
+        d = await body(request)
+        ids = [i for i in (d.get("ids") or []) if isinstance(i, int)][:500]
+        n = store.rota_seen(u["id"], ids) if ids else 0
+        if n:
+            rx.broadcast({"type": "rota"})
+        return web.json_response({"seen": n})
 
     @need("guards.manage")
     async def guard_track(request):
@@ -4051,6 +4173,13 @@ def make_app(rx: Centrale, cfg: Config) -> web.Application:
         web.post("/api/guard/runs/{id:[A-Za-z0-9_.-]+}/scan", guard_run_scan),
         web.post("/api/guard/runs/{id:[A-Za-z0-9_.-]+}/end", guard_run_end),
         web.get("/api/guards", guards_list),
+        web.get("/api/rota", rota_list),
+        web.post("/api/rota", rota_save),
+        web.put("/api/rota/{id:\\d+}", rota_save),
+        web.delete("/api/rota/{id:\\d+}", rota_delete),
+        web.post("/api/rota/send", rota_send),
+        web.post("/api/rota/copy", rota_copy),
+        web.post("/api/guard/rota/seen", guard_rota_seen),
         web.get("/api/guards/{id:\\d+}/track", guard_track),
         web.get("/api/guards/{id:\\d+}/chat", guards_chat_list),
         web.post("/api/guards/{id:\\d+}/chat", guards_chat_send),

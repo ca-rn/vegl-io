@@ -51,6 +51,10 @@
       <svg viewBox="0 0 24 24"><path d="M12 21s-6.5-5.6-6.5-11a6.5 6.5 0 0 1 13 0c0 5.4-6.5 11-6.5 11z"/><circle cx="12" cy="10" r="2.4"/></svg>
       <span>Mappa</span>
     </button>
+    <button class="tab hidden" data-perm="guards.manage" data-view="rota" data-tip="Turni delle guardie" aria-label="Turni">
+      <svg viewBox="0 0 24 24"><rect x="3.5" y="5" width="17" height="15.5" rx="2"/><path d="M3.5 10h17M8 3v4M16 3v4M8 14h3M8 17h6"/></svg>
+      <span>Turni</span>
+    </button>
     <button class="tab hidden" data-perm="reports" data-view="report" data-tip="Report e statistiche" aria-label="Report">
       <svg viewBox="0 0 24 24"><path d="M3 3v18h18"/><path d="M8 16v-3M12.5 16V9M17 16V6"/></svg>
       <span>Report</span>
@@ -205,6 +209,24 @@
           <p class="muted small">Il cerchio intorno alla guardia è la precisione del telefono: la guardia è lì dentro. Una guardia sbiadita non manda la posizione da più di un minuto.</p>
         </aside>
       </div>
+    </section>
+
+    <!-- ================= turni ================= -->
+    <section id="view-rota" class="view">
+      <div class="toolbar rota-bar">
+        <div class="rota-nav">
+          <button type="button" id="rotaPrev" class="btn ghost small" aria-label="Settimana prima">‹</button>
+          <h3 id="rotaWeek" class="section-title flat"></h3>
+          <button type="button" id="rotaNext" class="btn ghost small" aria-label="Settimana dopo">›</button>
+          <button type="button" id="rotaToday" class="btn ghost small">Questa settimana</button>
+        </div>
+        <div class="rota-acts">
+          <button type="button" id="rotaCopy" class="btn ghost small">Copia nella settimana dopo</button>
+          <button type="button" id="rotaSend" class="btn primary">Invia i turni</button>
+        </div>
+      </div>
+      <p class="muted small rota-legend"><span class="rl draft">Da inviare</span> la guardia non lo vede ancora · <span class="rl sent">Inviato</span> arrivato sull'app · <span class="rl seen">Visto</span> la guardia l'ha aperto. Tocca una casella vuota per aggiungere un turno.</p>
+      <div class="card rota-card"><table class="rota" id="rotaTable"></table></div>
     </section>
 
     <!-- ================= guardie ================= -->
@@ -670,6 +692,34 @@
       <button type="button" id="roundDelete" class="btn danger">Elimina</button>
       <button type="button" id="roundPrint" class="btn ghost">Stampa i QR</button>
       <button type="button" id="roundCancel" class="btn ghost">Annulla</button>
+      <button type="submit" class="btn primary">Salva</button>
+    </div>
+  </form>
+</div>
+
+<!-- turno di una guardia -->
+<div id="rotaEditor" class="sheet hidden">
+  <form id="rotaForm" class="sheet-box" autocomplete="off">
+    <h2 id="rotaTitle">Turno</h2>
+    <p id="rotaState" class="muted small"></p>
+    <div class="grid">
+      <label class="span2">Guardia<select name="user_id" class="input" required></select></label>
+      <label>Giorno<input name="day" class="input" type="date" required></label>
+      <div class="rota-presets"><span class="muted small">Turni tipo</span>
+        <button type="button" class="btn ghost small" data-preset="06:00-14:00">6–14</button>
+        <button type="button" class="btn ghost small" data-preset="14:00-22:00">14–22</button>
+        <button type="button" class="btn ghost small" data-preset="22:00-06:00">22–6</button>
+      </div>
+      <label>Dalle<input name="from" class="input" type="time" required></label>
+      <label>Alle<input name="to" class="input" type="time" required></label>
+      <p id="rotaNight" class="span2 muted small hidden">Finisce il giorno dopo.</p>
+      <label class="span2">Zona o servizio<input name="place" class="input" maxlength="80" placeholder="es. Zona industriale, pattuglia 2"></label>
+      <label class="span2">Note per la guardia<input name="notes" class="input" maxlength="500" placeholder="es. Prendere le chiavi del cliente Rossi in sede"></label>
+    </div>
+    <p id="rotaErr" class="error" role="alert"></p>
+    <div class="form-actions">
+      <button type="button" id="rotaDelete" class="btn danger">Elimina</button>
+      <button type="button" id="rotaCancel" class="btn ghost">Annulla</button>
       <button type="submit" class="btn primary">Salva</button>
     </div>
   </form>

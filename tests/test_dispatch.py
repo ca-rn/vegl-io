@@ -197,3 +197,89 @@ class DispatchTest(AioHTTPTestCase):
         r = await self.client.get("/api/guards")
         self.assertIn("img-src 'self' data: https://tiles.example.org;", r.headers["Content-Security-Policy"])
         self.assertEqual((await r.json())["map"]["attribution"], "© Esempio")
+
+    # ------------------------------------------------------------------ turni
+    async def as_guard(self, name):
+        await self.client.post("/api/logout", headers=H)
+        r = await self.client.post("/api/login", json={"username": name, "password": f"password-{name}"}, headers=H)
+        self.assertEqual(r.status, 200, await r.text())
+
+    @staticmethod
+    def at(days=0, hours=0) -> str:
+        base = datetime.now(timezone.utc).replace(minute=0, second=0, microsecond=0) + timedelta(days=days, hours=hours)
+        return base.isoformat(timespec="seconds")
+
+    async def test_rota_plan_send_seen_and_change(self):
+        await self.as_sala()
+        anna, bruno = self.uid("anna"), self.uid("bruno")
+        night = {"user_id": anna, "start": self.at(1, 22), "end": self.at(2, 6), "place": "Zona Nord"}
+        r = await self.client.post("/api/rota", json=night, headers=H)
+        self.assertEqual(r.status, 200, await r.text())
+        sid = (await r.json())["id"]
+        # sovrapposizione, fine prima dell'inizio, più di 24 ore, guardia non valida
+        for bad_shift in (dict(night, start=self.at(2, 4), end=self.at(2, 8)),
+                          dict(night, start=self.at(3, 8), end=self.at(3, 6)),
+                          dict(night, start=self.at(3, 0), end=self.at(4, 1)),
+                          dict(night, user_id=self.uid("sala"), start=self.at(5), end=self.at(5, 8))):
+            r = await self.client.post("/api/rota", json=bad_shift, headers=H)
+            self.assertEqual(r.status, 400, bad_shift)
+        r = await self.client.post("/api/rota", json={"user_id": bruno, "start": self.at(2, 6), "end": self.at(2, 14)},
+                                   headers=H)
+        self.assertEqual(r.status, 200, await r.text())
+        # non ancora inviati: la guardia non li vede
+        await self.as_guard("anna")
+        self.assertEqual((await (await self.client.get("/api/guard/state")).json())["rota"], [])
+        await self.as_sala()
+        week = {"from": self.at(0), "to": self.at(7)}
+        d = await (await self.client.post("/api/rota/send", json=week, headers=H)).json()
+        self.assertEqual(d["sent"], 2)
+        self.assertEqual(sorted(d["guards"]), ["Anna Rossi", "Bruno Bianchi"])
+        self.assertEqual((await (await self.client.post("/api/rota/send", json=week, headers=H)).json())["sent"], 0)
+        # la guardia vede solo i suoi e li segna come visti
+        await self.as_guard("anna")
+        rota = (await (await self.client.get("/api/guard/state")).json())["rota"]
+        self.assertEqual([x["id"] for x in rota], [sid])
+        self.assertEqual(rota[0]["place"], "Zona Nord")
+        d = await (await self.client.post("/api/guard/rota/seen", json={"ids": [sid, 99999]}, headers=H)).json()
+        self.assertEqual(d["seen"], 1)
+        # un turno di un'altra guardia non si può segnare
+        bruno_id = self.store.rota_list(self.at(0), self.at(7), bruno)[0]["id"]
+        self.assertEqual((await (await self.client.post("/api/guard/rota/seen", json={"ids": [bruno_id]},
+                                                        headers=H)).json())["seen"], 0)
+        r = await self.client.get("/api/rota", params=week)
+        self.assertEqual(r.status, 403)                              # la guardia non vede la pianificazione
+        await self.as_sala()
+        rows = (await (await self.client.get("/api/rota", params=week)).json())["shifts"]
+        mine = next(x for x in rows if x["id"] == sid)
+        self.assertIsNotNone(mine["seen_at"])
+        self.assertEqual(mine["name"], "Anna Rossi")
+        # cambiato dopo l'invio: torna da inviare e la guardia non lo vede finché non si rimanda
+        r = await self.client.put(f"/api/rota/{sid}", json=dict(night, end=self.at(2, 7)), headers=H)
+        self.assertEqual(r.status, 200, await r.text())
+        self.assertIsNone((await r.json())["sent_at"])
+        # salvato uguale: resta inviato
+        await self.client.post("/api/rota/send", json=week, headers=H)
+        r = await self.client.put(f"/api/rota/{sid}", json=dict(night, end=self.at(2, 7)), headers=H)
+        self.assertIsNotNone((await r.json())["sent_at"])
+
+    async def test_rota_copy_week_and_actual_service(self):
+        await self.as_sala()
+        anna = self.uid("anna")
+        start = self.at(-1, -2)
+        r = await self.client.post("/api/rota", json={"user_id": anna, "start": start, "end": self.at(-1, 6)}, headers=H)
+        self.assertEqual(r.status, 200, await r.text())
+        # servizio vero iniziato un'ora dopo l'inizio del turno
+        self.store.shift_start(anna, "test", self.at(-1, -1))
+        rows = (await (await self.client.get("/api/rota", params={"from": self.at(-2), "to": self.at(1)})).json())["shifts"]
+        self.assertEqual(rows[0]["actual"]["started_at"], self.at(-1, -1))
+        span = {"from": self.at(-3), "to": self.at(4)}
+        d = await (await self.client.post("/api/rota/copy", json=span, headers=H)).json()
+        self.assertEqual(d, {"copied": 1, "skipped": 0})
+        d = await (await self.client.post("/api/rota/copy", json=span, headers=H)).json()
+        self.assertEqual(d, {"copied": 0, "skipped": 1})               # c'è già: non si duplica
+        rows = self.store.rota_list(self.at(5), self.at(8), anna)
+        self.assertEqual(rows[0]["start_at"], self.at(6, -2))
+        self.assertIsNone(rows[0]["sent_at"])
+        r = await self.client.delete(f"/api/rota/{rows[0]['id']}", headers=H)
+        self.assertEqual(r.status, 200)
+        self.assertEqual(self.store.rota_list(self.at(5), self.at(8), anna), [])

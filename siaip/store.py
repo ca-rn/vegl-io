@@ -282,6 +282,20 @@ CREATE TABLE IF NOT EXISTS guard_shifts (
     ended_at    TEXT,
     device      TEXT DEFAULT ''
 );
+-- turni pianificati dalla sala e inviati alle guardie (orari in UTC)
+CREATE TABLE IF NOT EXISTS guard_rota (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id     INTEGER NOT NULL,
+    start_at    TEXT NOT NULL,
+    end_at      TEXT NOT NULL,
+    place       TEXT DEFAULT '',
+    notes       TEXT DEFAULT '',
+    created_by  TEXT DEFAULT '',
+    updated_at  TEXT,
+    sent_at     TEXT,
+    seen_at     TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_rota_start ON guard_rota(start_at);
 CREATE TABLE IF NOT EXISTS guard_positions (
     id          INTEGER PRIMARY KEY AUTOINCREMENT,
     user_id     INTEGER NOT NULL,
@@ -1061,6 +1075,97 @@ class Store:
                 out += self._rows("SELECT id, username, full_name FROM web_users WHERE group_id=? AND enabled=1",
                                   (g["id"],))
         return sorted(out, key=lambda u: (u["full_name"] or u["username"]).lower())
+
+    # ------------------------------------------------------------------ turni pianificati (il servizio vero è guard_shifts)
+    ROTA_COLS = "id, user_id, start_at, end_at, place, notes, created_by, updated_at, sent_at, seen_at"
+
+    def rota_list(self, since: str, until: str, user_id: int | None = None, sent_only: bool = False) -> list[dict]:
+        """Turni che toccano l'intervallo [since, until), con il servizio fatto davvero per quelli già iniziati."""
+        q, a = f"SELECT {self.ROTA_COLS} FROM guard_rota WHERE start_at < ? AND end_at > ?", [until, since]
+        if user_id is not None:
+            q += " AND user_id=?"
+            a.append(user_id)
+        if sent_only:
+            q += " AND sent_at IS NOT NULL"
+        rows = self._rows(q + " ORDER BY start_at, user_id", a)
+        now = now_iso()
+        for r in rows:
+            r["actual"] = None
+            if r["start_at"] <= now:
+                # servizio iniziato da 2 ore prima a fine turno (chi arriva presto conta, chi arriva dopo la fine no)
+                early = (parse_ts(r["start_at"]) - timedelta(hours=2)).isoformat(timespec="seconds")
+                s = self.db.execute("SELECT started_at, ended_at FROM guard_shifts WHERE user_id=? AND started_at >= ? "
+                                    "AND started_at < ? ORDER BY started_at LIMIT 1",
+                                    (r["user_id"], early, r["end_at"])).fetchone()
+                r["actual"] = dict(s) if s else None
+        return rows
+
+    def rota_get(self, rid: int) -> dict | None:
+        r = self.db.execute(f"SELECT {self.ROTA_COLS} FROM guard_rota WHERE id=?", (rid,)).fetchone()
+        return dict(r) if r else None
+
+    def rota_overlap(self, user_id: int, start: str, end: str, exclude: int | None = None) -> dict | None:
+        r = self.db.execute(f"SELECT {self.ROTA_COLS} FROM guard_rota WHERE user_id=? AND start_at < ? AND end_at > ? "
+                            "AND id IS NOT ? ORDER BY start_at LIMIT 1", (user_id, end, start, exclude)).fetchone()
+        return dict(r) if r else None
+
+    def rota_save(self, d: dict, by: str) -> tuple[dict, dict | None]:
+        """Nuovo turno o modifica. Un turno già inviato e poi cambiato torna «da inviare».
+        Restituisce (turno, turno com'era prima)."""
+        now = now_iso()
+        old = self.rota_get(d["id"]) if d.get("id") else None
+        fields = (d["user_id"], d["start_at"], d["end_at"], d.get("place", ""), d.get("notes", ""))
+        with self.lock, self.db:
+            if old:
+                same = int(fields == (old["user_id"], old["start_at"], old["end_at"], old["place"], old["notes"]))
+                self.db.execute("UPDATE guard_rota SET user_id=?, start_at=?, end_at=?, place=?, notes=?, updated_at=?, "
+                                "sent_at=CASE WHEN ? THEN sent_at END, seen_at=CASE WHEN ? THEN seen_at END WHERE id=?",
+                                (*fields, now, same, same, old["id"]))
+                rid = old["id"]
+            else:
+                rid = self.db.execute("INSERT INTO guard_rota(user_id, start_at, end_at, place, notes, created_by, "
+                                      "updated_at) VALUES(?,?,?,?,?,?,?)", (*fields, by, now)).lastrowid
+        return self.rota_get(rid), old
+
+    def rota_delete(self, rid: int) -> dict | None:
+        old = self.rota_get(rid)
+        if old:
+            with self.lock, self.db:
+                self.db.execute("DELETE FROM guard_rota WHERE id=?", (rid,))
+        return old
+
+    def rota_send(self, since: str, until: str) -> list[dict]:
+        """Invia alle guardie i turni dell'intervallo non ancora inviati; restituisce quelli inviati."""
+        now = now_iso()
+        with self.lock, self.db:
+            ids = [r[0] for r in self.db.execute("SELECT id FROM guard_rota WHERE start_at < ? AND end_at > ? "
+                                                  "AND sent_at IS NULL", (until, since))]
+            self.db.executemany("UPDATE guard_rota SET sent_at=?, seen_at=NULL WHERE id=?", [(now, i) for i in ids])
+        return [self.rota_get(i) for i in ids]
+
+    def rota_seen(self, user_id: int, ids: list[int]) -> int:
+        with self.lock, self.db:
+            return self.db.executemany(
+                "UPDATE guard_rota SET seen_at=? WHERE id=? AND user_id=? AND sent_at IS NOT NULL AND seen_at IS NULL",
+                [(now_iso(), int(i), user_id) for i in ids]).rowcount
+
+    def rota_copy(self, since: str, until: str, days: int, by: str) -> tuple[int, int]:
+        """Copia i turni che iniziano nell'intervallo spostandoli di `days` giorni (es. la settimana dopo).
+        Salta quelli che si sovrapporrebbero a un turno già presente. Restituisce (copiati, saltati)."""
+        src = self._rows(f"SELECT {self.ROTA_COLS} FROM guard_rota WHERE start_at >= ? AND start_at < ? "
+                         "ORDER BY start_at", (since, until))
+        done = skipped = 0
+        move = timedelta(days=days)
+        for r in src:
+            s = (parse_ts(r["start_at"]) + move).isoformat(timespec="seconds")
+            e = (parse_ts(r["end_at"]) + move).isoformat(timespec="seconds")
+            if self.rota_overlap(r["user_id"], s, e):
+                skipped += 1
+                continue
+            self.rota_save({"user_id": r["user_id"], "start_at": s, "end_at": e, "place": r["place"],
+                            "notes": r["notes"]}, by)
+            done += 1
+        return done, skipped
 
     def open_shift(self, user_id: int) -> dict | None:
         r = self.db.execute("SELECT * FROM guard_shifts WHERE user_id=? AND ended_at IS NULL ORDER BY id DESC LIMIT 1",

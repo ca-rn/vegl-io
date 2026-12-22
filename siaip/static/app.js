@@ -42,6 +42,7 @@ const VIEW_INFO = {
   customers: ["Impianti", "Clienti, zone, partizioni e stato in tempo reale"],
   guards: ["Guardie", "Chi è in servizio, dove si trova e i giri ronda"],
   map: ["Mappa", "Guardie e impianti in tempo reale"],
+  rota: ["Turni", "Pianifica la settimana delle guardie e inviala sulla loro app"],
   report: ["Report", "Statistiche, esiti e tempi di intervento"],
   admin: ["Gestione", "Utenti e gruppi, ricevitori, backup e sicurezza"],
 };
@@ -2197,6 +2198,7 @@ function connect() {
     else if (msg.type === "note") onNote(msg.note);
     else if (msg.type === "dispatch") onDispatch(msg.dispatch);
     else if (msg.type === "guards") scheduleGuards();
+    else if (msg.type === "rota") scheduleRota();
     else if (msg.type === "chat") onChat(msg);
     else if (msg.type === "guard_pos") {
       const g = (state.guards || []).find((x) => x.id === msg.user_id);
@@ -2726,6 +2728,173 @@ $("#mapInfo").addEventListener("click", (ev) => {
   else if (act === "customer") openCustomer(id);
 });
 
+/* ------------------------------------------------------------------ turni delle guardie */
+// settimana da lunedì a domenica, ora locale della sala; il server tiene tutto in UTC
+function weekStart(d = new Date()) {
+  const x = new Date(d.getFullYear(), d.getMonth(), d.getDate());
+  x.setDate(x.getDate() - ((x.getDay() + 6) % 7));
+  return x;
+}
+const addDays = (d, n) => { const x = new Date(d); x.setDate(x.getDate() + n); return x; };
+const dayKey = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+
+async function loadRota() {
+  if (!can("guards.manage")) return;
+  if (!state.rotaWeek) state.rotaWeek = weekStart();
+  const from = state.rotaWeek, to = addDays(from, 7);
+  const d = await api(`/api/rota?from=${encodeURIComponent(from.toISOString())}&to=${encodeURIComponent(to.toISOString())}`);
+  state.rota = d.shifts || [];
+  state.rotaGuards = d.guards || [];
+  renderRota();
+}
+let rotaTimer = null;
+function scheduleRota() { clearTimeout(rotaTimer); rotaTimer = setTimeout(() => { if (state.view === "rota") loadRota().catch(() => {}); }, 500); }
+
+function rotaStatus(r) {
+  if (!r.sent_at) return ["draft", "Da inviare"];
+  if (r.seen_at) return ["seen", `Visto ${whenShort(r.seen_at)}`];
+  return ["sent", `Inviato ${whenShort(r.sent_at)}`];
+}
+// confronto con il servizio fatto davvero (per i turni già iniziati)
+function rotaActual(r) {
+  const start = new Date(r.start_at), now = Date.now();
+  if (start > now) return "";
+  if (r.actual) {
+    const late = (new Date(r.actual.started_at) - start) / 60000;
+    return `<small class="${late > 10 ? "warn-txt" : "ok-txt"}">Iniziato alle ${esc(hhmm(r.actual.started_at))}${late > 10 ? `, ${Math.round(late)} min dopo` : ""}</small>`;
+  }
+  return now - start > 15 * 60000 ? `<small class="err-txt">Servizio non iniziato</small>` : "";
+}
+
+function renderRota() {
+  const from = state.rotaWeek, days = [...Array(7)].map((_, i) => addDays(from, i));
+  const last = days[6];
+  $("#rotaWeek").textContent = from.getMonth() === last.getMonth()
+    ? `${from.getDate()}–${last.getDate()} ${last.toLocaleDateString("it-IT", { month: "long", year: "numeric" })}`
+    : `${from.toLocaleDateString("it-IT", { day: "numeric", month: "short" })} – ${last.toLocaleDateString("it-IT", { day: "numeric", month: "short", year: "numeric" })}`;
+  const drafts = state.rota.filter((r) => !r.sent_at && new Date(r.end_at) > Date.now()).length;
+  const send = $("#rotaSend");
+  send.textContent = drafts ? `Invia i turni (${drafts})` : "Tutti i turni inviati";
+  send.disabled = !drafts;
+  $("#rotaCopy").disabled = !state.rota.length;
+  const guards = [...state.rotaGuards];
+  for (const r of state.rota) if (!guards.some((g) => g.id === r.user_id)) guards.push({ id: r.user_id, name: r.name });
+  const today = dayKey(new Date());
+  const head = `<thead><tr><th>Guardia</th>${days.map((d) => `<th class="${dayKey(d) === today ? "today" : ""}">
+    ${esc(d.toLocaleDateString("it-IT", { weekday: "short" }))} <b>${d.getDate()}</b></th>`).join("")}</tr></thead>`;
+  const rows = guards.map((g) => {
+    const mine = state.rota.filter((r) => r.user_id === g.id);
+    const hours = mine.reduce((h, r) => h + (new Date(r.end_at) - new Date(r.start_at)) / 3600e3, 0);
+    return `<tr><th scope="row">${esc(g.name)}${hours ? `<small>${Math.round(hours * 10) / 10} ore</small>` : ""}</th>${days.map((d) => {
+      const k = dayKey(d);
+      const chips = mine.filter((r) => dayKey(new Date(r.start_at)) === k).map((r) => {
+        const [cls, txt] = rotaStatus(r);
+        return `<button type="button" class="rchip ${cls}" data-rid="${r.id}" title="${esc(txt)}">
+          <b>${esc(hhmm(r.start_at))}–${esc(hhmm(r.end_at))}</b>${r.place ? `<span>${esc(r.place)}</span>` : ""}
+          <small class="rst">${esc(txt)}</small>${rotaActual(r)}</button>`;
+      }).join("");
+      return `<td class="${k === today ? "today" : ""}" data-gid="${g.id}" data-day="${k}">${chips}
+        <button type="button" class="radd" data-gid="${g.id}" data-day="${k}" aria-label="Nuovo turno per ${esc(g.name)}, ${esc(d.toLocaleDateString("it-IT", { weekday: "long", day: "numeric" }))}">+</button></td>`;
+    }).join("")}</tr>`;
+  }).join("");
+  $("#rotaTable").innerHTML = head + `<tbody>${rows || `<tr><td colspan="8" class="empty">Nessuna guardia. Crea gli utenti delle guardie in Gestione › Utenti, nel gruppo «Guardie».</td></tr>`}</tbody>`;
+}
+
+function openRota(r, gid, day) {
+  const f = $("#rotaForm");
+  f.reset();
+  state.rotaEditing = r || null;
+  f.user_id.innerHTML = state.rotaGuards.map((g) => `<option value="${g.id}">${esc(g.name)}</option>`).join("");
+  if (r) {
+    const s = new Date(r.start_at);
+    f.user_id.value = r.user_id;
+    f.day.value = dayKey(s);
+    f.from.value = hhmm(r.start_at);
+    f.to.value = hhmm(r.end_at);
+    f.place.value = r.place || "";
+    f.notes.value = r.notes || "";
+    const [, txt] = rotaStatus(r);
+    $("#rotaState").textContent = r.sent_at ? `${txt}. Se lo cambi, va inviato di nuovo.` : "Non ancora inviato alla guardia.";
+  } else {
+    f.user_id.value = gid || (state.rotaGuards[0] || {}).id || "";
+    f.day.value = day || dayKey(new Date());
+    f.from.value = "06:00"; f.to.value = "14:00";
+    $("#rotaState").textContent = "La guardia lo vede sull'app quando premi «Invia i turni».";
+  }
+  $("#rotaTitle").textContent = r ? "Modifica turno" : "Nuovo turno";
+  $("#rotaDelete").classList.toggle("hidden", !r);
+  $("#rotaErr").textContent = "";
+  rotaNightHint();
+  dlg("#rotaEditor", true);
+  f.from.focus();
+}
+function rotaTimes() {
+  const f = $("#rotaForm");
+  const start = new Date(`${f.day.value}T${f.from.value}`);
+  let end = new Date(`${f.day.value}T${f.to.value}`);
+  if (end <= start) end = addDays(end, 1);           // 22–6: finisce il giorno dopo
+  return [start, end];
+}
+function rotaNightHint() {
+  const f = $("#rotaForm");
+  $("#rotaNight").classList.toggle("hidden", !(f.from.value && f.to.value && f.to.value <= f.from.value));
+}
+
+$("#rotaTable").addEventListener("click", (ev) => {
+  const c = ev.target.closest("[data-rid]");
+  if (c) return openRota(state.rota.find((r) => r.id === Number(c.dataset.rid)));
+  const a = ev.target.closest("[data-day]");
+  if (a) openRota(null, Number(a.dataset.gid), a.dataset.day);
+});
+$("#rotaPrev").addEventListener("click", () => { state.rotaWeek = addDays(state.rotaWeek, -7); loadRota().catch((e) => toast(e.message)); });
+$("#rotaNext").addEventListener("click", () => { state.rotaWeek = addDays(state.rotaWeek, 7); loadRota().catch((e) => toast(e.message)); });
+$("#rotaToday").addEventListener("click", () => { state.rotaWeek = weekStart(); loadRota().catch((e) => toast(e.message)); });
+$("#rotaForm").addEventListener("input", rotaNightHint);
+$("#rotaForm").querySelectorAll("[data-preset]").forEach((b) => b.addEventListener("click", () => {
+  const [a, z] = b.dataset.preset.split("-");
+  $("#rotaForm").from.value = a; $("#rotaForm").to.value = z;
+  rotaNightHint();
+}));
+$("#rotaCancel").addEventListener("click", () => dlg("#rotaEditor", false));
+$("#rotaEditor").addEventListener("click", (ev) => { if (ev.target === $("#rotaEditor")) dlg("#rotaEditor", false); });
+$("#rotaForm").addEventListener("submit", async (ev) => {
+  ev.preventDefault();
+  const f = ev.target, r = state.rotaEditing;
+  const [start, end] = rotaTimes();
+  const body = { user_id: Number(f.user_id.value), start: start.toISOString(), end: end.toISOString(),
+    place: f.place.value, notes: f.notes.value };
+  try {
+    const saved = await api(r ? `/api/rota/${r.id}` : "/api/rota", { method: r ? "PUT" : "POST", body });
+    dlg("#rotaEditor", false);
+    toast(r && r.sent_at && !saved.sent_at ? "Turno cambiato: invialo di nuovo alla guardia" : "Turno salvato");
+    loadRota();
+  } catch (e) { $("#rotaErr").textContent = e.message; }
+});
+$("#rotaDelete").addEventListener("click", async () => {
+  const r = state.rotaEditing;
+  if (!r || !confirm(r.sent_at ? "Eliminare il turno? La guardia lo vedrà sparire dall'app." : "Eliminare il turno?")) return;
+  try { await api(`/api/rota/${r.id}`, { method: "DELETE" }); dlg("#rotaEditor", false); toast("Turno eliminato"); loadRota(); }
+  catch (e) { $("#rotaErr").textContent = e.message; }
+});
+$("#rotaSend").addEventListener("click", async () => {
+  const from = state.rotaWeek, to = addDays(from, 7);
+  try {
+    const d = await api("/api/rota/send", { method: "POST", body: { from: from.toISOString(), to: to.toISOString() } });
+    toast(d.sent ? `Inviati ${d.sent} turni a ${d.guards.join(", ")}` : "Nessun turno da inviare");
+    loadRota();
+  } catch (e) { toast(e.message); }
+});
+$("#rotaCopy").addEventListener("click", async () => {
+  if (!confirm("Copiare i turni di questa settimana nella settimana dopo?\nQuelli che si sovrappongono a turni già presenti restano fuori. Le copie sono da inviare.")) return;
+  const from = state.rotaWeek, to = addDays(from, 7);
+  try {
+    const d = await api("/api/rota/copy", { method: "POST", body: { from: from.toISOString(), to: to.toISOString() } });
+    toast(`${d.copied} turni copiati${d.skipped ? `, ${d.skipped} saltati perché già occupati` : ""}`);
+    state.rotaWeek = to;
+    loadRota();
+  } catch (e) { toast(e.message); }
+});
+
 function showView(name) {
   if (!document.getElementById("view-" + name)) name = "home";
   state.view = name;
@@ -2738,6 +2907,7 @@ function showView(name) {
   if (name === "admin") showSub(document.querySelector(".subtab.active").dataset.sub);
   if (name === "report" && !$("#repList").children.length) runReport();
   if (name === "map") openMap();
+  if (name === "rota") loadRota().catch((e) => toast(e.message));
   if (name === "guards") { loadGuards().catch((e) => toast(e.message)); loadRounds().catch((e) => toast(e.message)); }
   sessionStorage.setItem("view", name);
 }
@@ -2939,7 +3109,7 @@ for (const id of ["#userEditor", "#meSheet", "#roundEditor"]) {
 document.addEventListener("keydown", (ev) => {
   if (ev.key !== "Escape") return;
   if (!$("#chatSheet").classList.contains("hidden")) return closeChat();
-  for (const id of ["#userEditor", "#meSheet", "#roundEditor"]) if (!$(id).classList.contains("hidden")) return $(id).classList.add("hidden");
+  for (const id of ["#userEditor", "#meSheet", "#roundEditor", "#rotaEditor"]) if (!$(id).classList.contains("hidden")) return $(id).classList.add("hidden");
   if (!$("#custEditor").classList.contains("hidden")) return closeCustomer();
   if (!$("#incident").classList.contains("hidden")) return closeIncident();
 });
