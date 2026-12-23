@@ -16,7 +16,7 @@ function ago(iso) {
   return `${Math.floor(s / 86400)} g fa`;
 }
 const where = (a) => [a.zone ? `Zona ${a.zone}${a.zone_name ? " " + a.zone_name : ""}` : "",
-  a.area && a.area !== "0" ? `Part. ${a.area}${a.area_name ? " " + a.area_name : ""}` : ""].filter(Boolean).join(" · ");
+  a.area && a.area !== "0" ? `Partizione ${a.area}${a.area_name ? " " + a.area_name : ""}` : ""].filter(Boolean).join(" · ");
 
 let data = { items: [], recent: [] };
 let known = null;         // id degli allarmi già visti (per il segnale acustico sui nuovi)
@@ -72,9 +72,9 @@ function tile(i) {
   if (i.in_test) cls += " s-test";
   el.className = `tile ${cls}`;
   const parts = (i.partitions || []).map((p) =>
-    `<span class="part ${esc(p.state)}"><b>${esc(p.number)}</b> ${esc(p.name || "")}${p.state ? "" : " ?"}</span>`).join("");
+    `<span class="part ${esc(p.state)}" title="Partizione ${esc(p.number)}"><b>${esc(p.name || "Partizione " + p.number)}</b> ${esc((ARM[p.state] || "stato non noto").toLowerCase())}</span>`).join("");
   el.innerHTML = `
-    <div class="badges">${i.in_test ? `<span class="badge test">TEST</span>` : ""}${i.alarms.length > 1 ? `<span class="badge n">${i.alarms.length}</span>` : ""}</div>
+    <div class="badges">${i.in_test ? `<span class="badge test">In prova</span>` : ""}${i.alarms.length > 1 ? `<span class="badge n">${i.alarms.length} allarmi</span>` : ""}</div>
     <div class="name">${esc(i.name)}</div>
     <div class="state">${esc(state)}</div>
     ${info1 ? `<div class="info">${esc(info1)}</div>` : ""}
@@ -139,7 +139,7 @@ function openDetail(account) {
   if (!i) return;
   $("#dTitle").textContent = i.name;
   const parts = (i.partitions || []).map((p) =>
-    `<span class="part ${esc(p.state)}"><b>${esc(p.number)}</b> ${esc(p.name)} · ${esc(ARM[p.state] || "non noto")}${p.changed_at ? " " + hhmm(p.changed_at) : ""}</span>`).join("");
+    `<span class="part ${esc(p.state)}"><b>Partizione ${esc(p.number)}</b> ${esc(p.name || "")} · ${esc(ARM[p.state] || "stato non noto")}${p.changed_at && ARM[p.state] ? " dalle " + hhmm(p.changed_at) : ""}</span>`).join("");
   $("#dBody").innerHTML = `
     <div class="row">${esc(i.state === "online" ? "In linea" : i.state === "offline" ? "NON IN LINEA" : "Mai collegata")}
       ${i.last_seen ? ` · ultimo contatto ${esc(ago(i.last_seen))}` : ""} · ${esc(ARM[i.arm_state] || "inserimento non noto")}

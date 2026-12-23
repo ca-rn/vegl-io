@@ -42,6 +42,18 @@
       <svg viewBox="0 0 24 24"><path d="M3 10.5 12 3l9 7.5"/><path d="M5 9.5V21h14V9.5"/><path d="M10 21v-6h4v6"/></svg>
       <span>Impianti</span><b id="offlineCount" class="count hidden">0</b>
     </button>
+    <button class="tab hidden" data-perm="guards.manage" data-view="guards" data-tip="Guardie e giri ronda" aria-label="Guardie">
+      <svg viewBox="0 0 24 24"><path d="M12 3 4.5 6v5.5c0 4.6 3.2 8.3 7.5 9.5 4.3-1.2 7.5-4.9 7.5-9.5V6z"/><path d="m9 12 2 2 4-4"/></svg>
+      <span>Guardie</span><b id="guardAlertCount" class="count hidden">0</b>
+    </button>
+    <button class="tab hidden" data-perm="guards.manage" data-view="map" data-tip="Mappa di guardie e impianti" aria-label="Mappa">
+      <svg viewBox="0 0 24 24"><path d="M12 21s-6.5-5.6-6.5-11a6.5 6.5 0 0 1 13 0c0 5.4-6.5 11-6.5 11z"/><circle cx="12" cy="10" r="2.4"/></svg>
+      <span>Mappa</span>
+    </button>
+    <button class="tab hidden" data-perm="guards.manage" data-view="rota" data-tip="Turni delle guardie" aria-label="Turni">
+      <svg viewBox="0 0 24 24"><rect x="3.5" y="5" width="17" height="15.5" rx="2"/><path d="M3.5 10h17M8 3v4M16 3v4M8 14h3M8 17h6"/></svg>
+      <span>Turni</span>
+    </button>
     <button class="tab hidden" data-perm="reports" data-view="report" data-tip="Report e statistiche" aria-label="Report">
       <svg viewBox="0 0 24 24"><path d="M3 3v18h18"/><path d="M8 16v-3M12.5 16V9M17 16V6"/></svg>
       <span>Report</span>
@@ -179,6 +191,59 @@
       <ul id="unregList" class="accounts"></ul>
     </section>
 
+    <!-- ================= mappa ================= -->
+    <section id="view-map" class="view view-map">
+      <div class="map-wrap">
+        <div id="mapBox" class="map-box" tabindex="0" aria-label="Mappa delle guardie e degli impianti"></div>
+        <aside class="map-side">
+          <div class="map-legend small">
+            <span><i class="lg lg-free"></i>Libera</span><span><i class="lg lg-busy"></i>Impegnata</span>
+            <span><i class="lg lg-site"></i>Impianto</span><span><i class="lg lg-alarm"></i>In allarme</span>
+          </div>
+          <label class="check small"><input type="checkbox" id="mapSites" checked> Mostra gli impianti</label>
+          <div id="mapInfo" class="map-info hidden"></div>
+          <h4 class="map-h">Guardie in servizio</h4>
+          <ul id="mapGuards" class="map-list"></ul>
+          <p id="mapNote" class="muted small"></p>
+          <p class="muted small">Il cerchio intorno alla guardia è la precisione del telefono: la guardia è lì dentro. Una guardia sbiadita non manda la posizione da più di un minuto.</p>
+        </aside>
+      </div>
+    </section>
+
+    <!-- ================= turni ================= -->
+    <section id="view-rota" class="view">
+      <div class="toolbar rota-bar">
+        <div class="rota-nav">
+          <button type="button" id="rotaPrev" class="btn ghost small" aria-label="Settimana prima">‹</button>
+          <h3 id="rotaWeek" class="section-title flat"></h3>
+          <button type="button" id="rotaNext" class="btn ghost small" aria-label="Settimana dopo">›</button>
+          <button type="button" id="rotaToday" class="btn ghost small">Questa settimana</button>
+        </div>
+        <div class="rota-acts">
+          <button type="button" id="rotaCopy" class="btn ghost small">Copia nella settimana dopo</button>
+          <button type="button" id="rotaSend" class="btn primary">Invia i turni</button>
+        </div>
+      </div>
+      <p class="muted small rota-legend"><span class="rl draft">Da inviare</span> la guardia non lo vede ancora · <span class="rl sent">Inviato</span> arrivato sull'app · <span class="rl seen">Visto</span> la guardia l'ha aperto. Tocca una casella vuota per aggiungere un turno.</p>
+      <div class="card rota-card"><table class="rota" id="rotaTable"></table></div>
+    </section>
+
+    <!-- ================= guardie ================= -->
+    <section id="view-guards" class="view">
+      <div class="toolbar">
+        <h3 class="section-title flat">Guardie</h3>
+        <span id="guardsInfo" class="muted small"></span>
+      </div>
+      <ul id="guardList" class="accounts"></ul>
+      <div class="toolbar">
+        <h3 class="section-title flat">Giri ronda</h3>
+        <button id="roundNew" class="btn primary">+ Nuovo giro</button>
+      </div>
+      <ul id="roundList" class="accounts"></ul>
+      <h3 class="section-title">Ultimi giri fatti</h3>
+      <section class="card"><table class="tbl" id="runTable"></table></section>
+    </section>
+
     <!-- ================= report ================= -->
     <section id="view-report" class="view">
       <div class="rep-top">
@@ -223,11 +288,13 @@
       <nav class="subtabs">
         <button class="subtab active" data-sub="users" data-perm="users">Utenti e gruppi</button>
         <button class="subtab" data-sub="notify" data-perm="settings">Centrale e notifiche</button>
+        <button class="subtab" data-sub="maps" data-perm="settings">Mappe</button>
         <button class="subtab" data-sub="receiver" data-perm="receivers">Ricevitori</button>
         <button class="subtab" data-sub="monitors" data-perm="users">Monitor</button>
         <button class="subtab" data-sub="backup" data-perm="backups">Backup</button>
         <button class="subtab" data-sub="security" data-perm="security|settings|users">Sicurezza</button>
         <button class="subtab" data-sub="audit" data-perm="audit">Attività</button>
+        <button class="subtab" data-sub="version">Versione<span id="verDot" class="ver-dot hidden" title="C'è una versione nuova"></span></button>
       </nav>
 
       <div id="sub-users" class="subpanel active">
@@ -242,9 +309,21 @@
           <legend>Centrale operativa</legend>
           <label class="span2">Nome della centrale (compare in alto, nella pagina di accesso e nelle notifiche)<input name="center_name" class="input" maxlength="80" placeholder="es. Vigilanza Rossi – Centrale operativa"></label>
           <label>Avvisa tutti se un allarme non è preso in carico entro (minuti, 0 = mai)<input name="escalation_minutes" class="input" type="number" min="0" max="120"></label>
+          <label>Posizione delle guardie in servizio: invio ogni (secondi)<input name="guard_position_seconds" class="input" type="number" min="3" max="600"></label>
+          <label>Durante un intervento: invio ogni (secondi)<input name="guard_position_seconds_job" class="input" type="number" min="3" max="600"></label>
+          <label>Posizioni delle guardie: conservale per (giorni)<input name="guard_positions_days" class="input" type="number" min="1" max="365"></label>
+          <label>Chat con le guardie: conservala per (giorni)<input name="guard_chat_days" class="input" type="number" min="7" max="3650"></label>
+          <label>Giro ronda in ritardo: avvisa dopo (minuti di tolleranza)<input name="round_late_minutes" class="input" type="number" min="0" max="240"></label>
           <label>Fuso orario (per gli orari degli impianti)<input name="timezone" class="input" placeholder="Europe/Rome"></label>
-          <label class="span2">Pattuglie e guardie da inviare (una per riga)<textarea name="patrols" class="input" rows="3" placeholder="Pattuglia 1&#10;Pattuglia 2&#10;Guardia giurata Rossi"></textarea></label>
+          <label class="span2">Pattuglie senza app da inviare (una per riga; le guardie con l'app si scelgono dall'elenco)<textarea name="patrols" class="input" rows="3" placeholder="Pattuglia 1&#10;Pattuglia 2&#10;Guardia giurata Rossi"></textarea></label>
           <label class="check span2"><input type="checkbox" name="push_enabled"> Notifiche push sull'app (iPhone, Android, PC) per chi le ha attivate</label>
+        </fieldset>
+        <fieldset class="grid">
+          <legend>Invio automatico della pattuglia</legend>
+          <label class="check span2"><input type="checkbox" name="auto_dispatch"> Manda da solo l'allarme alla guardia libera più vicina</label>
+          <label>Se non lo accetta entro (minuti), passa alla successiva<input name="auto_dispatch_accept_minutes" class="input" type="number" min="1" max="30"></label>
+          <div id="autoCats" class="span2 checks"></div>
+          <p class="span2 muted small">Sceglie tra le guardie con l'app, in servizio, senza un altro intervento e con una posizione di meno di 10 minuti. La distanza è in linea d'aria. Vale solo per gli impianti con la posizione nella scheda, mai per impianti in test o allarmi arrivati in ritardo, e non se l'impianto ha già una pattuglia. Dopo 3 guardie che non accettano decide la sala.</p>
         </fieldset>
         <fieldset class="grid">
           <legend>Telegram</legend>
@@ -265,6 +344,21 @@
           <label class="span2">Destinatari (separati da virgola)<input name="email_to" class="input"></label>
         </fieldset>
         <fieldset class="grid">
+          <legend>Rapporto della guardia</legend>
+          <label class="span2">Scelte rapide nell'app delle guardie (una per riga)<textarea name="guard_report_choices" class="input" rows="6" maxlength="3000"></textarea></label>
+          <p class="span2 muted small">La guardia tocca le frasi che valgono e, se serve, aggiunge due parole. A fine intervento firma sul telefono: la firma resta tra le foto dell'allarme.</p>
+        </fieldset>
+        <fieldset class="grid">
+          <legend>SMS e WhatsApp (Twilio)</legend>
+          <label>Prefisso per i numeri senza prefisso<input name="phone_prefix" class="input mono" placeholder="+39"></label>
+          <label>Account SID<input name="twilio_sid" class="input mono" spellcheck="false" autocomplete="off" placeholder="AC…"></label>
+          <label>Auth token<input name="twilio_token" class="input" type="password" autocomplete="new-password"></label>
+          <label>Mittente SMS<input name="twilio_sms_from" class="input mono" placeholder="+39… oppure un nome (max 11 lettere)"></label>
+          <label>Numero WhatsApp<input name="twilio_whatsapp_from" class="input mono" placeholder="+39…"></label>
+          <label>Modello WhatsApp approvato (facoltativo)<input name="twilio_whatsapp_template" class="input mono" spellcheck="false" placeholder="HX…"></label>
+          <p class="span2 muted small">Servono per mandare rapporti al cliente e codici di accesso via SMS o WhatsApp. WhatsApp accetta un messaggio libero solo se il cliente ha scritto nelle ultime 24 ore: per gli altri serve un modello approvato con un campo {{1}}, in cui la centrale mette il rapporto. Senza Twilio puoi sempre mandare dal tuo telefono con i collegamenti nella scheda dell'allarme.</p>
+        </fieldset>
+        <fieldset class="grid">
           <legend>Cosa notificare</legend>
           <div id="notifyCats" class="span2 checks"></div>
           <label class="span2">Indirizzo della pagina (link nei messaggi)<input name="page_url" class="input" placeholder="https://allarmi.tuodominio.it"></label>
@@ -275,6 +369,29 @@
           <button type="button" id="setTest" class="btn ghost">Invia prova</button>
           <button type="submit" class="btn primary">Salva</button>
         </div>
+      </form>
+
+      <form id="sub-maps" class="subpanel" autocomplete="off">
+        <fieldset class="grid">
+          <legend>Mappa di guardie e impianti</legend>
+          <label class="span2">Servizio di mappe<select name="map_provider" id="mapProvider" class="input"></select></label>
+          <p id="mapHelp" class="span2 muted small"></p>
+          <label class="span2 map-key">Chiave del servizio<input name="map_key" class="input mono" type="password" autocomplete="new-password" spellcheck="false"></label>
+          <label class="span2 map-custom">Indirizzo delle immagini<input name="map_tiles" class="input mono" spellcheck="false" placeholder="https://mappe.esempio.it/{z}/{x}/{y}.png"></label>
+          <label class="span2 map-custom">Attribuzione da mostrare sulla mappa<input name="map_attribution" class="input" placeholder="© OpenStreetMap"></label>
+          <label class="check span2 map-custom"><input type="checkbox" name="map_invert"> Scurisci la mappa con il tema scuro (da togliere per le foto satellitari)</label>
+          <div class="span2 map-try"><button type="button" id="mapTest" class="btn ghost">Prova il servizio</button><span id="mapTestMsg" class="small" role="status"></span></div>
+          <p class="span2 muted small">Il browser scarica dal servizio solo le immagini della zona che guardi: nomi di guardie e clienti non escono dal server.</p>
+        </fieldset>
+        <fieldset class="grid">
+          <legend>Posizione degli impianti dall'indirizzo</legend>
+          <label>Calcolo della posizione<select id="geoMode" class="input"><option value="osm">OpenStreetMap (Nominatim)</option><option value="custom">Altro servizio compatibile…</option><option value="off">Spento</option></select></label>
+          <label>Paesi in cui cercare<input name="geocoder_country" class="input mono" spellcheck="false" placeholder="it (oppure it,sm)"></label>
+          <label class="span2 geo-custom">Indirizzo del servizio<input name="geocoder_url" class="input mono" spellcheck="false" placeholder="https://posizioni.esempio.it/search"></label>
+          <p class="span2 muted small">Per gli impianti senza posizione la centrale la calcola da sola, uno alla volta, mandando al servizio solo via e città (mai nomi o altri dati). I risultati restano salvati. Vale un servizio compatibile con Nominatim.</p>
+        </fieldset>
+        <p id="mapErr" class="error" role="alert"></p>
+        <div class="form-actions"><button type="submit" class="btn primary">Salva</button></div>
       </form>
 
       <div id="sub-receiver" class="subpanel">
@@ -317,6 +434,20 @@
         </div>
         <p id="backupMsg" class="muted small"></p>
         <ul id="backupList" class="list"></ul>
+      </div>
+
+      <div id="sub-version" class="subpanel">
+        <div id="verTiles" class="tiles"></div>
+        <div id="verState"></div>
+        <div class="toolbar wrap">
+          <label class="check hint" id="verAutoBox"><input type="checkbox" id="verAuto"> Controlla da sola una volta al giorno</label>
+          <button id="verCheck" class="btn primary">Controlla adesso</button>
+        </div>
+        <p class="muted small" id="verNote">Il controllo legge l'elenco pubblico delle versioni su GitHub: non manda dati della centrale e non installa niente.</p>
+        <div id="verNew"></div>
+        <div id="verNodes"></div>
+        <h3 class="section-title">Novità</h3>
+        <div id="verNews" class="ver-news"></div>
       </div>
 
       <div id="sub-security" class="subpanel">
@@ -363,6 +494,7 @@
           <fieldset class="grid">
             <legend>Accesso</legend>
             <label class="check span2"><input type="checkbox" name="mfa_privileged"> Doppia verifica obbligatoria per chi ha permessi di amministrazione (utenti, impostazioni, ricevitori, backup, chiavi)</label>
+            <label class="check span2"><input type="checkbox" name="mfa_fallback"> Se il telefono con l'app di autenticazione non è a portata, permetti un codice di riserva per email, SMS o WhatsApp (solo agli utenti con un recapito impostato)</label>
             <label>Lunghezza minima della password<input name="password_min_length" class="input" type="number" min="8" max="64"></label>
             <label>Chiudi la sessione dopo (minuti senza collegamento, 0 = mai)<input name="session_idle_minutes" class="input" type="number" min="0" max="1440"></label>
             <label>Disattiva gli utenti che non entrano da (giorni, 0 = mai)<input name="inactive_days" class="input" type="number" min="0" max="730"></label>
@@ -436,11 +568,30 @@
         <section class="card" id="incDispatchBox">
           <h3>Intervento pattuglia</h3>
           <ul id="incDispatches" class="disp-list"></ul>
+          <div id="guardPick" class="guard-pick hidden"></div>
           <form id="incDispatchForm" class="note-form">
-            <input name="patrol" class="input grow" list="patrolList" maxlength="80" placeholder="Pattuglia o guardia da inviare…" autocomplete="off">
+            <input name="patrol" class="input grow" list="patrolList" maxlength="80" placeholder="Pattuglia senza app da inviare…" autocomplete="off">
             <button class="btn dark">Invia</button>
           </form>
           <datalist id="patrolList"></datalist>
+        </section>
+        <section class="card hidden" id="incReportBox">
+          <h3>Rapporto al cliente</h3>
+          <p id="repInfo" class="muted small"></p>
+          <ul id="repSent" class="rep-sent"></ul>
+          <button type="button" id="repOpen" class="btn ghost small">Prepara il rapporto</button>
+          <div id="repBody" class="rep-body hidden">
+            <label>Oggetto dell'email<input id="repSubject" class="input" maxlength="200"></label>
+            <label>Testo per email e WhatsApp<textarea id="repText" class="input" rows="10" maxlength="6000"></textarea></label>
+            <label>Testo breve per SMS<textarea id="repShort" class="input" rows="3" maxlength="1500"></textarea></label>
+            <fieldset class="rep-to"><legend>A chi</legend><div id="repTo"></div></fieldset>
+            <fieldset class="rep-to hidden" id="repPhotosBox"><legend>Foto da allegare all'email</legend><div id="repPhotos"></div></fieldset>
+            <div class="rep-act">
+              <button type="button" id="repSend" class="btn dark">Manda il rapporto</button>
+              <button type="button" id="repClose" class="btn ghost small">Chiudi</button>
+            </div>
+            <p id="repLinks" class="muted small"></p>
+          </div>
         </section>
         <section class="card">
           <h3>Cronologia</h3>
@@ -492,10 +643,28 @@
       <label>Account centrale *<input name="account" class="input mono" required maxlength="16" placeholder="es. 1234" autocapitalize="characters"></label>
       <label class="span2">Indirizzo<input name="address" class="input" maxlength="200"></label>
       <label>Città<input name="city" class="input" maxlength="100"></label>
+      <label>Latitudine<input name="lat" class="input mono" inputmode="decimal" maxlength="40" placeholder="es. 44.0605 (o incolla «44.0605, 12.5605»)"></label>
+      <label>Longitudine<input name="lon" class="input mono" inputmode="decimal" maxlength="20" placeholder="es. 12.5605"></label>
+      <div class="span2 pos-row">
+        <button type="button" id="custGeo" class="btn ghost small">Trova la posizione dall'indirizzo</button>
+        <span id="custPosInfo" class="muted small"></span>
+      </div>
+      <p class="span2 muted small">La posizione serve per la mappa e per mandare la guardia più vicina. Se la lasci vuota, la centrale la calcola da sola da indirizzo e città (con OpenStreetMap, a cui vanno solo via e città). La prima guardia arrivata sul posto la corregge col GPS. Una posizione scritta a mano non viene mai cambiata.</p>
       <label>Telefono impianto<input name="phone" class="input" maxlength="60" inputmode="tel"></label>
       <label>Email<input name="email" class="input" maxlength="120" type="email"></label>
       <label>Parola d'ordine<input name="keyword" class="input" maxlength="60" placeholder="per riconoscere il cliente al telefono"></label>
-      <label class="span2">Note<textarea name="notes" class="input" rows="2" maxlength="2000" placeholder="Chiavi, codici cancello, cani, accessi…"></textarea></label>
+      <label>Codice chiave<input name="key_code" class="input mono" maxlength="60" placeholder="es. portachiavi 47, cassetta B"></label>
+      <p class="span2 muted small">Il codice chiave compare nell'app della guardia solo dopo che ha accettato l'intervento, e sparisce quando lo conclude.</p>
+      <label class="span2">Note<textarea name="notes" class="input" rows="2" maxlength="2000" placeholder="Codici cancello, cani, accessi…"></textarea></label>
+    </fieldset>
+
+    <fieldset class="grid">
+      <legend>Rapporto d'intervento al cliente</legend>
+      <p class="span2 muted small">A chi mandare il rapporto dopo un intervento. Più destinatari separati da virgola; ai numeri senza prefisso si aggiunge quello delle impostazioni.</p>
+      <label class="span2">Email<input name="report_emails" class="input" maxlength="600" placeholder="es. titolare@azienda.it, ufficio@azienda.it"></label>
+      <label>SMS<input name="report_phones" class="input" maxlength="300" inputmode="tel" placeholder="es. 333 1234567"></label>
+      <label>WhatsApp<input name="report_whatsapp" class="input" maxlength="300" inputmode="tel" placeholder="es. 333 1234567"></label>
+      <label class="check span2"><input type="checkbox" name="report_auto"> Manda il rapporto da solo quando si chiude un allarme con intervento concluso (mai per impianti in prova)</label>
     </fieldset>
 
     <fieldset>
@@ -576,7 +745,83 @@
   </form>
 </div>
 
+<!-- giro ronda -->
+<div id="roundEditor" class="sheet hidden">
+  <form id="roundForm" class="sheet-box wide" autocomplete="off">
+    <h2 id="roundTitle">Giro ronda</h2>
+    <p class="muted small">La guardia apre il giro sull'app e legge il QR attaccato in ogni punto. Se il giro non parte in tempo, o finisce con punti saltati, arriva un avviso in centrale.</p>
+    <div class="grid">
+      <label>Nome del giro<input name="name" class="input" required maxlength="120" placeholder="es. Giro notte zona industriale"></label>
+      <label>Impianto (facoltativo)<select name="account" class="input"></select></label>
+      <label>Da fare ogni (minuti, 0 = quando serve)<input name="every_minutes" class="input" type="number" min="0" max="10080" value="0"></label>
+      <label>Tempo massimo per finirlo (minuti, 0 = nessuno)<input name="max_minutes" class="input" type="number" min="0" max="1440" value="0"></label>
+      <label>Fascia oraria: dalle<input name="from_time" class="input" type="time"></label>
+      <label>alle (vuote = tutto il giorno)<input name="to_time" class="input" type="time"></label>
+      <div class="span2 days-pick" id="roundDays"></div>
+      <label class="span2">Istruzioni per la guardia<input name="notes" class="input" maxlength="2000" placeholder="es. Controllare anche le finestre del retro"></label>
+      <label class="check span2"><input type="checkbox" name="enabled" checked> Giro attivo</label>
+    </div>
+    <h3 class="sheet-sec">Punti di controllo, nell'ordine del giro</h3>
+    <p class="muted small">Posizione facoltativa: se c'è, la lettura fatta troppo lontano dal punto viene segnalata. La distanza ammessa è in metri.</p>
+    <table class="edit-table t-points">
+      <thead><tr><th>Nome del punto</th><th>Latitudine</th><th>Longitudine</th><th>Distanza</th><th>Note</th><th></th></tr></thead>
+      <tbody id="pointRows"></tbody>
+    </table>
+    <button type="button" id="pointAdd" class="btn ghost small">+ Aggiungi punto</button>
+    <p id="roundErr" class="error" role="alert"></p>
+    <div class="form-actions">
+      <button type="button" id="roundDelete" class="btn danger">Elimina</button>
+      <button type="button" id="roundPrint" class="btn ghost">Stampa i QR</button>
+      <button type="button" id="roundCancel" class="btn ghost">Annulla</button>
+      <button type="submit" class="btn primary">Salva</button>
+    </div>
+  </form>
+</div>
+
+<!-- turno di una guardia -->
+<div id="rotaEditor" class="sheet hidden">
+  <form id="rotaForm" class="sheet-box" autocomplete="off">
+    <h2 id="rotaTitle">Turno</h2>
+    <p id="rotaState" class="muted small"></p>
+    <div class="grid">
+      <label class="span2">Guardia<select name="user_id" class="input" required></select></label>
+      <label>Giorno<input name="day" class="input" type="date" required></label>
+      <div class="rota-presets"><span class="muted small">Turni tipo</span>
+        <button type="button" class="btn ghost small" data-preset="06:00-14:00">6–14</button>
+        <button type="button" class="btn ghost small" data-preset="14:00-22:00">14–22</button>
+        <button type="button" class="btn ghost small" data-preset="22:00-06:00">22–6</button>
+      </div>
+      <label>Dalle<input name="from" class="input" type="time" required></label>
+      <label>Alle<input name="to" class="input" type="time" required></label>
+      <p id="rotaNight" class="span2 muted small hidden">Finisce il giorno dopo.</p>
+      <label class="span2">Zona o servizio<input name="place" class="input" maxlength="80" placeholder="es. Zona industriale, pattuglia 2"></label>
+      <label class="span2">Note per la guardia<input name="notes" class="input" maxlength="500" placeholder="es. Prendere le chiavi del cliente Rossi in sede"></label>
+    </div>
+    <p id="rotaErr" class="error" role="alert"></p>
+    <div class="form-actions">
+      <button type="button" id="rotaDelete" class="btn danger">Elimina</button>
+      <button type="button" id="rotaCancel" class="btn ghost">Annulla</button>
+      <button type="submit" class="btn primary">Salva</button>
+    </div>
+  </form>
+</div>
+
+<!-- QR dei punti di controllo, solo in stampa -->
+<div id="printQr" class="print-only"></div>
+
 <!-- utente web -->
+<!-- chat con una guardia -->
+<div id="chatSheet" class="sheet hidden">
+  <form id="chatForm" class="sheet-box chat-box" autocomplete="off">
+    <div class="chat-head"><h2 id="chatTitle">Chat</h2><button type="button" id="chatClose" class="btn ghost small">Chiudi</button></div>
+    <ul id="chatList" class="chat-list" aria-live="polite"></ul>
+    <div class="chat-send">
+      <textarea id="chatText" class="input" rows="2" maxlength="2000" placeholder="Scrivi alla guardia (Invio per mandare, Maiusc+Invio per andare a capo)"></textarea>
+      <button type="submit" class="btn primary">Manda</button>
+    </div>
+  </form>
+</div>
+
 <div id="userEditor" class="sheet hidden">
   <form id="userForm" class="sheet-box" autocomplete="off">
     <h2 id="userTitle">Utente</h2>
@@ -585,6 +830,8 @@
       <label>Nome e cognome<input name="full_name" class="input" maxlength="80"></label>
       <label>Gruppo<select name="group_id" class="input" required></select></label>
       <label>Password <span id="pwHint" class="muted"></span><input name="password" class="input" type="password" autocomplete="new-password" minlength="8"></label>
+      <label>Email per il codice di riserva<input name="mfa_email" class="input" type="email" maxlength="120" autocomplete="off"></label>
+      <label>Cellulare per il codice di riserva<input name="mfa_phone" class="input" inputmode="tel" maxlength="30" autocomplete="off" placeholder="SMS o WhatsApp"></label>
       <label class="check span2"><input name="enabled" type="checkbox" checked> Accesso attivo</label>
       <p class="span2 muted small" id="user2fa"></p>
     </div>
@@ -694,7 +941,7 @@
     <div class="me-pw desk-only">
       <h3 class="sheet-sec">Tasti rapidi (PC)</h3>
       <dl class="keys">
-        <dt><kbd>Alt</kbd> + <kbd>1</kbd>…<kbd>6</kbd></dt><dd>Cruscotto, Allarmi, Registro, Impianti, Report, Gestione</dd>
+        <dt><kbd>Alt</kbd> + <kbd>1</kbd>…<kbd>7</kbd></dt><dd>Cruscotto, Allarmi, Registro, Impianti, Guardie, Report, Gestione</dd>
         <dt><kbd>Alt</kbd> + <kbd>A</kbd></dt><dd>Apri il prossimo allarme da gestire</dd>
         <dt><kbd>Alt</kbd> + <kbd>M</kbd></dt><dd>Audio acceso / spento</dd>
         <dt><kbd>F2</kbd></dt><dd>Cerca un impianto</dd>
@@ -706,12 +953,23 @@
       <div id="tfaBox" class="tfa-box"></div>
     </div>
     <div class="me-pw">
+      <h3 class="sheet-sec">Codice di riserva</h3>
+      <p class="muted small">Se non hai il telefono con l'app di autenticazione, all'accesso puoi farti mandare un codice qui. Per salvare serve la password attuale.</p>
+      <div class="grid">
+        <label>Email<input id="meMfaEmail" class="input" type="email" maxlength="120" autocomplete="off"></label>
+        <label>Cellulare (SMS o WhatsApp)<input id="meMfaPhone" class="input" inputmode="tel" maxlength="30" autocomplete="off"></label>
+        <label>Password attuale<input id="meMfaPw" class="input" type="password" autocomplete="current-password"></label>
+        <div class="me-act"><button type="button" id="meMfaSave" class="btn ghost">Salva i recapiti</button></div>
+      </div>
+    </div>
+    <div class="me-pw">
       <h3 class="sheet-sec">Cambia password</h3>
       <div class="grid">
         <label>Password attuale<input name="old" class="input" type="password" autocomplete="current-password"></label>
         <label>Nuova password<input name="new" class="input" type="password" autocomplete="new-password" minlength="8"></label>
       </div>
     </div>
+    <p class="muted small me-ver"><span id="meVerTxt"></span> <button type="button" id="meVersion" class="btn small ghost hidden">Novità e aggiornamenti</button></p>
     <p id="meErr" class="error" role="alert"></p>
     <div class="form-actions">
       <button type="button" id="logout" class="btn danger">Esci</button>
@@ -736,6 +994,7 @@
 <div id="toast" class="toast hidden" role="status"></div>
 <script src="static/demo-data.js"></script>
 <script src="static/demo-mock.js"></script>
+<script src="static/mappa.js"></script>
 <script src="static/app.js"></script>
 <div id="demoBar" style="position:fixed;z-index:50;left:50%;transform:translateX(-50%);bottom:12px;background:#6cc9e0;color:#06222b;font:600 13px/1.3 system-ui,sans-serif;padding:8px 14px;border-radius:8px;box-shadow:0 6px 20px rgba(0,0,0,.4);max-width:94vw;text-align:center">Demo di Vegl-IO con dati finti: prova a prendere in carico e chiudere gli allarmi. <a href="https://github.com/ca-rn/vegl-io" style="color:inherit">Installa Vegl-IO</a></div><style>html.foto #demoBar { display: none; } @media (max-width: 760px) { #demoBar { bottom: calc(84px + env(safe-area-inset-bottom)) !important; } }</style>
 </body>

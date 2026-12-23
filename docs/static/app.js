@@ -40,6 +40,9 @@ const VIEW_INFO = {
   pending: ["Allarmi", "In ordine di gravità"],
   all: ["Registro eventi", "Tutto quello che arriva dalle centrali"],
   customers: ["Impianti", "Clienti, zone, partizioni e stato in tempo reale"],
+  guards: ["Guardie", "Chi è in servizio, dove si trova e i giri ronda"],
+  map: ["Mappa", "Guardie e impianti in tempo reale"],
+  rota: ["Turni", "Pianifica la settimana delle guardie e inviala sulla loro app"],
   report: ["Report", "Statistiche, esiti e tempi di intervento"],
   admin: ["Gestione", "Utenti e gruppi, ricevitori, backup e sicurezza"],
 };
@@ -179,12 +182,12 @@ function countUp(el, to) {
   requestAnimationFrame(step);
 }
 
-function toast(msg) {
+function toast(msg, ms = 2800) {
   const t = $("#toast");
   t.textContent = msg;
   t.classList.remove("hidden");
   clearTimeout(toast.timer);
-  toast.timer = setTimeout(() => t.classList.add("hidden"), 2800);
+  toast.timer = setTimeout(() => t.classList.add("hidden"), ms);
 }
 
 async function api(path, { method = "GET", body } = {}) {
@@ -567,6 +570,7 @@ async function openIncident(id) {
   const same = state.incident && state.incident.event.id === d.event.id;
   state.incident = d;
   renderIncident();
+  if (!same && can("guards.manage")) loadGuards().catch(() => {});   // chi è libero adesso
   if (!same) $("#incClose").classList.add("hidden");
   $("#incident").classList.remove("hidden");
   if (!same) $("#incident").scrollTop = 0;
@@ -658,6 +662,7 @@ function renderIncident() {
   }));
 
   renderIncidentDispatches();
+  renderIncidentReport();
   renderIncidentMedia();
 
   // cronologia
@@ -731,9 +736,11 @@ function renderIncidentDispatches() {
   const open = ATTENTION.has(e.category) && !e.acked_at;
   $("#incDispatchBox").classList.toggle("hidden", !open && !dispatches.length);
   $("#incDispatchForm").classList.toggle("hidden", !open || !can("dispatch"));
+  renderGuardPick(open);
   const step = (label, at, cls) => `<div class="step ${cls}"><b>${at ? esc(hhmm(at)) : "—"}</b>${label}</div>`;
   $("#incDispatches").innerHTML = dispatches.map((d) => {
-    const st = d.ended_at ? "Intervento concluso" : d.arrived_at ? `Sul posto da ${minsSince(d.arrived_at)}` : `In viaggio da ${minsSince(d.sent_at)}`;
+    const st = d.ended_at ? "Intervento concluso" : d.arrived_at ? `Sul posto da ${minsSince(d.arrived_at)}` : d.guard_id && !d.accepted_at
+      ? `Inviato da ${minsSince(d.sent_at)}, la guardia non ha ancora accettato` : `In viaggio da ${minsSince(d.sent_at)}`;
     const trip = d.arrived_at
       ? ` · arrivata in ${Math.max(0, Math.round((new Date(d.arrived_at) - new Date(d.sent_at)) / 60000))} min` : "";
     return `<li class="dsp">
@@ -742,12 +749,91 @@ function renderIncidentDispatches() {
         ${step("Arrivata", d.arrived_at, d.arrived_at ? "done" : d.ended_at ? "" : "now")}
         ${step("Conclusa", d.ended_at, d.ended_at ? "done" : d.arrived_at ? "now" : "")}</div>
       ${d.report ? `<p>${esc(d.report)}</p>` : ""}
+      ${d.support_at ? `<p class="dsp-support">Ha chiesto una macchina di supporto alle ${esc(hhmm(d.support_at))}${d.support_note ? ": " + esc(d.support_note) : ""}</p>` : ""}
+      ${d.signature_id ? `<p class="muted small"><a href="/api/media/${d.signature_id}" target="_blank" rel="noopener">Firma della guardia</a></p>` : ""}
       ${!d.ended_at && can("dispatch") ? `<div class="dsp-act">
         ${!d.arrived_at ? `<button type="button" class="btn small ok" data-arr="${d.id}">Arrivata sul posto</button>` : ""}
         <button type="button" class="btn small dark" data-end="${d.id}">Intervento concluso…</button></div>` : ""}
     </li>`;
   }).join("");
 }
+
+// rapporto d'intervento al cliente: anteprima modificabile, destinatari dalla scheda, invii già fatti
+const REP_CH = { email: "Email", sms: "SMS", whatsapp: "WhatsApp" };
+function renderIncidentReport() {
+  const { event: e, customer: c, dispatches = [] } = state.incident;
+  const show = !!c && can("events.handle") && (dispatches.length > 0 || !!e.acked_at) && ATTENTION.has(e.category);
+  $("#incReportBox").classList.toggle("hidden", !show);
+  if (!show) return;
+  const has = c.report_emails || c.report_phones || c.report_whatsapp;
+  $("#repInfo").textContent = has
+    ? (c.report_auto ? "Per questo impianto il rapporto parte da solo quando l'allarme con intervento viene chiuso." : "")
+    : "Nella scheda del cliente non ci sono destinatari per il rapporto: aggiungili in «Rapporto d'intervento al cliente».";
+  if (state.repEvent !== e.id) {
+    state.repEvent = e.id;
+    $("#repBody").classList.add("hidden");
+    $("#repOpen").classList.remove("hidden");
+    $("#repSent").innerHTML = "";
+    loadReportSent(e.id);
+  }
+}
+function renderRepSent(rows) {
+  $("#repSent").innerHTML = rows.map((r) => `<li class="${r.ok ? "ok" : "ko"}">${esc(fmtFull(r.at))} · ${esc(REP_CH[r.channel] || r.channel)}
+    a ${esc(r.recipient)} · ${r.ok ? "inviato" : "NON inviato: " + esc(r.error)}${r.auto ? " · automatico" : ` · da ${esc(r.by)}`}</li>`).join("");
+}
+async function loadReportSent(eid) {
+  try {
+    const r = await api(`/api/events/${eid}/report`);
+    if (state.repEvent === eid) { state.rep = r; renderRepSent(r.sent); }
+  } catch { /* scheda cliente mancante: il riquadro resta senza storico */ }
+}
+async function openReport() {
+  const e = state.incident.event;
+  let r;
+  try { r = state.rep = await api(`/api/events/${e.id}/report`); } catch (err) { toast(err.message); return; }
+  $("#repSubject").value = r.subject;
+  $("#repText").value = r.text;
+  $("#repShort").value = r.short;
+  const opts = [];
+  for (const ch of ["email", "sms", "whatsapp"]) {
+    for (const to of r.recipients[ch] || []) {
+      const ok = r.channels[ch];
+      opts.push(`<label class="check${ok ? "" : " muted"}"><input type="checkbox" data-ch="${ch}" value="${esc(to)}" ${ok ? "checked" : "disabled"}>
+        ${esc(REP_CH[ch])}: ${esc(to)}${ok ? "" : ch === "email" ? " (email non configurata nelle impostazioni)" : " (Twilio non configurato nelle impostazioni)"}</label>`);
+    }
+  }
+  $("#repTo").innerHTML = opts.join("") || `<p class="muted small">Nessun destinatario nella scheda del cliente.</p>`;
+  $("#repPhotosBox").classList.toggle("hidden", !r.photos.length);
+  $("#repPhotos").innerHTML = r.photos.map((p) => `<label class="check"><input type="checkbox" data-photo="${p.id}">
+    <a href="${esc(p.url)}" target="_blank" rel="noopener">${esc(p.name || "foto")}</a></label>`).join("");
+  // senza Twilio: collegamenti che aprono WhatsApp o gli SMS di questo dispositivo con il testo già scritto
+  const links = [];
+  for (const to of r.recipients.whatsapp || []) if (!r.channels.whatsapp) links.push(`<a href="https://wa.me/${to.replace(/\D/g, "")}?text=${encodeURIComponent(r.text)}" target="_blank" rel="noopener">WhatsApp a ${esc(to)}</a>`);
+  for (const to of r.recipients.sms || []) if (!r.channels.sms) links.push(`<a href="sms:${esc(to)}?body=${encodeURIComponent(r.short)}">SMS a ${esc(to)}</a>`);
+  $("#repLinks").innerHTML = links.length ? `Manda dal tuo telefono o PC: ${links.join(" · ")}` : "";
+  renderRepSent(r.sent);
+  $("#repBody").classList.remove("hidden");
+  $("#repOpen").classList.add("hidden");
+}
+async function sendReport() {
+  const e = state.incident.event;
+  const to = [...$("#repTo").querySelectorAll("input:checked")].map((i) => ({ channel: i.dataset.ch, to: i.value }));
+  if (!to.length) { toast("Scegli almeno un destinatario"); return; }
+  const photos = [...$("#repPhotos").querySelectorAll("input:checked")].map((i) => Number(i.dataset.photo));
+  const btn = $("#repSend");
+  btn.disabled = true;
+  try {
+    const r = await api(`/api/events/${e.id}/report`, { method: "POST", body: {
+      subject: $("#repSubject").value, text: $("#repText").value, short: $("#repShort").value, to, photos } });
+    const ko = r.sent.filter((x) => !x.ok).length;
+    toast(ko ? `Rapporto: ${r.sent.length - ko} inviati, ${ko} non riusciti (vedi sotto)` : "Rapporto inviato al cliente", 5000);
+    renderRepSent(r.all);
+    if (!ko) { $("#repBody").classList.add("hidden"); $("#repOpen").classList.remove("hidden"); }
+  } catch (err) { toast(err.message, 5000); } finally { btn.disabled = false; }
+}
+$("#repOpen").addEventListener("click", openReport);
+$("#repSend").addEventListener("click", sendReport);
+$("#repClose").addEventListener("click", () => { $("#repBody").classList.add("hidden"); $("#repOpen").classList.remove("hidden"); });
 
 async function addNote(text) {
   const e = state.incident && state.incident.event;
@@ -847,6 +933,22 @@ async function onNotices(account) {
 function notifyBrowser(e) {
   if (!("Notification" in window) || Notification.permission !== "granted" || !document.hidden || state.pushOn) return;
   try { new Notification(`${CAT_LABEL[e.category] || ""}: ${e.description}`, { body: where(e), tag: "ev" + e.id, requireInteraction: true }); } catch {}
+}
+
+// una guardia sul posto chiede una macchina di supporto: avviso ben visibile, suono breve e notifica
+function onSupport(msg) {
+  const d = msg.dispatch || {};
+  const text = `${d.patrol || "La guardia"} chiede una macchina di supporto a ${d.site || d.account}` + (msg.note ? `: ${msg.note}` : "");
+  toast(text, 15000);
+  try {
+    sound.ctx = sound.ctx || new AudioContext(); sound.ctx.resume();
+    const o = sound.ctx.createOscillator(), g = sound.ctx.createGain();
+    o.type = "square"; o.frequency.value = 880; g.gain.value = 0.2;
+    o.connect(g).connect(sound.ctx.destination); o.start(); o.stop(sound.ctx.currentTime + 1.2);
+  } catch {}
+  if ("Notification" in window && Notification.permission === "granted" && document.hidden && !state.pushOn) {
+    try { new Notification("Supporto richiesto", { body: text, tag: "sup" + d.id, requireInteraction: true }); } catch {}
+  }
 }
 
 /* ------------------------------------------------------------------ clienti */
@@ -1016,7 +1118,8 @@ const rowsData = (tbody, key = "number") => [...tbody.querySelectorAll("tr")].ma
   .filter((r) => r[key] || r.name || r.phone);
 const nextNumber = (tbody) => Math.max(0, ...rowsData(tbody).map((r) => parseInt(r.number, 10) || 0)) + 1;
 const CUST_FIELDS = ["name", "account", "address", "city", "phone", "email", "keyword", "notes", "procedure", "aes_key",
-  "supervision_timeout", "schedule_grace", "closed_days", "cameras"];
+  "supervision_timeout", "schedule_grace", "closed_days", "cameras", "lat", "lon", "key_code", "report_emails",
+  "report_phones", "report_whatsapp"];
 
 // orari di apertura: una riga per giorno, giorno vuoto = chiuso
 function renderSchedule(raw) {
@@ -1049,8 +1152,11 @@ async function openCustomer(id, account = "") {
   }
   state.editing = c;
   const f = $("#custForm");
+  state.geoFound = null;
   for (const k of CUST_FIELDS) f.elements[k].value = c[k] ?? "";
   f.elements.check_open.checked = !!c.check_open;
+  f.elements.report_auto.checked = !!c.report_auto;
+  renderPosInfo(c);
   $("#custTitle").textContent = id ? c.name : "Nuovo impianto";
   $("#custErr").textContent = "";
   renderCustLive();
@@ -1195,6 +1301,9 @@ async function saveCustomer(ev) {
   const data = Object.fromEntries(CUST_FIELDS.map((k) => [k, f.elements[k].value.trim()]));
   data.supervision_timeout = parseInt(data.supervision_timeout || "0", 10) || 0;
   data.schedule_grace = data.schedule_grace === "" ? 30 : parseInt(data.schedule_grace, 10);
+  data.report_auto = f.elements.report_auto.checked;
+  const gf = state.geoFound;
+  if (gf && gf.lat === data.lat && gf.lon === data.lon) data.pos_auto = gf.label;
   data.check_open = f.elements.check_open.checked;
   try { data.schedule = scheduleData(); } catch (err) {
     $("#custErr").textContent = err.message;
@@ -1346,6 +1455,8 @@ function openUser(u) {
   f.elements.username.value = u ? u.username : "";
   f.elements.username.disabled = !!u;
   f.elements.full_name.value = u ? u.full_name || "" : "";
+  f.elements.mfa_email.value = u ? u.mfa_email || "" : "";
+  f.elements.mfa_phone.value = u ? u.mfa_phone || "" : "";
   const op = (state.groups || []).find((g) => g.key === "operator");
   f.elements.group_id.value = u ? u.group_id : (op ? op.id : "");
   f.elements.enabled.checked = u ? !!u.enabled : true;
@@ -1364,7 +1475,8 @@ function openUser(u) {
 async function saveUser(ev) {
   ev.preventDefault();
   const f = $("#userForm");
-  const data = { full_name: f.elements.full_name.value.trim(), group_id: Number(f.elements.group_id.value), enabled: f.elements.enabled.checked };
+  const data = { full_name: f.elements.full_name.value.trim(), group_id: Number(f.elements.group_id.value), enabled: f.elements.enabled.checked,
+    mfa_email: f.elements.mfa_email.value.trim(), mfa_phone: f.elements.mfa_phone.value.trim() };
   if (f.elements.password.value) data.password = f.elements.password.value;
   try {
     if (state.editingUser) await api(`/api/users/${state.editingUser.id}`, { method: "PUT", body: data });
@@ -1465,7 +1577,112 @@ async function loadSettings() {
   fillForm($("#sec-policy"), s);
   $("#notifyCats").innerHTML = Object.entries(CAT_LABEL).map(([k, v]) =>
     `<label class="check"><input type="checkbox" data-cat="${k}"${(s.notify_categories || []).includes(k) ? " checked" : ""}> ${esc(v)}</label>`).join("");
+  $("#autoCats").innerHTML = "<span class=\"muted small\">Per quali allarmi:</span>" + ["alarm", "panic", "fire", "tamper", "schedule"]
+    .map((k) => `<label class="check"><input type="checkbox" data-acat="${k}"${(s.auto_dispatch_categories || []).includes(k) ? " checked" : ""}> ${esc(CAT_LABEL[k] || k)}</label>`).join("");
   setPatrols(String(s.patrols || "").split("\n").map((p) => p.trim()).filter(Boolean));
+}
+/* ---- servizio di mappe */
+const NOMINATIM = "https://nominatim.openstreetmap.org/search";
+async function loadMaps() {
+  const [s, c] = await Promise.all([api("/api/settings"), api("/api/settings/maps")]);
+  state.settings = s;
+  state.mapCat = c;
+  const f = $("#sub-maps");
+  $("#mapProvider").innerHTML = c.providers.map((p) => `<option value="${esc(p.id)}">${esc(p.name)}</option>`).join("");
+  fillForm(f, s);
+  f.elements.map_provider.value = c.current;
+  if (c.current !== "custom") f.elements.map_tiles.value = "";
+  $("#geoMode").value = !s.geocoder_url ? "off" : s.geocoder_url === NOMINATIM ? "osm" : "custom";
+  $("#mapErr").textContent = "";
+  showMapFields();
+}
+function showMapFields() {
+  const f = $("#sub-maps"), list = state.mapCat.providers;
+  const p = list.find((x) => x.id === f.elements.map_provider.value) || list[0];
+  const cur = list.find((x) => x.id === state.mapCat.current) || {};
+  f.querySelectorAll(".map-key").forEach((el) => el.classList.toggle("hidden", !p.key));
+  f.querySelectorAll(".map-custom").forEach((el) => el.classList.toggle("hidden", p.id !== "custom"));
+  f.querySelector(".geo-custom").classList.toggle("hidden", $("#geoMode").value !== "custom");
+  // la chiave salvata vale solo per il suo fornitore
+  if (p.family !== cur.family && f.elements.map_key.value === state.settings.map_key) f.elements.map_key.value = "";
+  if (p.family === cur.family && !f.elements.map_key.value) f.elements.map_key.value = state.settings.map_key || "";
+  $("#mapHelp").innerHTML = p.key
+    ? `Serve una chiave: la crei <a href="${esc(p.signup)}" target="_blank" rel="noopener noreferrer">sul sito del fornitore</a>, dove trovi anche prezzi e condizioni. Limitala al dominio di questa centrale: la chiave arriva al browser di chi apre la mappa.`
+    : esc(p.help || "Indirizzo https con {z}, {x} e {y} e immagini da 256 pixel. Scrivi l'attribuzione che chiede il servizio.");
+  $("#mapTestMsg").textContent = "";
+}
+function mapValues() {
+  const data = formValues($("#sub-maps"));
+  if (data.map_provider !== "custom") { delete data.map_tiles; delete data.map_attribution; delete data.map_invert; }
+  const mode = $("#geoMode").value;
+  if (mode !== "custom") data.geocoder_url = mode === "osm" ? NOMINATIM : "";
+  return data;
+}
+async function testMap() {
+  const msg = $("#mapTestMsg"), btn = $("#mapTest");
+  btn.disabled = true; msg.className = "small muted"; msg.textContent = "Prova in corso…";
+  try {
+    await api("/api/settings/maps/test", { method: "POST", body: mapValues() });
+    msg.className = "small ok"; msg.textContent = "Funziona. Salva per usarlo.";
+  } catch (err) { msg.className = "small ko"; msg.textContent = err.message; }
+  btn.disabled = false;
+}
+async function saveMaps(ev) {
+  ev.preventDefault();
+  const data = mapValues();
+  if ($("#geoMode").value === "custom" && !data.geocoder_url) { $("#mapErr").textContent = "Scrivi l'indirizzo del servizio di posizione, oppure scegli «Spento»"; return; }
+  try {
+    const before = JSON.stringify(state.mapCat.map);
+    await api("/api/settings", { method: "PUT", body: data });
+    const now = await api("/api/settings/maps");
+    toast("Mappe salvate");
+    // il permesso di caricare immagini dal servizio nuovo arriva con la pagina: si ricarica
+    if (JSON.stringify(now.map) !== before) { localStorage.removeItem("mapStyle"); setTimeout(() => location.reload(), 700); } else loadMaps();
+  } catch (err) { $("#mapErr").textContent = err.message; }
+}
+
+/* ---- versione installata e aggiornamenti */
+const fmtDay = (d) => /^\d{4}-\d{2}-\d{2}/.test(d || "") ? new Date(d.slice(0, 10) + "T12:00:00").toLocaleDateString("it-IT", { day: "numeric", month: "long", year: "numeric" }) : "";
+async function loadVersion() { renderVersion(await api("/api/version")); }
+function renderVersion(v) {
+  const u = v.update || {}, l = u.latest;
+  $("#verDot").classList.toggle("hidden", u.status !== "update");
+  const mine = v.news.find((n) => n.version === v.version) || {};
+  $("#verTiles").innerHTML = [
+    [v.version, `Installata${mine.date ? " · " + fmtDay(mine.date) : ""}`, "arm"],
+    [l ? l.version : "—", l ? `Ultima pubblicata${l.date ? " · " + fmtDay(l.date) : ""}` : "Ultima pubblicata", u.status === "update" ? "schedule" : ""],
+    [v.started ? minsSince(v.started) : "—", "In funzione da", ""],
+  ].map(([n, t, c]) => `<div class="tile${c ? " c-" + c : ""}"><b>${esc(n)}</b><span>${esc(t)}</span></div>`).join("");
+  const line = { update: ["", `È disponibile Vegl-IO ${l && l.version}`],
+    current: ["ok", "Hai l'ultima versione"],
+    ahead: ["ok", "La tua versione è più recente dell'ultima pubblicata: non c'è niente da aggiornare"],
+    unknown: ["", ""] }[u.status] || ["", ""];
+  $("#verState").innerHTML = (line[1] ? `<div class="notice-inline ${line[0]}">${line[0] ? "" : IC.warn}${esc(line[1])}</div>` : "")
+    + (u.error ? `<p class="error small">Ultimo controllo non riuscito: ${esc(u.error)}</p>` : "")
+    + `<p class="muted small">${u.checked_at ? "Controllato " + esc(ago(u.checked_at)) : "Non ancora controllato da quando la centrale è partita"}</p>`;
+  $("#verAuto").checked = v.auto;
+  for (const id of ["#verAutoBox", "#verCheck", "#verNote"]) $(id).classList.toggle("hidden", !v.can_check);
+  $("#verNew").innerHTML = u.status === "update" ? `<fieldset><legend>Vegl-IO ${esc(l.version)}</legend>
+      ${l.notes ? `<div class="ver-notes">${esc(l.notes)}</div>` : ""}
+      <p><a href="${esc(l.url)}" target="_blank" rel="noopener noreferrer">Note complete su GitHub</a></p>
+      <p><b>Come si aggiorna:</b> fai un backup da Gestione › Backup, poi rilancia sul server lo stesso comando usato per installare Vegl-IO. Configurazione e dati restano.</p></fieldset>` : "";
+  const old = v.nodes.filter((n) => !n.same);
+  $("#verNodes").innerHTML = v.nodes.length ? `<h3 class="section-title">Ricevitori</h3>
+    ${old.length ? `<div class="notice-inline">${IC.warn}Non hanno la stessa versione della centrale: ${esc(old.map((n) => n.name).join(", "))}. Aggiornali.</div>` : ""}
+    <ul class="list compact">${v.nodes.map((n) => `<li class="ev ${n.same ? "c-restore" : "c-fault"}"><div class="main">${esc(n.name)}</div><div class="sub">Versione ${esc(n.version)}${n.local ? " · su questo server" : ""}</div></li>`).join("")}</ul>` : "";
+  $("#verNews").innerHTML = v.news.map((n) => `<section><h4>${esc(n.version)} ${esc(n.name)}<small>${esc(fmtDay(n.date))}</small></h4>
+    <ul>${n.items.map((x) => `<li>${esc(x)}</li>`).join("")}</ul></section>`).join("");
+}
+async function checkVersion() {
+  const b = $("#verCheck");
+  b.disabled = true; b.textContent = "Controllo…";
+  try { renderVersion(await api("/api/version/check", { method: "POST" })); } catch (err) { toast(err.message); }
+  b.disabled = false; b.textContent = "Controlla adesso";
+}
+async function saveAutoCheck() {
+  const box = $("#verAuto");
+  try { await api("/api/settings", { method: "PUT", body: { update_check: box.checked } }); toast(box.checked ? "Controllo automatico acceso" : "Controllo automatico spento"); }
+  catch (err) { box.checked = !box.checked; toast(err.message); }
 }
 function formValues(f) {
   const data = {};
@@ -1478,6 +1695,9 @@ async function saveSettings(ev) {
   ev.preventDefault();
   const data = formValues($("#sub-notify"));
   data.notify_categories = [...$("#sub-notify").querySelectorAll("[data-cat]:checked")].map((x) => x.dataset.cat);
+  data.auto_dispatch_categories = [...$("#sub-notify").querySelectorAll("[data-acat]:checked")].map((x) => x.dataset.acat);
+  if (data.auto_dispatch && !(state.settings || {}).auto_dispatch
+      && !confirm("Accendere l'invio automatico? Gli allarmi scelti partiranno da soli verso la guardia libera più vicina, senza che un operatore decida.")) return;
   try {
     await api("/api/settings", { method: "PUT", body: data });
     $("#setErr").textContent = "";
@@ -1729,7 +1949,10 @@ async function loadMonitors() {
   $("#monList").innerHTML = listOr(d.monitors.map((m) => `<li class="ev ${m.enabled ? (m.paired ? "c-arm" : "c-test") : "c-test acked"}">
       <div class="main">${esc(m.name)} ${m.paired ? "" : `<span class="pill late">in attesa di abbinamento</span>`}${m.enabled ? "" : ` <span class="pill">sospeso</span>`}</div>
       <div class="sub">${m.paired ? `ultimo collegamento ${m.last_seen ? ago(m.last_seen) : "mai"}${m.last_ip ? " da " + esc(m.last_ip) : ""}` : `link valido fino alle ${hhmm(m.pair_expires)}`} · creato da ${esc(m.created_by || "")}</div>
-      <div class="when"><span class="row-act">${m.paired ? `<button class="chip-btn" data-mtoggle="${m.id}" data-en="${m.enabled ? 0 : 1}">${m.enabled ? "Sospendi" : "Riattiva"}</button>` : ""}
+      ${m.paired ? `<div class="sub">Mostra anche: stato dei servizi <b>${m.show_services ? "sì" : "no"}</b> · guardie in servizio e posizioni <b>${m.show_guards ? "sì" : "no"}</b></div>` : ""}
+      <div class="when"><span class="row-act">${m.paired ? `<button class="chip-btn" data-mopt="show_services" data-mid="${m.id}" data-on="${m.show_services ? 0 : 1}">${m.show_services ? "Nascondi servizi" : "Mostra servizi"}</button>
+        <button class="chip-btn" data-mopt="show_guards" data-mid="${m.id}" data-on="${m.show_guards ? 0 : 1}">${m.show_guards ? "Nascondi guardie" : "Mostra guardie"}</button>
+        <button class="chip-btn" data-mtoggle="${m.id}" data-en="${m.enabled ? 0 : 1}">${m.enabled ? "Sospendi" : "Riattiva"}</button>` : ""}
         <button class="chip-btn" data-mdel="${m.id}">Revoca</button></span></div></li>`), "Nessun monitor abbinato");
   $("#monList").querySelectorAll("[data-mdel]").forEach((b) => b.addEventListener("click", async () => {
     if (!confirm("Revocare il monitor? Lo schermo torna alla pagina di accesso.")) return;
@@ -1737,6 +1960,12 @@ async function loadMonitors() {
   }));
   $("#monList").querySelectorAll("[data-mtoggle]").forEach((b) => b.addEventListener("click", async () => {
     try { await api(`/api/monitors/${b.dataset.mtoggle}`, { method: "PUT", body: { enabled: b.dataset.en === "1" } }); loadMonitors(); } catch (err) { toast(err.message); }
+  }));
+  $("#monList").querySelectorAll("[data-mopt]").forEach((b) => b.addEventListener("click", async () => {
+    const on = b.dataset.on === "1";
+    if (on && b.dataset.mopt === "show_guards" &&
+        !confirm("Il monitor mostrerà nomi e posizioni delle guardie in servizio a chiunque lo veda. Attivare?")) return;
+    try { await api(`/api/monitors/${b.dataset.mid}`, { method: "PUT", body: { [b.dataset.mopt]: on } }); loadMonitors(); } catch (err) { toast(err.message); }
   }));
   $("#monHelp").textContent = (d.trusted.length ? `Attenzione: questi indirizzi vedono il sinottico senza abbinamento (config.toml, [web] trusted): ${d.trusted.join(", ")}. ` : "") +
     (d.legacy_key ? "È ancora attiva la vecchia chiave del monitor nel config.toml: ogni schermo che la usa compare qui e si può revocare; meglio toglierla e abbinare i monitor con il link." : "");
@@ -1864,14 +2093,26 @@ function showSub(name) {
     name = first.dataset.sub;
   }
   document.querySelectorAll(".subtab").forEach((x) => x.classList.toggle("active", x.dataset.sub === name));
+  document.querySelector(".subtab.active").scrollIntoView({ block: "nearest", inline: "center" });
   document.querySelectorAll(".subpanel").forEach((v) => v.classList.toggle("active", v.id === "sub-" + name));
   const load = { users: loadUsers, notify: loadSettings, audit: loadAudit, backup: loadBackups, receiver: loadReceiver,
-    monitors: loadMonitors, security: loadSecurity }[name];
+    monitors: loadMonitors, security: loadSecurity, maps: loadMaps, version: loadVersion }[name];
+  sessionStorage.setItem("sub", name);
   load().catch((err) => toast(err.message));
 }
 
 $("#userNew").addEventListener("click", () => openUser(null));
 $("#userCancel").addEventListener("click", () => dlg("#userEditor", false));
+$("#roundNew").addEventListener("click", () => openRound());
+$("#roundList").addEventListener("click", (ev) => {
+  const li = ev.target.closest("[data-round]");
+  if (li) openRound((state.rounds || []).find((r) => r.id === Number(li.dataset.round)));
+});
+$("#roundForm").addEventListener("submit", saveRound);
+$("#roundCancel").addEventListener("click", () => dlg("#roundEditor", false));
+$("#roundDelete").addEventListener("click", deleteRound);
+$("#roundPrint").addEventListener("click", printRoundQr);
+$("#pointAdd").addEventListener("click", () => { const tr = pointRow(); $("#pointRows").appendChild(tr); tr.querySelector("input").focus(); });
 $("#userForm").addEventListener("submit", saveUser);
 $("#userDelete").addEventListener("click", deleteUser);
 $("#user2faReset").addEventListener("click", reset2fa);
@@ -1882,6 +2123,17 @@ $("#groupDelete").addEventListener("click", deleteGroup);
 $("#groupAll").addEventListener("change", (e) => $("#groupAccounts").classList.toggle("hidden", e.target.checked));
 $("#sub-notify").addEventListener("submit", saveSettings);
 $("#sec-policy").addEventListener("submit", savePolicy);
+$("#sub-maps").addEventListener("submit", saveMaps);
+$("#mapProvider").addEventListener("change", showMapFields);
+$("#geoMode").addEventListener("change", showMapFields);
+$("#mapTest").addEventListener("click", testMap);
+$("#verCheck").addEventListener("click", checkVersion);
+$("#verAuto").addEventListener("change", saveAutoCheck);
+$("#meVersion").addEventListener("click", () => {
+  $("#meSheet").classList.add("hidden");
+  sessionStorage.setItem("sub", "version");
+  showView("admin");
+});
 $("#setTest").addEventListener("click", testSettings);
 $("#auditUser").addEventListener("change", () => loadAudit().catch((e) => toast(e.message)));
 $("#auditVerify").addEventListener("click", verifyAudit);
@@ -2018,6 +2270,10 @@ function openMe() {
   $("#swSound").checked = !state.muted;
   $("#swVoice").checked = state.voice;
   $("#swDark").checked = state.theme === "dark";
+  $("#meMfaEmail").value = state.me.mfa_email || "";
+  $("#meMfaPhone").value = state.me.mfa_phone || "";
+  $("#meVerTxt").textContent = "Vegl-IO " + (((state.meta || {}).node || {}).version || "");
+  $("#meVersion").classList.toggle("hidden", isMon || document.querySelector('.tab[data-view="admin"]').classList.contains("hidden"));
   renderPushBox();
   $("#meSheet").classList.remove("hidden");
 }
@@ -2030,6 +2286,17 @@ async function changePassword(ev) {
     toast("Password cambiata");
   } catch (err) { $("#meErr").textContent = err.message; }
 }
+async function saveMyContacts() {
+  try {
+    state.me = { ...state.me, ...(await api("/api/me/contacts", { method: "POST", body: {
+      mfa_email: $("#meMfaEmail").value.trim(), mfa_phone: $("#meMfaPhone").value.trim(), password: $("#meMfaPw").value } })) };
+    $("#meMfaPw").value = "";
+    $("#meMfaPhone").value = state.me.mfa_phone || "";
+    $("#meErr").textContent = "";
+    toast("Recapiti per il codice di riserva salvati");
+  } catch (err) { $("#meErr").textContent = err.message; }
+}
+$("#meMfaSave").addEventListener("click", saveMyContacts);
 async function refreshMe() {
   try { state.me = { ...state.me, ...(await api("/api/me")) }; } catch { /* resta com'era */ }
 }
@@ -2132,7 +2399,7 @@ async function loadAll() {
   const [pending, accounts] = await Promise.all([api("/api/events?unacked=1&limit=500"), api("/api/accounts")]);
   state.pending = new Map(pending.map((e) => [e.id, e]));
   state.accounts = accounts;
-  await Promise.all([loadLog(), loadCustomers(), loadDashboard(), loadCalendar()]);
+  await Promise.all([loadLog(), loadCustomers(), loadDashboard(), loadCalendar(), loadGuards().catch(() => {}), loadRounds().catch(() => {})]);
   renderPending(); showNextAlert();
 }
 
@@ -2155,6 +2422,7 @@ function connect() {
     clearTimeout(offlineTimer);
     $("#offlineBar").classList.add("hidden");
     try { await loadAll(); } catch {}
+    reloadChat();                       // messaggi arrivati mentre la pagina era scollegata
     if (firstLoad) {
       firstLoad = false;
       if (/^#ev=\d+$/.test(location.hash)) { openFromUrl(location.hash); history.replaceState(null, "", location.pathname); }
@@ -2166,6 +2434,16 @@ function connect() {
     else if (msg.type === "update") applyUpdate(msg.events);
     else if (msg.type === "note") onNote(msg.note);
     else if (msg.type === "dispatch") onDispatch(msg.dispatch);
+    else if (msg.type === "guards") scheduleGuards();
+    else if (msg.type === "rota") scheduleRota();
+    else if (msg.type === "chat") onChat(msg);
+    else if (msg.type === "guard_pos") {
+      const g = (state.guards || []).find((x) => x.id === msg.user_id);
+      if (g) { g.position = msg.pos; if (state.view === "guards") renderGuards(); }
+      if (state.incident) loadNearest(false);
+      onGuardPos(msg);
+    }
+    else if (msg.type === "round_run") { scheduleGuards(); scheduleRounds(); }
     else if (msg.type === "notices") onNotices(msg.account);
     else if (msg.type === "presence") { state.operators = msg.operators || []; renderOps(); renderHome(); }
     else if (msg.type === "node") { renderNodeBar(msg.node); if (state.view === "admin") renderNodeInfo(msg.node); }
@@ -2181,6 +2459,10 @@ function connect() {
     } else if (msg.type === "journal_deleted") {
       state.journal = state.journal.filter((j) => j.id !== msg.id);
       renderFeed();
+    } else if (msg.type === "customers") {
+      if (state.view === "customers" || state.view === "map") loadCustomers().catch(() => {});
+    } else if (msg.type === "support") {
+      onSupport(msg);
     } else if (msg.type === "accounts") {
       const sig = (l) => l.map((a) => a.account + a.registered).join();
       const changed = sig(state.accounts) !== sig(msg.accounts);
@@ -2202,6 +2484,658 @@ function connect() {
   };
 }
 
+// ------------------------------------------------------------------ guardie e giri ronda
+const DAY_SHORT = ["Lun", "Mar", "Mer", "Gio", "Ven", "Sab", "Dom"];
+let guardsTimer = null, runsTimer = null;
+function scheduleGuards() { clearTimeout(guardsTimer); guardsTimer = setTimeout(() => loadGuards().catch(() => {}), 400); }
+function scheduleRounds() { clearTimeout(runsTimer); runsTimer = setTimeout(() => loadRounds().catch(() => {}), 600); }
+
+async function loadGuards() {
+  if (!can("guards.manage")) return;
+  const d = await api("/api/guards");
+  state.guards = d.guards || [];
+  state.guardPositions = !!d.positions;
+  state.mapCfg = d.map || {};
+  if (state.map) state.map.setConfig(state.mapCfg);
+  state.guardEvery = d.position_seconds || 10;
+  renderGuards();
+  if (state.view === "map") renderMap();
+  if (state.incident) renderIncidentDispatches();
+}
+async function loadRounds() {
+  if (!can("guards.manage")) return;
+  const [r, x] = await Promise.all([api("/api/rounds"), api("/api/runs?limit=60")]);
+  state.rounds = r.rounds || [];
+  state.runs = x.runs || [];
+  renderRounds();
+}
+
+function guardStatus(g) {
+  if (g.jobs && g.jobs.length) {
+    const j = g.jobs[0];
+    return { cls: "busy", txt: !j.accepted_at ? `Intervento non ancora accettato · ${j.site || j.account}`
+      : j.arrived_at ? `Sul posto · ${j.site || j.account}` : `In viaggio · ${j.site || j.account}` };
+  }
+  if (g.run) return { cls: "busy", txt: `Giro «${g.run.round_name}» · ${g.run.done}/${g.run.points} punti` };
+  if (g.shift) return { cls: "free", txt: "In servizio, libera" };
+  return { cls: "off", txt: "Fuori servizio" };
+}
+function posLine(g) {
+  if (!state.guardPositions) return "";
+  const p = g.position;
+  if (!g.shift) return p ? `<span class="muted">Ultima posizione ${esc(ago(p.at))}</span>` : "";
+  if (!p) return `<span class="warn-txt">Posizione non ancora arrivata</span>`;
+  const late = (Date.now() - new Date(p.at)) / 1000 > Math.max(60, state.guardEvery * 4);
+  const map = `https://www.openstreetmap.org/?mlat=${p.lat}&mlon=${p.lon}#map=17/${p.lat}/${p.lon}`;
+  return `<span class="${late ? "warn-txt" : "muted"}">Posizione ${esc(ago(p.at))}${p.acc ? ` · ±${Math.round(p.acc)} m` : ""}</span>
+    <a class="link" href="${esc(map)}" target="_blank" rel="noopener noreferrer">Mappa</a>`;
+}
+function renderGuards() {
+  const list = state.guards || [];
+  const on = list.filter((g) => g.shift).length;
+  $("#guardsInfo").textContent = list.length
+    ? `${on} in servizio su ${list.length}${state.guardPositions ? "" : " · posizioni visibili solo a chi segue tutti gli impianti"}`
+    : "";
+  $("#guardList").innerHTML = list.length ? list.map((g) => {
+    const st = guardStatus(g);
+    return `<li class="acc guard g-${st.cls}">
+      <div class="acc-top">${avatarHtml(g.username, g.name)}<div><h3>${esc(g.name)}</h3><p>${esc(st.txt)}</p></div>
+        ${state.guardPositions ? `<button type="button" class="btn ghost small chat-btn" data-chat="${g.id}" title="Chat con ${esc(g.name)}">Chat${g.unread ? ` <b class="count">${g.unread}</b>` : ""}</button>` : ""}
+        <span class="link-dot ${g.connected ? "ok" : ""}" title="${g.connected ? "App collegata adesso" : "App non collegata"}"></span></div>
+      ${g.shift || posLine(g) ? `<div class="acc-foot">${g.shift ? `<span>In servizio dalle ${esc(hhmm(g.shift.started_at))}</span>` : "<span></span>"}${posLine(g)}</div>` : ""}
+    </li>`;
+  }).join("") : `<li class="empty">Nessuna guardia. Crea gli utenti delle guardie in Gestione › Utenti, nel gruppo «Guardie»: poi entrano dall'app sul telefono.</li>`;
+  updateGuardBadge();
+}
+
+
+// ------------------------------------------------------------------ chat con le guardie
+// Una conversazione per guardia, condivisa da chi segue le guardie. Le foto mandate dal posto
+// sono anche nella scheda dell'allarme.
+const chat = { gid: null, msgs: new Map() };
+function chatUnreadTotal() { return (state.guards || []).reduce((n, g) => n + (g.unread || 0), 0); }
+function updateGuardBadge() {
+  const late = state.lateRounds || 0, unread = chatUnreadTotal();
+  const b = $("#guardAlertCount");
+  b.textContent = late + unread;
+  b.classList.toggle("hidden", !(late + unread));
+  b.title = [unread ? `${unread} messaggi delle guardie da leggere` : "", late ? `${late} giri in ritardo` : ""].filter(Boolean).join(", ");
+}
+function chatBeep() {
+  try {
+    sound.ctx = sound.ctx || new AudioContext(); sound.ctx.resume();
+    const c = sound.ctx;
+    for (const [f, t] of [[880, 0], [1320, 0.16]]) {
+      const o = c.createOscillator(), g = c.createGain();
+      o.frequency.value = f;
+      g.gain.setValueAtTime(0.0001, c.currentTime + t);
+      g.gain.exponentialRampToValueAtTime(0.2, c.currentTime + t + 0.02);
+      g.gain.exponentialRampToValueAtTime(0.0001, c.currentTime + t + 0.25);
+      o.connect(g).connect(c.destination);
+      o.start(c.currentTime + t); o.stop(c.currentTime + t + 0.3);
+    }
+  } catch {}
+}
+function renderChat() {
+  const list = [...chat.msgs.values()].sort((a, b) => a.id - b.id);
+  const g = (state.guards || []).find((x) => x.id === chat.gid);
+  const name = g ? g.name : "la guardia";
+  $("#chatList").innerHTML = list.length ? list.map((m) => {
+    const head = [m.author, hhmm(m.at), m.site].filter(Boolean).map(esc).join(" · ");
+    const photo = m.photo ? `<a href="${esc(m.photo)}" target="_blank" rel="noopener"><img src="${esc(m.photo)}" alt="Foto dal posto" loading="lazy"></a>` : "";
+    const status = m.from_guard ? "" : `<small>${m.read_at ? "Letto dalla guardia" : "Arrivato"}</small>`;
+    return `<li class="chat-msg${m.from_guard ? "" : " me"}"><small>${head}</small>${photo}${m.text ? `<p>${esc(m.text)}</p>` : ""}${status}</li>`;
+  }).join("") : `<li class="empty">Nessun messaggio con ${esc(name)}. Il messaggio arriva sul telefono della guardia con un suono.</li>`;
+  const ul = $("#chatList");
+  ul.scrollTop = ul.scrollHeight;
+}
+async function chatRead(gid) {
+  const g = (state.guards || []).find((x) => x.id === gid);
+  if (g && g.unread) { g.unread = 0; renderGuards(); }
+  try { await api(`/api/guards/${gid}/chat/read`, { method: "POST" }); } catch {}
+}
+async function openChat(gid) {
+  const g = (state.guards || []).find((x) => x.id === gid);
+  chat.gid = gid; chat.msgs = new Map();
+  $("#chatTitle").textContent = `Chat con ${g ? g.name : "la guardia"}`;
+  $("#chatList").innerHTML = `<li class="empty">Caricamento…</li>`;
+  dlg("#chatSheet", true);
+  try {
+    const d = await api(`/api/guards/${gid}/chat`);
+    for (const m of d.messages || []) chat.msgs.set(m.id, m);
+    renderChat();
+    chatRead(gid);
+    $("#chatText").focus();
+  } catch (e) { $("#chatList").innerHTML = `<li class="empty">${esc(e.message)}</li>`; }
+}
+async function reloadChat() {
+  if (chat.gid == null) return;
+  try {
+    const d = await api(`/api/guards/${chat.gid}/chat`);
+    for (const m of d.messages || []) chat.msgs.set(m.id, m);
+    renderChat();
+  } catch {}
+}
+function closeChat() { chat.gid = null; dlg("#chatSheet", false); }
+function onChat(msg) {
+  const g = (state.guards || []).find((x) => x.id === msg.guard_id);
+  if (msg.read === "sala" && g) g.unread = 0;
+  const m = msg.message;
+  if (m) {
+    if (chat.gid === msg.guard_id) {
+      chat.msgs.set(m.id, m); renderChat();
+      if (m.from_guard) chatRead(msg.guard_id);
+    } else if (m.from_guard) {
+      if (g) g.unread = (g.unread || 0) + 1;
+      chatBeep();
+      toast(`${m.author || "Guardia"}: ${m.text || "ha mandato una foto"}`);
+    }
+  } else if (msg.read === "guard" && chat.gid === msg.guard_id) {
+    api(`/api/guards/${msg.guard_id}/chat`).then((d) => { for (const x of d.messages || []) chat.msgs.set(x.id, x); renderChat(); }).catch(() => {});
+  }
+  renderGuards();
+}
+$("#chatForm").addEventListener("submit", async (ev) => {
+  ev.preventDefault();
+  const t = $("#chatText").value.trim();
+  if (!t || chat.gid == null) return;
+  try {
+    const m = await api(`/api/guards/${chat.gid}/chat`, { method: "POST", body: { text: t } });
+    $("#chatText").value = "";
+    chat.msgs.set(m.id, m); renderChat();
+  } catch (e) { toast(e.message); }
+});
+$("#chatText").addEventListener("keydown", (ev) => {
+  if (ev.key === "Enter" && !ev.shiftKey) { ev.preventDefault(); $("#chatForm").requestSubmit(); }
+});
+$("#chatClose").addEventListener("click", closeChat);
+$("#chatSheet").addEventListener("click", (ev) => { if (ev.target === $("#chatSheet")) closeChat(); });
+$("#guardList").addEventListener("click", (ev) => {
+  const b = ev.target.closest("[data-chat]");
+  if (b) openChat(Number(b.dataset.chat));
+});
+
+function whenShort(iso) { const f = fmtTime(iso); return f.d === "oggi" ? `oggi alle ${f.t.slice(0, 5)}` : `${f.d} ${f.t.slice(0, 5)}`; }
+function roundWhen(r) {
+  const parts = [];
+  const h = r.every_minutes / 60;
+  parts.push(!r.every_minutes ? "quando serve" : r.every_minutes === 60 ? "ogni ora"
+    : Number.isInteger(h) ? `ogni ${h} ore` : `ogni ${r.every_minutes} min`);
+  if (r.from_time) parts.push(`dalle ${r.from_time} alle ${r.to_time}`);
+  if (r.days && r.days.length < 7) parts.push([...r.days].map((d) => DAY_SHORT[d - 1]).join(" "));
+  return parts.join(", ");
+}
+function renderRounds() {
+  const rounds = state.rounds || [];
+  const late = rounds.filter((r) => r.late_minutes != null).length;
+  state.lateRounds = late;
+  updateGuardBadge();
+  $("#roundList").innerHTML = rounds.length ? rounds.map((r) => {
+    const last = r.last_run;
+    const lastTxt = !last ? "Mai fatto" : last.ended_at
+      ? `Ultimo ${whenShort(last.started_at)} · ${esc(last.guard_name)} · ${last.done}/${last.points} punti`
+      : `In corso · ${esc(last.guard_name)} · ${last.done}/${last.points} punti`;
+    const cust = r.account ? (state.accounts.find((a) => a.account === r.account) || {}).name || r.account : "";
+    return `<li class="acc rnd${r.enabled ? "" : " off"}" data-round="${r.id}">
+      <div class="acc-top"><div><h3>${esc(r.name)}</h3><p>${esc(cust ? cust + " · " : "")}${r.points.length} punti, ${esc(roundWhen(r))}</p></div>
+        ${!r.enabled ? `<span class="pill closed">Sospeso</span>` : r.late_minutes != null ? `<span class="pill late">In ritardo di ${r.late_minutes} min</span>` : ""}</div>
+      <div class="acc-foot"><span>${lastTxt}</span>${r.due_at && r.late_minutes == null ? `<span>Prossimo entro le ${esc(r.due_at.slice(11, 16))}</span>` : ""}</div>
+    </li>`;
+  }).join("") : `<li class="empty">Nessun giro ronda. Creane uno: scegli i punti da controllare e stampa i QR da attaccare sul posto.</li>`;
+  const runs = state.runs || [];
+  $("#runTable").innerHTML = runs.length ? `<thead><tr><th>Giro</th><th>Guardia</th><th>Inizio</th><th class="n">Durata</th><th class="n">Punti</th><th>Note</th></tr></thead><tbody>` +
+    runs.map((x) => {
+      const dur = x.ended_at ? fmtDur((new Date(x.ended_at) - new Date(x.started_at)) / 1000) : "in corso";
+      const miss = x.ended_at && x.done < x.points;
+      return `<tr><td>${esc(x.round_name)}</td><td>${esc(x.guard_name)}</td><td>${esc(fmtFull(x.started_at))}</td>
+        <td class="n">${esc(dur)}</td><td class="n${miss ? " bad-txt" : ""}">${x.done}/${x.points}</td><td>${esc(x.note || "")}</td></tr>`;
+    }).join("") + "</tbody>" : `<tbody><tr><td class="muted">Nessun giro fatto finora.</td></tr></tbody>`;
+}
+
+function pointRow(p = {}) {
+  const tr = document.createElement("tr");
+  if (p.id) tr.dataset.id = p.id;
+  tr.innerHTML =
+    cell("Nome del punto", `<input class="input" data-f="name" value="${esc(p.name)}" maxlength="120" placeholder="es. Cancello carraio" required>`) +
+    cell("Latitudine", `<input class="input mono" data-f="lat" value="${esc(p.lat ?? "")}" inputmode="decimal" placeholder="—">`) +
+    cell("Longitudine", `<input class="input mono" data-f="lon" value="${esc(p.lon ?? "")}" inputmode="decimal" placeholder="—">`) +
+    cell("Distanza", `<input class="input mono" data-f="radius" value="${esc(p.radius ?? 150)}" inputmode="numeric">`) +
+    cell("Note", `<input class="input" data-f="notes" value="${esc(p.notes)}" maxlength="500">`) +
+    `<td><button type="button" class="rm" title="Togli il punto">✕</button></td>`;
+  tr.querySelector(".rm").addEventListener("click", () => tr.remove());
+  return tr;
+}
+function openRound(r) {
+  state.editingRound = r || null;
+  const f = $("#roundForm");
+  f.reset();
+  f.elements.account.innerHTML = `<option value="">— nessuno —</option>` +
+    state.accounts.map((a) => `<option value="${esc(a.account)}">${esc(a.name || a.account)} (${esc(a.account)})</option>`).join("");
+  for (const k of ["name", "account", "every_minutes", "max_minutes", "from_time", "to_time", "notes"]) f.elements[k].value = r ? r[k] ?? "" : f.elements[k].defaultValue;
+  f.elements.enabled.checked = r ? !!r.enabled : true;
+  const days = r && r.days ? r.days : "";
+  $("#roundDays").innerHTML = `<span class="muted small">Giorni (nessuno = tutti):</span>` +
+    DAY_SHORT.map((d, i) => `<label class="check"><input type="checkbox" data-day="${i + 1}"${days.includes(String(i + 1)) ? " checked" : ""}> ${d}</label>`).join("");
+  const body = $("#pointRows");
+  body.innerHTML = "";
+  (r ? r.points : [{}]).forEach((p) => body.appendChild(pointRow(p)));
+  $("#roundTitle").textContent = r ? `Giro «${r.name}»` : "Nuovo giro ronda";
+  $("#roundDelete").classList.toggle("hidden", !r);
+  $("#roundPrint").classList.toggle("hidden", !r);
+  $("#roundErr").textContent = "";
+  dlg("#roundEditor", true);
+}
+function roundValues() {
+  const f = $("#roundForm"), num = (v) => (v === "" ? null : Number(String(v).replace(",", ".")));
+  const points = [...$("#pointRows").querySelectorAll("tr")].map((tr) => {
+    const v = (k) => tr.querySelector(`[data-f="${k}"]`).value.trim();
+    return { id: tr.dataset.id ? Number(tr.dataset.id) : undefined, name: v("name"), lat: num(v("lat")), lon: num(v("lon")),
+      radius: Number(v("radius")) || 150, notes: v("notes") };
+  });
+  return {
+    name: f.elements.name.value.trim(), account: f.elements.account.value, notes: f.elements.notes.value.trim(),
+    every_minutes: Number(f.elements.every_minutes.value) || 0, max_minutes: Number(f.elements.max_minutes.value) || 0,
+    from_time: f.elements.from_time.value, to_time: f.elements.to_time.value, enabled: f.elements.enabled.checked,
+    days: [...$("#roundDays").querySelectorAll("[data-day]:checked")].map((x) => x.dataset.day).join(""), points,
+  };
+}
+async function saveRound(ev) {
+  ev.preventDefault();
+  const r = state.editingRound;
+  try {
+    const saved = await api(r ? `/api/rounds/${r.id}` : "/api/rounds", { method: r ? "PUT" : "POST", body: roundValues() });
+    dlg("#roundEditor", false);
+    toast(r ? "Giro salvato" : "Giro creato: ora stampa i QR dei punti");
+    await loadRounds();
+    if (!r && saved && saved.id) openRound(state.rounds.find((x) => x.id === saved.id) || saved);
+  } catch (err) { $("#roundErr").textContent = err.message; }
+}
+async function deleteRound() {
+  const r = state.editingRound;
+  if (!r || !confirm(`Eliminare il giro «${r.name}»? I QR già attaccati non varranno più. I giri già fatti restano nello storico.`)) return;
+  try { await api(`/api/rounds/${r.id}`, { method: "DELETE" }); dlg("#roundEditor", false); toast("Giro eliminato"); loadRounds(); }
+  catch (err) { toast(err.message); }
+}
+async function printRoundQr() {
+  const r = state.editingRound;
+  if (!r) return;
+  let d;
+  try { d = await api(`/api/rounds/${r.id}/qr`); } catch (err) { toast(err.message); return; }
+  $("#printQr").innerHTML = d.points.map((p) => `<figure class="qr-card">
+      <figcaption><b>${esc(d.round)}</b><span>Punto ${p.position} · ${esc(p.name)}</span></figcaption>
+      ${p.qr ? `<img src="${esc(p.qr)}" alt="QR del punto ${esc(p.name)}">` : ""}
+      <code>${esc(p.code)}</code>
+      <small>Inquadra con l'app Vegl-IO Guardie durante il giro</small>
+    </figure>`).join("");
+  // si stampa solo quando le immagini dei QR sono pronte, altrimenti i fogli possono uscire vuoti
+  await Promise.all([...$("#printQr").querySelectorAll("img")].map((i) => i.decode().catch(() => {})));
+  document.body.classList.add("print-qr");
+  window.addEventListener("afterprint", () => document.body.classList.remove("print-qr"), { once: true });
+  window.print();
+}
+
+const fmtDist = (m) => (m == null ? "" : m < 1000 ? `${Math.round(m)} m` : `${(m / 1000).toFixed(1).replace(".", ",")} km`);
+
+// distanze delle guardie dall'impianto dell'allarme aperto: le calcola il server (al massimo ogni 15 secondi)
+function loadNearest(force) {
+  const e = state.incident && state.incident.event;
+  if (!e || state.nearestBusy) return;
+  const n = state.nearest;
+  if (!force && n && n.event === e.id && Date.now() - n.at < 15000) return;
+  state.nearestBusy = true;
+  api(`/api/events/${e.id}/nearest`)
+    .then((d) => { state.nearest = { ...d, event: e.id, at: Date.now() }; })
+    .catch(() => { state.nearest = { event: e.id, at: Date.now(), failed: true }; })
+    .finally(() => {
+      state.nearestBusy = false;
+      const cur = state.incident && state.incident.event;
+      if (cur && cur.id === e.id) renderGuardPick(ATTENTION.has(cur.category) && !cur.acked_at);
+    });
+}
+
+// scelta della guardia nella scheda dell'allarme: dalla più vicina all'impianto, se si conoscono le posizioni
+function renderGuardPick(open) {
+  const box = $("#guardPick");
+  const list = state.guards || [];
+  const show = open && can("dispatch") && can("guards.manage") && list.length;
+  box.classList.toggle("hidden", !show);
+  if (!show) return;
+  const n = state.nearest;
+  const near = n && !n.failed && n.event === state.incident.event.id ? n : null;
+  const info = new Map((near ? near.guards : []).map((x) => [x.id, x]));
+  const rank = (g) => (g.shift ? (g.jobs.length || g.run ? 1 : 0) : 2);
+  const sorted = near
+    ? [...near.guards.map((x) => list.find((g) => g.id === x.id)).filter(Boolean), ...list.filter((g) => !info.has(g.id))]
+    : list.slice().sort((a, b) => rank(a) - rank(b));
+  const best = near && near.has_place ? near.guards.find((x) => x.eligible) : null;
+  const head = !near ? "Manda l'intervento sul telefono di una guardia:"
+    : !near.has_place ? "L'impianto non ha la posizione, quindi le guardie non si possono ordinare per distanza: scrivila nella scheda del cliente."
+    : best ? "Guardie dalla più vicina all'impianto (distanza in linea d'aria):"
+    : "Nessuna guardia libera con una posizione recente. Puoi comunque scegliere:";
+  box.innerHTML = `<p class="muted small">${esc(head)}</p>` +
+    (best ? `<button type="button" class="btn primary gp-best" data-guard="${best.id}">Manda alla più vicina: ${esc(best.name)}, ${esc(fmtDist(best.m))}</button>` : "") +
+    sorted.map((g) => {
+      const st = guardStatus(g);
+      const x = info.get(g.id);
+      const sub = x && x.m != null ? `${fmtDist(x.m)} · ${x.eligible ? st.txt : x.why}` : st.txt;
+      return `<button type="button" class="gp gp-${st.cls}" data-guard="${g.id}"${g.shift ? "" : ` title="Fuori servizio: riceverà l'intervento quando apre l'app"`}>
+        <span class="link-dot ${g.connected ? "ok" : ""}"></span><b>${esc(g.name)}</b><small>${esc(sub)}</small></button>`;
+    }).join("");
+  loadNearest(false);
+}
+
+/* ------------------------------------------------------------------ mappa di guardie e impianti */
+// la mappa (mappa.js) si crea alla prima apertura della vista; i dati sono quelli di «Guardie» e «Impianti»
+function openMap() {
+  if (!state.mapCfg) {
+    if (!can("guards.manage")) return;
+    loadGuards().then(openMap).catch((e) => toast(e.message)); return; }
+  if (!state.map) {
+    const m = state.mapCfg || {};
+    state.map = new TileMap($("#mapBox"), {
+      map: m,
+      onSelect: (id) => { state.mapSel = id; if (!id) state.mapTrack = null; renderMap(); },
+      onFit: () => fitMap(true),
+    });
+  }
+  loadGuards().then(() => { if (!state.mapFitted) fitMap(false); }).catch((e) => toast(e.message));
+  clearInterval(state.mapTimer);
+  // ogni 5 secondi ridisegna: l'età delle posizioni cambia anche se non arriva niente
+  state.mapTimer = setInterval(() => { if (state.view === "map") renderMap(); else clearInterval(state.mapTimer); }, 5000);
+  renderMap();
+}
+
+function mapGuards() {
+  if (!state.guardPositions) return [];
+  return (state.guards || []).filter((g) => g.position && g.position.lat != null && (g.shift || g.jobs?.length));
+}
+function mapSites() {
+  return (state.customers || []).filter((c) => c.lat != null && c.lon != null && c.lat !== "" && c.lon !== "");
+}
+// impianti con un allarme da gestire (il più grave per primo)
+function mapAlarms() {
+  const by = new Map();
+  for (const e of sortedPending()) if (!by.has(e.account)) by.set(e.account, e);
+  return by;
+}
+const guardStale = (g) => (Date.now() - new Date(g.position.at)) / 1000 > Math.max(60, (state.guardEvery || 10) * 6);
+
+function fitMap(always) {
+  if (!state.map) return;
+  const pts = mapGuards().map((g) => g.position);
+  if ($("#mapSites").checked) pts.push(...mapSites().map((c) => ({ lat: Number(c.lat), lon: Number(c.lon) })));
+  if (state.map.fit(pts, 16)) state.mapFitted = true;
+  else if (always) toast("Ancora nessuna guardia o impianto con la posizione");
+}
+
+function renderMap() {
+  if (!state.map || state.view !== "map") return;
+  const guards = mapGuards(), alarms = mapAlarms();
+  const sites = $("#mapSites").checked ? mapSites() : [];
+  const markers = [], circles = [], lines = [];
+  for (const c of sites) {
+    const a = alarms.get(c.account);
+    markers.push({ id: `c${c.id}`, lat: Number(c.lat), lon: Number(c.lon),
+      cls: `mk-site${a ? " alarm" : ""}${c.status?.state === "offline" ? " offline" : ""}${state.mapSel === `c${c.id}` ? " sel" : ""}`,
+      label: a || state.mapSel === `c${c.id}` ? c.name : "",
+      title: `${c.name} (${c.account})${a ? ` · ${CAT_LABEL[a.category] || a.category}` : ""}` });
+  }
+  for (const g of guards) {
+    const st = guardStatus(g), p = g.position, sel = state.mapSel === `g${g.id}`;
+    const stale = guardStale(g);
+    if (p.acc) circles.push({ lat: p.lat, lon: p.lon, m: p.acc, cls: `${st.cls}${stale ? " stale" : ""}` });
+    markers.push({ id: `g${g.id}`, lat: p.lat, lon: p.lon,
+      cls: `mk-guard g-${st.cls}${stale ? " stale" : ""}${sel ? " sel" : ""}`,
+      label: initials(g.name), title: `${g.name} · ${st.txt} · posizione ${ago(p.at)}` });
+  }
+  const t = state.mapTrack;
+  if (t && t.pts.length > 1) lines.push({ pts: t.pts.map((q) => [q.lat, q.lon]), cls: "track" });
+  // segnaposto delle guardie sopra quelli degli impianti, quello selezionato sopra tutti
+  markers.sort((a, b) => (a.id[0] === "g") - (b.id[0] === "g") || a.cls.includes(" sel") - b.cls.includes(" sel"));
+  state.map.setLayers({ markers, circles, lines });
+  renderMapSide(guards, alarms);
+}
+
+function renderMapSide(guards, alarms) {
+  $("#mapGuards").innerHTML = guards.length ? guards.map((g) => {
+    const st = guardStatus(g), p = g.position;
+    return `<li><button type="button" class="map-row g-${st.cls}${state.mapSel === `g${g.id}` ? " sel" : ""}" data-sel="g${g.id}">
+      <i class="dot"></i><b>${esc(g.name)}</b><span>${esc(st.txt)}</span>
+      <small class="${guardStale(g) ? "warn-txt" : "muted"}">${esc(ago(p.at))}${p.acc ? ` · ±${Math.round(p.acc)} m` : ""}</small></button></li>`;
+  }).join("") : `<li class="empty small">${state.guardPositions
+    ? "Nessuna guardia in servizio con la posizione. La guardia la manda dall'app quando inizia il servizio."
+    : "Le posizioni delle guardie sono visibili solo a chi segue tutti gli impianti."}</li>`;
+  const missing = (state.customers || []).length - mapSites().length;
+  $("#mapNote").textContent = missing > 0
+    ? `${missing} ${missing === 1 ? "impianto non ha" : "impianti non hanno"} la posizione: aggiungila nella scheda dell'impianto (Latitudine e Longitudine) o arriva da sola quando una guardia segna «Sul posto».`
+    : "";
+  const info = $("#mapInfo"), sel = state.mapSel || "";
+  const g = sel[0] === "g" && guards.find((x) => `g${x.id}` === sel);
+  const c = sel[0] === "c" && (state.customers || []).find((x) => `c${x.id}` === sel);
+  info.classList.toggle("hidden", !g && !c);
+  if (g) {
+    const st = guardStatus(g), p = g.position;
+    info.innerHTML = `<h4>${esc(g.name)}</h4><p>${esc(st.txt)}</p>
+      <p class="muted small">Posizione ${esc(ago(p.at))}${p.acc ? `, precisione ±${Math.round(p.acc)} m` : ""}${p.speed ? ` · ${Math.round(p.speed * 3.6)} km/h` : ""}${p.battery != null ? ` · batteria ${Math.round(p.battery)}%` : ""}</p>
+      <div class="row-btns"><button type="button" class="btn small" data-mact="track">${state.mapTrack?.gid === g.id ? "Nascondi il percorso" : "Percorso delle ultime 2 ore"}</button>
+      <button type="button" class="btn ghost small" data-mact="chat">Chat</button>
+      <button type="button" class="btn ghost small" data-mact="center">Centra</button></div>`;
+  } else if (c) {
+    const a = alarms.get(c.account);
+    info.innerHTML = `<h4>${esc(c.name)}</h4><p class="muted small">${esc([c.account, c.address, c.city].filter(Boolean).join(" · "))}</p>
+      ${a ? `<p class="warn-txt">${esc(CAT_LABEL[a.category] || a.category)} · ${esc(a.description || "")}</p>` : `<p class="muted small">${esc(statusLine(c.status))}</p>`}
+      <div class="row-btns">${a ? `<button type="button" class="btn primary small" data-mact="incident" data-ev="${a.id}">Gestisci l'allarme</button>` : ""}
+      <button type="button" class="btn ghost small" data-mact="customer">Scheda dell'impianto</button></div>`;
+  }
+}
+
+async function toggleTrack(g) {
+  if (state.mapTrack?.gid === g.id) { state.mapTrack = null; renderMap(); return; }
+  const since = new Date(Date.now() - 2 * 3600e3).toISOString().slice(0, 19);
+  const d = await api(`/api/guards/${g.id}/track?since=${encodeURIComponent(since)}`);
+  state.mapTrack = { gid: g.id, pts: d.points || [] };
+  if (state.mapTrack.pts.length < 2) toast("Nessun percorso nelle ultime 2 ore");
+  renderMap();
+}
+
+// posizione nuova di una guardia dal canale in tempo reale
+function onGuardPos(msg) {
+  const t = state.mapTrack;
+  if (t && t.gid === msg.user_id && msg.pos) t.pts.push(msg.pos);
+  if (state.view === "map" && !state.mapRaf) {
+    state.mapRaf = requestAnimationFrame(() => { state.mapRaf = 0; renderMap(); });
+  }
+}
+
+$("#mapSites").addEventListener("change", renderMap);
+$("#mapGuards").addEventListener("click", (ev) => {
+  const b = ev.target.closest("[data-sel]");
+  if (!b) return;
+  state.mapSel = b.dataset.sel;
+  const g = mapGuards().find((x) => `g${x.id}` === state.mapSel);
+  if (g) state.map.setView(g.position.lat, g.position.lon, Math.max(state.map.z, 15));
+  renderMap();
+});
+$("#mapInfo").addEventListener("click", (ev) => {
+  const b = ev.target.closest("[data-mact]");
+  if (!b) return;
+  const id = Number((state.mapSel || "").slice(1));
+  const g = (state.guards || []).find((x) => x.id === id);
+  const act = b.dataset.mact;
+  if (act === "track" && g) toggleTrack(g).catch((e) => toast(e.message));
+  else if (act === "chat" && g) openChat(g.id);
+  else if (act === "center" && g?.position) state.map.setView(g.position.lat, g.position.lon, Math.max(state.map.z, 16));
+  else if (act === "incident") openIncident(Number(b.dataset.ev));
+  else if (act === "customer") openCustomer(id);
+});
+
+/* ------------------------------------------------------------------ turni delle guardie */
+// settimana da lunedì a domenica, ora locale della sala; il server tiene tutto in UTC
+function weekStart(d = new Date()) {
+  const x = new Date(d.getFullYear(), d.getMonth(), d.getDate());
+  x.setDate(x.getDate() - ((x.getDay() + 6) % 7));
+  return x;
+}
+const addDays = (d, n) => { const x = new Date(d); x.setDate(x.getDate() + n); return x; };
+const dayKey = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+
+async function loadRota() {
+  if (!can("guards.manage")) return;
+  if (!state.rotaWeek) state.rotaWeek = weekStart();
+  const from = state.rotaWeek, to = addDays(from, 7);
+  const d = await api(`/api/rota?from=${encodeURIComponent(from.toISOString())}&to=${encodeURIComponent(to.toISOString())}`);
+  state.rota = d.shifts || [];
+  state.rotaGuards = d.guards || [];
+  renderRota();
+}
+let rotaTimer = null;
+function scheduleRota() { clearTimeout(rotaTimer); rotaTimer = setTimeout(() => { if (state.view === "rota") loadRota().catch(() => {}); }, 500); }
+
+function rotaStatus(r) {
+  if (!r.sent_at) return ["draft", "Da inviare", "Non ancora inviato alla guardia"];
+  if (r.seen_at) return ["seen", "Visto", `Inviato ${whenShort(r.sent_at)}, visto dalla guardia ${whenShort(r.seen_at)}`];
+  return ["sent", "Inviato", `Inviato ${whenShort(r.sent_at)}, la guardia non l'ha ancora aperto`];
+}
+// confronto con il servizio fatto davvero (per i turni già iniziati)
+function rotaActual(r) {
+  const start = new Date(r.start_at), now = Date.now();
+  if (start > now) return "";
+  if (r.actual) {
+    const late = (new Date(r.actual.started_at) - start) / 60000;
+    return `<small class="${late > 10 ? "warn-txt" : "ok-txt"}">Iniziato alle ${esc(hhmm(r.actual.started_at))}${late > 10 ? `, ${Math.round(late)} min dopo` : ""}</small>`;
+  }
+  return now - start > 15 * 60000 ? `<small class="err-txt">Servizio non iniziato</small>` : "";
+}
+
+function renderRota() {
+  const from = state.rotaWeek, days = [...Array(7)].map((_, i) => addDays(from, i));
+  const last = days[6];
+  $("#rotaWeek").textContent = from.getMonth() === last.getMonth()
+    ? `${from.getDate()}–${last.getDate()} ${last.toLocaleDateString("it-IT", { month: "long", year: "numeric" })}`
+    : `${from.toLocaleDateString("it-IT", { day: "numeric", month: "short" })} – ${last.toLocaleDateString("it-IT", { day: "numeric", month: "short", year: "numeric" })}`;
+  const drafts = state.rota.filter((r) => !r.sent_at && new Date(r.end_at) > Date.now()).length;
+  const send = $("#rotaSend");
+  send.textContent = drafts ? `Invia i turni (${drafts})` : "Tutti i turni inviati";
+  send.disabled = !drafts;
+  $("#rotaCopy").disabled = !state.rota.length;
+  const guards = [...state.rotaGuards];
+  for (const r of state.rota) if (!guards.some((g) => g.id === r.user_id)) guards.push({ id: r.user_id, name: r.name });
+  const today = dayKey(new Date());
+  const head = `<thead><tr><th>Guardia</th>${days.map((d) => `<th class="${dayKey(d) === today ? "today" : ""}">
+    ${esc(d.toLocaleDateString("it-IT", { weekday: "short" }))} <b>${d.getDate()}</b></th>`).join("")}</tr></thead>`;
+  const rows = guards.map((g) => {
+    const mine = state.rota.filter((r) => r.user_id === g.id);
+    const hours = mine.reduce((h, r) => h + (new Date(r.end_at) - new Date(r.start_at)) / 3600e3, 0);
+    return `<tr><th scope="row">${esc(g.name)}${hours ? `<small>${Math.round(hours * 10) / 10} ore</small>` : ""}</th>${days.map((d) => {
+      const k = dayKey(d);
+      const chips = mine.filter((r) => dayKey(new Date(r.start_at)) === k).map((r) => {
+        const [cls, txt, long] = rotaStatus(r);
+        return `<button type="button" class="rchip ${cls}" data-rid="${r.id}" title="${esc(long)}">
+          <b>${esc(hhmm(r.start_at))}–${esc(hhmm(r.end_at))}</b>${r.place ? `<span>${esc(r.place)}</span>` : ""}
+          <small class="rst">${esc(txt)}</small>${rotaActual(r)}</button>`;
+      }).join("");
+      return `<td class="${k === today ? "today" : ""}" data-gid="${g.id}" data-day="${k}">${chips}
+        <button type="button" class="radd" data-gid="${g.id}" data-day="${k}" aria-label="Nuovo turno per ${esc(g.name)}, ${esc(d.toLocaleDateString("it-IT", { weekday: "long", day: "numeric" }))}">+</button></td>`;
+    }).join("")}</tr>`;
+  }).join("");
+  $("#rotaTable").innerHTML = head + `<tbody>${rows || `<tr><td colspan="8" class="empty">Nessuna guardia. Crea gli utenti delle guardie in Gestione › Utenti, nel gruppo «Guardie».</td></tr>`}</tbody>`;
+}
+
+function openRota(r, gid, day) {
+  const f = $("#rotaForm");
+  f.reset();
+  state.rotaEditing = r || null;
+  f.user_id.innerHTML = state.rotaGuards.map((g) => `<option value="${g.id}">${esc(g.name)}</option>`).join("");
+  if (r) {
+    const s = new Date(r.start_at);
+    f.user_id.value = r.user_id;
+    f.day.value = dayKey(s);
+    f.from.value = hhmm(r.start_at);
+    f.to.value = hhmm(r.end_at);
+    f.place.value = r.place || "";
+    f.notes.value = r.notes || "";
+    const [, , long] = rotaStatus(r);
+    $("#rotaState").textContent = r.sent_at ? `${long}. Se lo cambi, va inviato di nuovo.` : "Non ancora inviato alla guardia.";
+  } else {
+    f.user_id.value = gid || (state.rotaGuards[0] || {}).id || "";
+    f.day.value = day || dayKey(new Date());
+    f.from.value = "06:00"; f.to.value = "14:00";
+    $("#rotaState").textContent = "La guardia lo vede sull'app quando premi «Invia i turni».";
+  }
+  $("#rotaTitle").textContent = r ? "Modifica turno" : "Nuovo turno";
+  $("#rotaDelete").classList.toggle("hidden", !r);
+  $("#rotaErr").textContent = "";
+  rotaNightHint();
+  dlg("#rotaEditor", true);
+  f.from.focus();
+}
+function rotaTimes() {
+  const f = $("#rotaForm");
+  const start = new Date(`${f.day.value}T${f.from.value}`);
+  let end = new Date(`${f.day.value}T${f.to.value}`);
+  if (end <= start) end = addDays(end, 1);           // 22–6: finisce il giorno dopo
+  return [start, end];
+}
+function rotaNightHint() {
+  const f = $("#rotaForm");
+  $("#rotaNight").classList.toggle("hidden", !(f.from.value && f.to.value && f.to.value <= f.from.value));
+}
+
+$("#rotaTable").addEventListener("click", (ev) => {
+  const c = ev.target.closest("[data-rid]");
+  if (c) return openRota(state.rota.find((r) => r.id === Number(c.dataset.rid)));
+  const a = ev.target.closest("[data-day]");
+  if (a) openRota(null, Number(a.dataset.gid), a.dataset.day);
+});
+$("#rotaPrev").addEventListener("click", () => { state.rotaWeek = addDays(state.rotaWeek, -7); loadRota().catch((e) => toast(e.message)); });
+$("#rotaNext").addEventListener("click", () => { state.rotaWeek = addDays(state.rotaWeek, 7); loadRota().catch((e) => toast(e.message)); });
+$("#rotaToday").addEventListener("click", () => { state.rotaWeek = weekStart(); loadRota().catch((e) => toast(e.message)); });
+$("#rotaForm").addEventListener("input", rotaNightHint);
+$("#rotaForm").querySelectorAll("[data-preset]").forEach((b) => b.addEventListener("click", () => {
+  const [a, z] = b.dataset.preset.split("-");
+  $("#rotaForm").from.value = a; $("#rotaForm").to.value = z;
+  rotaNightHint();
+}));
+$("#rotaCancel").addEventListener("click", () => dlg("#rotaEditor", false));
+$("#rotaEditor").addEventListener("click", (ev) => { if (ev.target === $("#rotaEditor")) dlg("#rotaEditor", false); });
+$("#rotaForm").addEventListener("submit", async (ev) => {
+  ev.preventDefault();
+  const f = ev.target, r = state.rotaEditing;
+  const [start, end] = rotaTimes();
+  const body = { user_id: Number(f.user_id.value), start: start.toISOString(), end: end.toISOString(),
+    place: f.place.value, notes: f.notes.value };
+  try {
+    const saved = await api(r ? `/api/rota/${r.id}` : "/api/rota", { method: r ? "PUT" : "POST", body });
+    dlg("#rotaEditor", false);
+    toast(r && r.sent_at && !saved.sent_at ? "Turno cambiato: invialo di nuovo alla guardia" : "Turno salvato");
+    loadRota();
+  } catch (e) { $("#rotaErr").textContent = e.message; }
+});
+$("#rotaDelete").addEventListener("click", async () => {
+  const r = state.rotaEditing;
+  if (!r || !confirm(r.sent_at ? "Eliminare il turno? La guardia lo vedrà sparire dall'app." : "Eliminare il turno?")) return;
+  try { await api(`/api/rota/${r.id}`, { method: "DELETE" }); dlg("#rotaEditor", false); toast("Turno eliminato"); loadRota(); }
+  catch (e) { $("#rotaErr").textContent = e.message; }
+});
+$("#rotaSend").addEventListener("click", async () => {
+  const from = state.rotaWeek, to = addDays(from, 7);
+  try {
+    const d = await api("/api/rota/send", { method: "POST", body: { from: from.toISOString(), to: to.toISOString() } });
+    toast(d.sent ? `Inviati ${d.sent} turni a ${d.guards.join(", ")}` : "Nessun turno da inviare");
+    loadRota();
+  } catch (e) { toast(e.message); }
+});
+$("#rotaCopy").addEventListener("click", async () => {
+  if (!confirm("Copiare i turni di questa settimana nella settimana dopo?\nQuelli che si sovrappongono a turni già presenti restano fuori. Le copie sono da inviare.")) return;
+  const from = state.rotaWeek, to = addDays(from, 7);
+  try {
+    const d = await api("/api/rota/copy", { method: "POST", body: { from: from.toISOString(), to: to.toISOString() } });
+    toast(`${d.copied} turni copiati${d.skipped ? `, ${d.skipped} saltati perché già occupati` : ""}`);
+    state.rotaWeek = to;
+    loadRota();
+  } catch (e) { toast(e.message); }
+});
+
 function showView(name) {
   if (!document.getElementById("view-" + name)) name = "home";
   state.view = name;
@@ -2211,8 +3145,11 @@ function showView(name) {
   $("#viewTitle").textContent = title;
   $("#viewSub").textContent = sub;
   if (name === "home") { renderHome(); renderCalendar(); }
-  if (name === "admin") showSub(document.querySelector(".subtab.active").dataset.sub);
+  if (name === "admin") showSub(sessionStorage.getItem("sub") || "users");
   if (name === "report" && !$("#repList").children.length) runReport();
+  if (name === "map") openMap();
+  if (name === "rota") loadRota().catch((e) => toast(e.message));
+  if (name === "guards") { loadGuards().catch((e) => toast(e.message)); loadRounds().catch((e) => toast(e.message)); }
   sessionStorage.setItem("view", name);
 }
 
@@ -2303,6 +3240,18 @@ $("#incDispatchForm").addEventListener("submit", async (ev) => {
     toast(`${patrol} inviata`);
   } catch (err) { toast(err.message); }
 });
+$("#guardPick").addEventListener("click", async (ev) => {
+  const b = ev.target.closest("[data-guard]");
+  if (!b || b.disabled) return;
+  const g = (state.guards || []).find((x) => x.id === Number(b.dataset.guard));
+  if (g && g.jobs.length && !confirm(`${g.name} sta già seguendo un intervento. Mandare anche questo?`)) return;
+  b.disabled = true;
+  try {
+    await api(`/api/events/${state.incident.event.id}/dispatch`, { method: "POST", body: { guard_id: Number(b.dataset.guard) } });
+    toast(`Intervento mandato a ${g ? g.name : "la guardia"}`);
+  } catch (err) { toast(err.message); }
+  b.disabled = false;
+});
 $("#incDispatches").addEventListener("click", async (ev) => {
   const arr = ev.target.closest("[data-arr]"), end = ev.target.closest("[data-end]");
   try {
@@ -2329,6 +3278,36 @@ $("#custFilter").addEventListener("change", renderCustomers);
 $("#custNew").addEventListener("click", () => openCustomer(null));
 $("#custCancel").addEventListener("click", closeCustomer);
 $("#custForm").addEventListener("submit", saveCustomer);
+// posizione incollata da una mappa («44.0605, 12.5605») nel campo della latitudine: si divide nei due campi
+$("#custForm").elements.lat.addEventListener("input", (ev) => {
+  const m = ev.target.value.match(/^\s*(-?\d{1,2}\.\d+)\s*[,;\s]\s*(-?\d{1,3}\.\d+)\s*$/);
+  if (m) { ev.target.value = m[1]; $("#custForm").elements.lon.value = m[2]; }
+});
+// posizione: da dove viene (calcolata, scritta a mano, GPS della guardia) e ricerca dall'indirizzo
+const POS_SOURCE = { auto: "calcolata dall'indirizzo", manual: "scritta a mano", guard: "presa dal GPS della guardia sul posto" };
+function renderPosInfo(c) {
+  const src = c && c.lat != null ? (POS_SOURCE[c.pos_source] || "scritta a mano") : "";
+  const approx = c && c.pos_source === "auto" && String(c.pos_label || "").startsWith("approssimata");
+  $("#custPosInfo").textContent = !c || c.lat == null
+    ? (c && c.address && c.city ? "Posizione non ancora calcolata." : "")
+    : `Posizione ${src}${approx ? " (approssimata: controllala sulla mappa)" : ""}.`;
+  $("#custGeo").classList.toggle("hidden", !can("customers.edit"));
+}
+async function findPosition() {
+  const f = $("#custForm");
+  const address = f.elements.address.value.trim(), city = f.elements.city.value.trim();
+  if (!address || !city) { toast("Scrivi prima indirizzo e città"); return; }
+  const btn = $("#custGeo");
+  btn.disabled = true;
+  try {
+    const r = await api("/api/geocode", { method: "POST", body: { address, city } });
+    f.elements.lat.value = r.lat;
+    f.elements.lon.value = r.lon;
+    state.geoFound = { lat: String(r.lat), lon: String(r.lon), label: (r.approx ? "approssimata: " : "") + r.label };
+    $("#custPosInfo").textContent = `Trovata: ${r.label}${r.approx ? " (approssimata: controllala sulla mappa)" : ""}. Salva per tenerla. © OpenStreetMap`;
+  } catch (err) { toast(err.message); } finally { btn.disabled = false; }
+}
+$("#custGeo").addEventListener("click", findPosition);
 $("#custDelete").addEventListener("click", deleteCustomer);
 $("#noticeAdd").addEventListener("click", addNotice);
 $("#noticeText").addEventListener("keydown", (ev) => { if (ev.key === "Enter") { ev.preventDefault(); addNotice(); } });
@@ -2390,12 +3369,13 @@ $("#theme").addEventListener("click", () => setTheme(state.theme === "dark" ? "l
 $("#swSound").addEventListener("change", (e) => setMuted(!e.target.checked));
 $("#swVoice").addEventListener("change", (e) => setVoice(e.target.checked));
 $("#swDark").addEventListener("change", (e) => setTheme(e.target.checked ? "dark" : "light"));
-for (const id of ["#userEditor", "#meSheet"]) {
+for (const id of ["#userEditor", "#meSheet", "#roundEditor"]) {
   $(id).addEventListener("click", (ev) => { if (ev.target === $(id)) $(id).classList.add("hidden"); });
 }
 document.addEventListener("keydown", (ev) => {
   if (ev.key !== "Escape") return;
-  for (const id of ["#userEditor", "#meSheet"]) if (!$(id).classList.contains("hidden")) return $(id).classList.add("hidden");
+  if (!$("#chatSheet").classList.contains("hidden")) return closeChat();
+  for (const id of ["#userEditor", "#meSheet", "#roundEditor", "#rotaEditor"]) if (!$(id).classList.contains("hidden")) return $(id).classList.add("hidden");
   if (!$("#custEditor").classList.contains("hidden")) return closeCustomer();
   if (!$("#incident").classList.contains("hidden")) return closeIncident();
 });
@@ -2444,8 +3424,8 @@ if ("launchQueue" in window) {
   });
 }
 
-// tasti rapidi per chi lavora al PC: Alt+1…6 schede, Alt+A prossimo allarme, Alt+M audio, F2 cerca impianto
-const VIEW_KEYS = ["home", "pending", "all", "customers", "report", "admin"];
+// tasti rapidi per chi lavora al PC: Alt+1…7 schede, Alt+A prossimo allarme, Alt+M audio, F2 cerca impianto
+const VIEW_KEYS = ["home", "pending", "all", "customers", "guards", "report", "admin"];
 window.addEventListener("keydown", (ev) => {
   const typing = /^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement && document.activeElement.tagName);
   if (ev.altKey && !ev.ctrlKey && !ev.metaKey) {
@@ -2518,6 +3498,7 @@ setTheme(state.theme);
   renderNodeBar(state.meta.node);
   if (state.me.mfa_required) showMfaRequired();
   initReport();
+  if (can("settings")) api("/api/version").then((v) => $("#verDot").classList.toggle("hidden", v.update.status !== "update")).catch(() => {});
   // ?vista=... arriva dalle scorciatoie dell'app installata (menu Start / barra delle applicazioni)
   const wanted = new URLSearchParams(location.search).get("vista");
   if (wanted) history.replaceState(null, "", location.pathname + location.hash);

@@ -109,6 +109,7 @@
     const base = (G["/api/dashboard"] || {}).today || {};
     return Object.assign({}, base, { events: evs.length, alarms: al.length, closed: al.filter((e) => e.acked_at).length });
   }
+  let nextChat = 900000;
   function addNote(id, kind, text) {
     const n = { id: nextNote++, event_id: id, at: now(), user: ME, kind, text };
     if (details[id]) details[id].notes = (details[id].notes || []).concat(n);
@@ -158,6 +159,27 @@
       const n = addNote(Number(m[1]), "note", String((body && body.text) || ""));
       send({ type: "note", note: n });
       return json(n);
+    }
+    /* chat con le guardie: il messaggio arriva e la guardia risponde dopo qualche secondo */
+    if ((m = p.match(/^\/api\/guards\/(\d+)\/chat(\/read)?$/))) {
+      const gid = Number(m[1]);
+      const key = `/api/guards/${gid}/chat`;
+      const box = G[key] || (G[key] = { messages: [] });
+      const guard = ((G["/api/guards"] || {}).guards || []).find((x) => x.id === gid);
+      if (m[2]) { if (guard) guard.unread = 0; send({ type: "chat", guard_id: gid, read: "sala" }); return json({ ok: true }); }
+      const text = String((body && body.text) || "").trim();
+      if (!text) return json({ error: "Scrivi un messaggio" }, 400);
+      const msg = { id: nextChat++, guard_id: gid, from_guard: false, author: ME, text, at: now(), created_at: now(), read_at: null, photo: "", site: "" };
+      box.messages.push(msg);
+      if (guard) guard.unread = 0;
+      setTimeout(() => {
+        msg.read_at = now();
+        send({ type: "chat", guard_id: gid, read: "guard" });
+        const r = { id: nextChat++, guard_id: gid, from_guard: true, author: guard ? guard.name : "Guardia", text: "Ricevuto, vado a controllare.", at: now(), created_at: now(), read_at: null, photo: "", site: "" };
+        box.messages.push(r);
+        send({ type: "chat", guard_id: gid, message: r });
+      }, 6000);
+      return json(msg);
     }
     if (p === "/api/journal" && method === "POST") {
       const j = { id: nextJournal++, at: now(), user: ME, text: String((body && body.text) || "") };
