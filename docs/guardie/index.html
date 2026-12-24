@@ -1,0 +1,479 @@
+<!DOCTYPE html>
+<html lang="it">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Prova l'app guardie · Vegl-IO</title>
+<meta name="description" content="Prova nel browser l'app per le guardie di Vegl-IO: accetta un intervento, fatti guidare sul posto, timbra un giro ronda con il QR e chiudi con il rapporto. Dati di prova.">
+<link rel="canonical" href="https://vegl-io.com/demo-guardie/">
+<meta name="robots" content="noindex, follow">
+<meta name="theme-color" content="#0A1417">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<style>
+@font-face { font-family:"Plex Sans"; src:url(fonts/plex-sans-400.woff2) format("woff2"); font-weight:400; font-display:swap; }
+@font-face { font-family:"Plex Sans"; src:url(fonts/plex-sans-600.woff2) format("woff2"); font-weight:600; font-display:swap; }
+@font-face { font-family:"Plex Cond"; src:url(fonts/plex-cond-700.woff2) format("woff2"); font-weight:700; font-display:swap; }
+@font-face { font-family:"Plex Mono"; src:url(fonts/plex-mono-500.woff2) format("woff2"); font-weight:500; font-display:swap; }
+:root{
+  --ink:#0A1417; --ink-2:#0F1C22; --ink-3:#13272E; --line:#1E333B; --line-2:#2A454F;
+  --text:#AFC2CA; --bright:#EAF3F5; --dim:#7C929B;
+  --teal:#36AEB6; --teal-br:#6FD4DA; --red:#FF5A4D; --amber:#F2A33C; --green:#3DD68C;
+  --sans:"Plex Sans",-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;
+  --disp:"Plex Cond","Arial Narrow",sans-serif; --mono:"Plex Mono",ui-monospace,Consolas,monospace;
+}
+*{box-sizing:border-box;}
+body{margin:0;min-height:100vh;background:
+  radial-gradient(1200px 600px at 50% -10%, #12252c 0%, var(--ink) 60%);
+  color:var(--text);font:400 16px/1.5 var(--sans);display:flex;flex-direction:column;align-items:center;
+  -webkit-font-smoothing:antialiased;padding:22px 16px 48px;}
+a{color:var(--teal-br);}
+.testa{width:100%;max-width:980px;display:flex;align-items:center;gap:14px;margin-bottom:22px;flex-wrap:wrap;}
+.marchio{display:flex;align-items:center;gap:9px;color:var(--bright);text-decoration:none;font:700 21px/1 var(--disp);}
+.marchio svg{width:26px;height:26px;} .marchio b{color:var(--teal);}
+.torna{margin-left:auto;color:#9DB2BC;text-decoration:none;font-size:14px;border:1px solid var(--line-2);
+  padding:8px 14px;border-radius:8px;}
+.torna:hover{border-color:var(--teal);color:var(--teal-br);}
+.palco{display:flex;gap:34px;align-items:flex-start;justify-content:center;flex-wrap:wrap;max-width:980px;width:100%;}
+.spiega{flex:1 1 280px;max-width:380px;padding-top:12px;}
+.spiega h1{font:700 clamp(28px,4vw,40px)/1.03 var(--disp);color:var(--bright);margin:0 0 14px;letter-spacing:-.01em;}
+.spiega p{margin:0 0 14px;}
+.spiega .passi{list-style:none;margin:18px 0 0;padding:0;display:grid;gap:10px;counter-reset:p;}
+.spiega .passi li{position:relative;padding-left:40px;font-size:15px;counter-increment:p;}
+.spiega .passi li::before{content:counter(p);position:absolute;left:0;top:-2px;width:27px;height:27px;border-radius:8px;
+  background:var(--ink-3);border:1px solid var(--line-2);color:var(--teal-br);font:500 13px/27px var(--mono);text-align:center;}
+.spiega .nota{font-size:13px;color:var(--dim);margin-top:20px;}
+
+/* ---- telefono ---- */
+.telaio{flex:0 0 auto;width:330px;height:688px;background:#05090b;border:11px solid #141f25;border-radius:42px;
+  box-shadow:0 50px 90px -40px rgba(0,0,0,.9),0 0 0 1px var(--line-2);position:relative;overflow:hidden;}
+.schermo{position:absolute;inset:0;background:var(--ink);display:flex;flex-direction:column;overflow:hidden;border-radius:31px;}
+.barra-sys{height:34px;display:flex;align-items:center;justify-content:space-between;padding:0 18px;font:500 11px/1 var(--mono);color:var(--dim);flex:0 0 auto;}
+.demo-pill{font:500 10px/1 var(--mono);color:var(--amber);background:rgba(242,163,60,.12);
+  border:1px solid rgba(242,163,60,.4);padding:4px 9px;border-radius:20px;}
+.vista{flex:1;overflow-y:auto;overflow-x:hidden;}
+.vista::-webkit-scrollbar{width:0;}
+.schermata{display:none;flex-direction:column;min-height:100%;}
+.schermata.on{display:flex;}
+
+/* app chrome */
+.app-top{padding:10px 18px 12px;border-bottom:1px solid var(--line);display:flex;align-items:center;gap:11px;flex:0 0 auto;}
+.avatar{width:38px;height:38px;border-radius:50%;background:linear-gradient(135deg,var(--teal-deep,#0C5C63),var(--teal));
+  display:grid;place-items:center;color:#042024;font:700 15px/1 var(--disp);}
+.app-top .chi{line-height:1.2;} .app-top .chi b{color:var(--bright);font-weight:600;display:block;font-size:15px;}
+.app-top .chi span{font:500 11px/1.4 var(--mono);color:var(--green);}
+.servizio{margin-left:auto;font:500 11px/1 var(--mono);color:var(--green);display:flex;align-items:center;gap:6px;}
+.servizio i{width:8px;height:8px;border-radius:50%;background:var(--green);box-shadow:0 0 8px var(--green);}
+.corpo-app{padding:16px 18px 24px;display:grid;gap:14px;}
+.titolo-sez{font:500 11px/1 var(--mono);color:var(--dim);letter-spacing:.04em;text-transform:uppercase;margin:4px 0 0;}
+.card{background:var(--ink-2);border:1px solid var(--line);border-radius:14px;padding:15px 16px;}
+.card.allerta{border-color:var(--red);box-shadow:0 0 0 1px rgba(255,90,77,.4);}
+.riga{display:flex;align-items:center;gap:10px;}
+.riga .tit{color:var(--bright);font-weight:600;font-size:15px;}
+.riga .ora{margin-left:auto;font:500 12px/1 var(--mono);color:var(--dim);}
+.chip{display:inline-flex;align-items:center;gap:6px;font:500 11px/1 var(--mono);padding:5px 9px;border-radius:20px;border:1px solid var(--line-2);color:var(--text);}
+.chip.rosso{color:var(--red);border-color:rgba(255,90,77,.5);} .chip.ambra{color:var(--amber);border-color:rgba(242,163,60,.5);}
+.chip.verde{color:var(--green);border-color:rgba(61,214,140,.5);}
+.chips{display:flex;flex-wrap:wrap;gap:7px;margin-top:10px;}
+.sub{font-size:13px;color:var(--text);margin-top:7px;}
+.btn{display:block;width:100%;text-align:center;border:0;border-radius:11px;padding:14px;font:600 15px/1 var(--sans);
+  cursor:pointer;color:#042024;background:var(--teal);transition:background .15s,transform .1s;}
+.btn:hover{background:var(--teal-br);} .btn:active{transform:scale(.99);}
+.btn.ghost{background:transparent;color:var(--bright);border:1px solid var(--line-2);}
+.btn.ghost:hover{border-color:var(--teal);color:var(--teal-br);background:transparent;}
+.btn.rosso{background:var(--red);color:#2a0b08;} .btn.rosso:hover{background:#ff7366;}
+.btn-riga{display:flex;gap:10px;} .btn-riga .btn{flex:1;}
+.mini{font:500 12px/1 var(--mono);color:var(--dim);text-align:center;}
+
+/* mappa finta */
+.mappa{height:150px;border-radius:12px;border:1px solid var(--line);overflow:hidden;position:relative;
+  background:
+   repeating-linear-gradient(0deg,transparent 0 22px,rgba(42,69,79,.5) 22px 23px),
+   repeating-linear-gradient(90deg,transparent 0 22px,rgba(42,69,79,.5) 22px 23px),
+   var(--ink-3);}
+.mappa .via{position:absolute;background:var(--line-2);}
+.mappa .v1{left:0;right:0;top:64%;height:7px;} .mappa .v2{top:0;bottom:0;left:38%;width:7px;}
+.mappa .pin{position:absolute;width:16px;height:16px;border-radius:50% 50% 50% 0;transform:rotate(-45deg);}
+.mappa .pin.me{left:30%;top:70%;background:var(--teal);box-shadow:0 0 0 4px rgba(54,174,182,.25);}
+.mappa .pin.meta{left:60%;top:30%;background:var(--red);box-shadow:0 0 0 4px rgba(255,90,77,.25);}
+.mappa .perc{position:absolute;left:31%;top:34%;width:30%;height:38%;border-left:2px dashed var(--teal-br);border-top:2px dashed var(--teal-br);opacity:.7;}
+
+/* intervento in arrivo */
+.squilla{position:absolute;inset:0;z-index:30;background:rgba(5,9,11,.9);backdrop-filter:blur(3px);
+  display:none;flex-direction:column;justify-content:center;align-items:center;text-align:center;padding:26px;border-radius:31px;}
+.squilla.on{display:flex;}
+.squilla .anello{width:94px;height:94px;border-radius:50%;border:3px solid var(--red);display:grid;place-items:center;margin-bottom:20px;
+  animation:pulse 1.1s infinite;}
+.squilla .anello svg{width:44px;height:44px;}
+@keyframes pulse{0%{box-shadow:0 0 0 0 rgba(255,90,77,.5);}70%{box-shadow:0 0 0 22px rgba(255,90,77,0);}100%{box-shadow:0 0 0 0 rgba(255,90,77,0);}}
+.squilla h2{font:700 24px/1.05 var(--disp);color:var(--bright);margin:0 0 6px;}
+.squilla p{margin:0 0 4px;color:var(--text);font-size:14px;}
+.squilla .dist{font:500 12px/1 var(--mono);color:var(--amber);margin:6px 0 24px;}
+.squilla .btn-riga{width:100%;}
+@media (prefers-reduced-motion: reduce){ .squilla .anello{animation:none;} }
+
+/* referenti */
+.refo{display:flex;align-items:center;gap:11px;padding:11px 0;border-top:1px solid var(--line);}
+.refo:first-of-type{border-top:0;}
+.refo .nome{color:var(--bright);font-weight:600;font-size:14px;line-height:1.3;}
+.refo .ruolo{font-size:12px;color:var(--dim);}
+.refo .tel{margin-left:auto;font:500 12px/1 var(--mono);color:var(--teal-br);border:1px solid var(--line-2);
+  padding:8px 11px;border-radius:9px;text-decoration:none;background:transparent;cursor:pointer;white-space:nowrap;}
+.refo .tel:hover{border-color:var(--teal);}
+
+/* QR / giro */
+.punto{display:flex;align-items:center;gap:12px;padding:13px 0;border-top:1px solid var(--line);}
+.punto:first-of-type{border-top:0;}
+.punto .spunta{width:26px;height:26px;border-radius:8px;border:1px solid var(--line-2);flex:0 0 auto;display:grid;place-items:center;color:transparent;}
+.punto.fatto .spunta{background:var(--green);border-color:var(--green);color:#063019;}
+.punto .pt{color:var(--bright);font-weight:600;font-size:14px;line-height:1.3;}
+.punto.fatto .pt{color:var(--dim);text-decoration:line-through;}
+.punto .dove{font-size:12px;color:var(--dim);}
+.scan{position:absolute;inset:0;z-index:30;background:rgba(5,9,11,.94);display:none;flex-direction:column;
+  justify-content:center;align-items:center;padding:28px;border-radius:31px;text-align:center;}
+.scan.on{display:flex;}
+.mirino{width:190px;height:190px;border-radius:18px;position:relative;margin-bottom:22px;background:
+  linear-gradient(var(--ink-3),var(--ink-2));overflow:hidden;}
+.mirino::before{content:"";position:absolute;inset:16px;border:2px solid transparent;
+  border-image:conic-gradient(from 0deg,var(--teal) 25%,transparent 0) 1;}
+.mirino .laser{position:absolute;left:10%;right:10%;height:2px;background:var(--teal-br);box-shadow:0 0 12px var(--teal-br);
+  top:12%;animation:scanline 1.6s ease-in-out infinite;}
+@keyframes scanline{0%,100%{top:14%;}50%{top:84%;}}
+.mirino .qr{position:absolute;inset:38px;background:
+  repeating-conic-gradient(#0a0f11 0 25%, #cfe8ea 0 50%) 0 0/26px 26px;opacity:.5;border-radius:6px;}
+@media (prefers-reduced-motion: reduce){ .mirino .laser{animation:none;top:50%;} }
+.scan h2{font:700 20px/1.1 var(--disp);color:var(--bright);margin:0 0 6px;}
+.scan p{font-size:13px;color:var(--dim);margin:0 0 22px;}
+
+/* rapporto */
+.scelte{display:grid;grid-template-columns:1fr 1fr;gap:8px;}
+.scelte label{border:1px solid var(--line-2);border-radius:10px;padding:11px;font-size:13px;color:var(--text);cursor:pointer;text-align:center;transition:.15s;}
+.scelte input{position:absolute;opacity:0;}
+.scelte input:checked + span{color:var(--bright);}
+.scelte label:has(input:checked){border-color:var(--teal);background:rgba(54,174,182,.12);color:var(--bright);}
+.firma-area{border:1px dashed var(--line-2);border-radius:12px;background:var(--ink-3);position:relative;height:120px;overflow:hidden;}
+.firma-area canvas{width:100%;height:100%;display:block;touch-action:none;cursor:crosshair;}
+.firma-area .ph{position:absolute;inset:0;display:grid;place-items:center;color:var(--dim);font-size:13px;pointer-events:none;}
+.firma-area.scritto .ph{display:none;}
+
+/* esito finale */
+.fatto-box{text-align:center;padding:40px 24px;display:flex;flex-direction:column;align-items:center;gap:8px;flex:1;justify-content:center;}
+.fatto-box .ok{width:76px;height:76px;border-radius:50%;background:rgba(61,214,140,.14);border:2px solid var(--green);
+  display:grid;place-items:center;margin-bottom:10px;}
+.fatto-box .ok svg{width:38px;height:38px;}
+.fatto-box h2{font:700 24px/1.1 var(--disp);color:var(--bright);margin:0;}
+.fatto-box p{margin:0;font-size:14px;max-width:34ch;}
+
+/* tab bar */
+.tabbar{display:flex;border-top:1px solid var(--line);background:var(--ink-2);flex:0 0 auto;}
+.tabbar button{flex:1;background:none;border:0;color:var(--dim);font:500 10px/1.3 var(--mono);padding:9px 0 12px;cursor:pointer;display:flex;flex-direction:column;align-items:center;gap:5px;}
+.tabbar button svg{width:21px;height:21px;}
+.tabbar button.attivo{color:var(--teal-br);}
+
+.reset{margin-top:16px;text-align:center;}
+.reset button{background:none;border:1px solid var(--line-2);color:var(--dim);font:500 12px/1 var(--mono);padding:8px 14px;border-radius:8px;cursor:pointer;}
+.reset button:hover{border-color:var(--teal);color:var(--teal-br);}
+@media (max-width:760px){ .palco{gap:24px;} .spiega{max-width:none;order:2;} }
+</style>
+</head>
+<body>
+<header class="testa">
+  <a class="marchio" href="https://vegl-io.com/">
+    <svg viewBox="0 0 512 512" aria-hidden="true"><path d="M324 162A136 136 0 1 1 188 162" fill="none" stroke="#36AEB6" stroke-width="46" stroke-linecap="round"/><path d="M256 92v170" fill="none" stroke="#EAF3F5" stroke-width="46" stroke-linecap="round"/></svg>
+    <span>Vegl-<b>IO</b></span>
+  </a>
+  <a class="torna" href="../">← Torna alla demo della sala</a>
+</header>
+
+<div class="palco">
+  <div class="spiega">
+    <h1>Prova l'app della guardia</h1>
+    <p>Questa è una simulazione nel browser dell'app Android <b>Vegl-IO Guardie</b>: tocca i pulsanti nel telefono
+      e segui il giro di lavoro di una guardia in servizio. I dati sono di prova e non parte nessun allarme vero.</p>
+    <ol class="passi">
+      <li>Arriva un intervento: <b>accettalo</b> dal telefono.</li>
+      <li>Fatti guidare sul posto e chiama il referente.</li>
+      <li>Segna <b>«sono arrivato»</b> e chiudi con il rapporto.</li>
+      <li>Nella scheda <b>Giri</b> timbra i punti con il QR.</li>
+    </ol>
+    <p class="nota">È un assaggio dell'esperienza, non l'app completa. L'app vera gira su Android e si scarica dalla pagina
+      <a href="https://vegl-io.com/app-guardie-ronde/">App guardie</a>; la sala operativa e l'invio automatico degli interventi sono già pronti.</p>
+  </div>
+
+  <div class="telaio">
+    <div class="schermo" id="schermo">
+      <div class="barra-sys"><span id="orologio">22:14</span><span class="demo-pill">DEMO · dati di prova</span><span>▮▮▮ 72%</span></div>
+
+      <div class="vista" id="vista">
+
+        <!-- HOME / INTERVENTI -->
+        <section class="schermata on" data-vista="home">
+          <div class="app-top">
+            <div class="avatar">DS</div>
+            <div class="chi"><b>Davide Serra</b><span>In servizio · dalle 22:00</span></div>
+            <div class="servizio"><i></i>GPS attivo</div>
+          </div>
+          <div class="corpo-app">
+            <p class="titolo-sez">Interventi</p>
+            <div class="card" id="cardIntervento" style="display:none">
+              <div class="riga"><span class="tit">Ferramenta Bianchi</span><span class="ora">adesso</span></div>
+              <div class="chips"><span class="chip rosso">Incendio / Gas</span><span class="chip verde">Accettato</span></div>
+              <p class="sub">Via Garibaldi 14 · «in viaggio»</p>
+              <button class="btn ghost" style="margin-top:12px" onclick="apri('intervento')">Apri l'intervento</button>
+            </div>
+            <div class="card" id="cardVuota">
+              <div class="riga"><span class="tit" style="color:var(--dim)">Nessun intervento in corso</span></div>
+              <p class="sub">Quando la sala ti manda un intervento, il telefono squilla finché non accetti.</p>
+              <button class="btn" style="margin-top:12px" onclick="squilla()">Simula un intervento</button>
+            </div>
+
+            <p class="titolo-sez">Giro in corso</p>
+            <div class="card">
+              <div class="riga"><span class="tit">Giro centro storico</span><span class="ora" id="giroConta">0 di 3</span></div>
+              <p class="sub">Prossimo punto: <span id="giroProx">Ferramenta Bianchi</span></p>
+              <button class="btn ghost" style="margin-top:12px" onclick="vai('giro')">Apri il giro</button>
+            </div>
+          </div>
+        </section>
+
+        <!-- INTERVENTO -->
+        <section class="schermata" data-vista="intervento">
+          <div class="app-top">
+            <button class="btn ghost" style="width:auto;padding:8px 12px" onclick="vai('home')">←</button>
+            <div class="chi"><b>Ferramenta Bianchi</b><span style="color:var(--amber)">In viaggio</span></div>
+          </div>
+          <div class="corpo-app">
+            <div class="chips"><span class="chip rosso">Incendio / Gas</span><span class="chip">Zona 5</span></div>
+            <div class="mappa">
+              <span class="via v1"></span><span class="via v2"></span>
+              <span class="perc"></span>
+              <span class="pin me"></span><span class="pin meta"></span>
+            </div>
+            <button type="button" class="btn" onclick="demoTocca(this,'Demo: la navigazione non parte')">Portami lì</button>
+
+            <p class="titolo-sez">Da chiamare</p>
+            <div class="card">
+              <div class="refo"><div><div class="nome">Luca Bianchi</div><div class="ruolo">Titolare</div></div><button type="button" class="tel" onclick="demoTocca(this,'Nessuna chiamata')">Chiama</button></div>
+              <div class="refo"><div><div class="nome">Sala operativa</div><div class="ruolo">Centrale Vegl-IO</div></div><button type="button" class="tel" onclick="demoTocca(this,'Nessuna chiamata')">Chiama</button></div>
+            </div>
+
+            <div id="arrivoBtn">
+              <button class="btn" onclick="arrivato()">Sono arrivato sul posto</button>
+            </div>
+            <div id="chiudiBtn" style="display:none">
+              <p class="mini" style="color:var(--green)">Arrivo registrato alle <span id="oraArrivo">22:19</span></p>
+              <button class="btn rosso" onclick="vai('rapporto')">Chiudi con il rapporto</button>
+            </div>
+          </div>
+        </section>
+
+        <!-- RAPPORTO -->
+        <section class="schermata" data-vista="rapporto">
+          <div class="app-top">
+            <button class="btn ghost" style="width:auto;padding:8px 12px" onclick="apri('intervento')">←</button>
+            <div class="chi"><b>Rapporto d'intervento</b><span style="color:var(--dim)">Ferramenta Bianchi</span></div>
+          </div>
+          <div class="corpo-app">
+            <p class="titolo-sez">Esito</p>
+            <div class="scelte">
+              <label><input type="radio" name="esito" checked><span>Tutto regolare</span></label>
+              <label><input type="radio" name="esito"><span>Falso allarme</span></label>
+              <label><input type="radio" name="esito"><span>Guasto impianto</span></label>
+              <label><input type="radio" name="esito"><span>Intrusione</span></label>
+            </div>
+            <p class="titolo-sez">Firma della guardia</p>
+            <div class="firma-area" id="firmaArea">
+              <canvas id="firma" width="560" height="220"></canvas>
+              <div class="ph">Firma qui con il dito o il mouse</div>
+            </div>
+            <button class="btn ghost" onclick="pulisciFirma()">Cancella firma</button>
+            <button class="btn" onclick="inviaRapporto()">Invia il rapporto al cliente</button>
+            <p class="mini">Il rapporto arriva al cliente per email, con la foto ma senza dati riservati.</p>
+          </div>
+        </section>
+
+        <!-- FATTO -->
+        <section class="schermata" data-vista="fatto">
+          <div class="fatto-box">
+            <div class="ok"><svg viewBox="0 0 24 24" fill="none"><path d="M5 13l4 4L19 7" stroke="#3DD68C" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/></svg></div>
+            <h2>Rapporto inviato</h2>
+            <p>Il cliente ha ricevuto il rapporto e la sala ha chiuso l'intervento. Sei di nuovo disponibile.</p>
+            <button class="btn" style="max-width:220px;margin-top:18px" onclick="torna()">Torna alla home</button>
+          </div>
+        </section>
+
+        <!-- MAPPA VUOTA -->
+        <section class="schermata" data-vista="mappa-vuota">
+          <div class="app-top">
+            <div class="avatar">DS</div>
+            <div class="chi"><b>Mappa</b><span style="color:var(--dim)">nessun intervento</span></div>
+          </div>
+          <div class="fatto-box">
+            <div class="ok" style="background:rgba(54,174,182,.12);border-color:var(--teal)"><svg viewBox="0 0 24 24" fill="none"><path d="M12 21s7-6.5 7-12a7 7 0 10-14 0c0 5.5 7 12 7 12z" stroke="#36AEB6" stroke-width="1.6"/><circle cx="12" cy="9" r="2.2" stroke="#36AEB6" stroke-width="1.6"/></svg></div>
+            <h2>Nessun intervento in corso</h2>
+            <p>Quando accetti un intervento, qui compaiono la mappa e il percorso verso l'impianto.</p>
+            <button class="btn" style="max-width:220px;margin-top:14px" onclick="vai('home')">Torna alla home</button>
+          </div>
+        </section>
+
+        <!-- GIRO -->
+        <section class="schermata" data-vista="giro">
+          <div class="app-top">
+            <button class="btn ghost" style="width:auto;padding:8px 12px" onclick="vai('home')">←</button>
+            <div class="chi"><b>Giro centro storico</b><span id="giroStato" style="color:var(--amber)">0 di 3 punti</span></div>
+          </div>
+          <div class="corpo-app">
+            <p class="titolo-sez">Punti di controllo</p>
+            <div class="card" id="listaPunti">
+              <div class="punto" data-pt="0"><span class="spunta"><svg viewBox="0 0 24 24" fill="none" width="14" height="14"><path d="M5 13l4 4L19 7" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/></svg></span><div><div class="pt">Ferramenta Bianchi</div><div class="dove">Vetrina su strada</div></div></div>
+              <div class="punto" data-pt="1"><span class="spunta"><svg viewBox="0 0 24 24" fill="none" width="14" height="14"><path d="M5 13l4 4L19 7" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/></svg></span><div><div class="pt">Bar Centrale</div><div class="dove">Ingresso principale</div></div></div>
+              <div class="punto" data-pt="2"><span class="spunta"><svg viewBox="0 0 24 24" fill="none" width="14" height="14"><path d="M5 13l4 4L19 7" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/></svg></span><div><div class="pt">Studio Verdi</div><div class="dove">Portone sul retro</div></div></div>
+            </div>
+            <button class="btn" id="btnQr" onclick="apriScan()">Leggi il QR del prossimo punto</button>
+            <button class="btn ghost" id="btnFineGiro" style="display:none" onclick="fineGiro()">Finisci il giro</button>
+            <p class="mini">Ogni punto ha un adesivo QR: la sala vede l'orario di ogni timbro.</p>
+          </div>
+        </section>
+
+      </div><!-- /vista -->
+
+      <!-- tab bar -->
+      <nav class="tabbar">
+        <button class="attivo" data-tab="home" onclick="vai('home')"><svg viewBox="0 0 24 24" fill="none"><path d="M4 11l8-7 8 7M6 10v9h12v-9" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>Home</button>
+        <button data-tab="giro" onclick="vai('giro')"><svg viewBox="0 0 24 24" fill="none"><circle cx="12" cy="12" r="8" stroke="currentColor" stroke-width="1.8"/><path d="M12 7v5l3 2" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>Giri</button>
+        <button data-tab="map" onclick="vaiMappa()"><svg viewBox="0 0 24 24" fill="none"><path d="M12 21s7-6.5 7-12a7 7 0 10-14 0c0 5.5 7 12 7 12z" stroke="currentColor" stroke-width="1.8"/><circle cx="12" cy="9" r="2.4" stroke="currentColor" stroke-width="1.8"/></svg>Mappa</button>
+      </nav>
+
+      <!-- overlay: intervento in arrivo -->
+      <div class="squilla" id="overlaySquilla">
+        <div class="anello"><svg viewBox="0 0 24 24" fill="none"><path d="M12 3v2M12 8a5 5 0 00-5 5v3l-1.5 2h13L17 16v-3a5 5 0 00-5-5zM9.5 21a2.5 2.5 0 005 0" stroke="#FF5A4D" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg></div>
+        <h2>Intervento in arrivo</h2>
+        <p><b style="color:var(--bright)">Ferramenta Bianchi</b> — Incendio / Gas, zona 5</p>
+        <p>Via Garibaldi 14</p>
+        <div class="dist">guardia più vicina · 600 m da te</div>
+        <div class="btn-riga">
+          <button class="btn ghost" onclick="rifiuta()">Non posso</button>
+          <button class="btn" onclick="accetta()">Accetta l'intervento</button>
+        </div>
+      </div>
+
+      <!-- overlay: scansione QR -->
+      <div class="scan" id="overlayScan">
+        <div class="mirino"><div class="qr"></div><div class="laser"></div></div>
+        <h2>Inquadra il QR del punto</h2>
+        <p id="scanPt">Ferramenta Bianchi</p>
+        <button class="btn" style="max-width:220px" onclick="confermaScan()">Simula la lettura</button>
+        <button class="btn ghost" style="max-width:220px;margin-top:10px" onclick="chiudiScan()">Annulla</button>
+      </div>
+
+    </div><!-- /schermo -->
+  </div><!-- /telaio -->
+</div>
+
+<div class="reset"><button onclick="resetTutto()">↺ Ricomincia la demo</button></div>
+
+<script>
+(function(){
+  "use strict";
+  var punti = ["Ferramenta Bianchi","Bar Centrale","Studio Verdi"];
+  var fatti = 0, arrivato = false, accettato = false;
+
+  window.vai = function(v){
+    document.querySelectorAll('.schermata').forEach(function(s){ s.classList.toggle('on', s.dataset.vista===v); });
+    var mapViews = (v==='rapporto'||v==='intervento'||v==='mappa-vuota');
+    document.querySelectorAll('.tabbar button').forEach(function(b){
+      b.classList.toggle('attivo', b.dataset.tab===v || (mapViews&&b.dataset.tab==='map') || (v==='fatto'&&b.dataset.tab==='home'));
+    });
+    document.getElementById('vista').scrollTop = 0;
+  };
+  window.apri = function(v){ window.vai(v); };
+  window.vaiMappa = function(){ window.vai(accettato ? 'intervento' : 'mappa-vuota'); };
+  window.demoTocca = function(btn, msg){
+    if(btn.dataset.busy) return; btn.dataset.busy='1';
+    var orig = btn.textContent; btn.textContent = msg;
+    setTimeout(function(){ btn.textContent = orig; btn.removeAttribute('data-busy'); }, 1600);
+  };
+
+  window.squilla = function(){ document.getElementById('overlaySquilla').classList.add('on'); };
+  window.rifiuta = function(){ document.getElementById('overlaySquilla').classList.remove('on'); };
+  window.accetta = function(){
+    accettato = true;
+    document.getElementById('overlaySquilla').classList.remove('on');
+    document.getElementById('cardVuota').style.display = 'none';
+    document.getElementById('cardIntervento').style.display = 'block';
+    window.vai('intervento');
+  };
+  window.arrivato = function(){
+    arrivato = true;
+    document.getElementById('arrivoBtn').style.display = 'none';
+    document.getElementById('chiudiBtn').style.display = 'block';
+    document.getElementById('oraArrivo').textContent = ora(5);
+  };
+
+  // firma
+  var cv = document.getElementById('firma'), ctx = cv.getContext('2d'), disegna = false, scritto = false;
+  ctx.strokeStyle = '#EAF3F5'; ctx.lineWidth = 2.5; ctx.lineCap = 'round'; ctx.lineJoin = 'round';
+  function pos(e){ var r = cv.getBoundingClientRect(), t = e.touches?e.touches[0]:e;
+    return { x:(t.clientX-r.left)*(cv.width/r.width), y:(t.clientY-r.top)*(cv.height/r.height) }; }
+  function giu(e){ disegna=true; var p=pos(e); ctx.beginPath(); ctx.moveTo(p.x,p.y);
+    if(!scritto){ scritto=true; document.getElementById('firmaArea').classList.add('scritto'); } e.preventDefault(); }
+  function muovi(e){ if(!disegna)return; var p=pos(e); ctx.lineTo(p.x,p.y); ctx.stroke(); e.preventDefault(); }
+  function su(){ disegna=false; }
+  cv.addEventListener('mousedown',giu); cv.addEventListener('mousemove',muovi); window.addEventListener('mouseup',su);
+  cv.addEventListener('touchstart',giu,{passive:false}); cv.addEventListener('touchmove',muovi,{passive:false}); cv.addEventListener('touchend',su);
+  window.pulisciFirma = function(){ ctx.clearRect(0,0,cv.width,cv.height); scritto=false; document.getElementById('firmaArea').classList.remove('scritto'); };
+
+  window.inviaRapporto = function(){ window.vai('fatto'); resetInterventoStato(); };
+  window.torna = function(){ window.vai('home'); };
+
+  // giro + QR
+  window.apriScan = function(){
+    if(fatti>=3) return;
+    document.getElementById('scanPt').textContent = punti[fatti];
+    document.getElementById('overlayScan').classList.add('on');
+  };
+  window.chiudiScan = function(){ document.getElementById('overlayScan').classList.remove('on'); };
+  window.confermaScan = function(){
+    document.getElementById('overlayScan').classList.remove('on');
+    var el = document.querySelector('.punto[data-pt="'+fatti+'"]');
+    if(el) el.classList.add('fatto');
+    fatti++;
+    aggiornaGiro();
+  };
+  window.fineGiro = function(){ window.vai('home'); };
+
+  function aggiornaGiro(){
+    document.getElementById('giroStato').textContent = fatti+' di 3 punti';
+    document.getElementById('giroConta').textContent = fatti+' di 3';
+    document.getElementById('giroProx').textContent = fatti<3 ? punti[fatti] : 'completato';
+    document.getElementById('giroStato').style.color = fatti<3 ? 'var(--amber)' : 'var(--green)';
+    document.getElementById('btnQr').style.display = fatti<3 ? 'block' : 'none';
+    document.getElementById('btnFineGiro').style.display = fatti>=3 ? 'block' : 'none';
+  }
+
+  function resetInterventoStato(){
+    accettato=false; arrivato=false;
+    document.getElementById('cardIntervento').style.display='none';
+    document.getElementById('cardVuota').style.display='block';
+    document.getElementById('arrivoBtn').style.display='block';
+    document.getElementById('chiudiBtn').style.display='none';
+    window.pulisciFirma();
+    var r=document.querySelector('input[name="esito"]'); if(r) r.checked=true;
+  }
+  window.resetTutto = function(){
+    fatti=0; aggiornaGiro();
+    document.querySelectorAll('.punto').forEach(function(p){ p.classList.remove('fatto'); });
+    resetInterventoStato();
+    document.getElementById('overlaySquilla').classList.remove('on');
+    document.getElementById('overlayScan').classList.remove('on');
+    window.vai('home');
+  };
+
+  function ora(add){ var d=new Date(); d.setMinutes(d.getMinutes()+(add||0));
+    return String(d.getHours()).padStart(2,'0')+':'+String(d.getMinutes()).padStart(2,'0'); }
+  function tick(){ document.getElementById('orologio').textContent = ora(0); }
+  tick(); setInterval(tick, 20000);
+  aggiornaGiro();
+})();
+</script>
+</body>
+</html>
